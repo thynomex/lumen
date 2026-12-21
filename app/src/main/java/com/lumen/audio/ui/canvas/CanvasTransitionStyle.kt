@@ -4,7 +4,7 @@ import android.content.SharedPreferences
 import kotlin.math.abs
 
 enum class CanvasTransitionStyle(val displayName: String) {
-    CROSSFADE("Crossfade"), SHUFFLE("Shuffle"), PUSH("Push"), FLIP("Flip");
+    CROSSFADE("Crossfade"), SHUFFLE("Shuffle"), PUSH("Push"), FLIP("Flip"), SLIDE("Slide");
 
     fun persist(preferences: SharedPreferences) {
         preferences.edit().putString(PREFERENCE_KEY, name).apply()
@@ -13,8 +13,12 @@ enum class CanvasTransitionStyle(val displayName: String) {
     companion object {
         const val PREFERENCE_KEY = "canvas_transition_style"
         fun fromPreference(value: String?): CanvasTransitionStyle = entries.firstOrNull { it.name.equals(value, true) } ?: CROSSFADE
+        fun fromSettings(current: Any?, legacy: Any?): CanvasTransitionStyle =
+            if (current == null && legacy == null) SHUFFLE
+            else fromPreference(current as? String ?: legacy as? String)
+
         fun load(preferences: SharedPreferences): CanvasTransitionStyle = try {
-            fromPreference(preferences.all[PREFERENCE_KEY] as? String ?: preferences.all["artwork_transition"] as? String)
+            preferences.all.let { fromSettings(it[PREFERENCE_KEY], it["artwork_transition"]) }
         } catch (_: ClassCastException) { CROSSFADE }
     }
 }
@@ -32,6 +36,7 @@ internal object CanvasTransition {
         val distance = if (incoming) 1f - position else -position
         return when (style) {
             CanvasTransitionStyle.PUSH -> distance
+            CanvasTransitionStyle.SLIDE -> distance * 0.8f
             CanvasTransitionStyle.SHUFFLE -> distance * 0.14f
             else -> 0f
         }

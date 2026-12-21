@@ -1,5 +1,6 @@
 package com.lumen.audio.data.deezer
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
@@ -9,7 +10,7 @@ import java.util.concurrent.TimeUnit
 class DeezerAccountContextsTest {
     private val contexts = DeezerAudioProvider.AccountContexts { mutableMapOf<String, String>() }
 
-    @Test fun onlyTheConfiguredIdentitySharesResultsAcrossRequests() {
+    @Test fun onlyTheConfiguredIdentitySharesResultsAcrossRequests() = runBlocking {
         contexts.use("lease") { _, cache -> cache.put("track", "lease stream") }
         assertFalse(contexts.hasConfiguredAccount)
         assertNull(contexts.use("lease") { _, cache -> cache["track"] })
@@ -26,18 +27,20 @@ class DeezerAccountContextsTest {
         assertFalse(contexts.hasConfiguredAccount)
     }
 
-    @Test fun rotationDiscardsALateResultEvenWhenTheSameTokenIsReconnected() {
+    @Test fun rotationDiscardsALateResultEvenWhenTheSameTokenIsReconnected() = runBlocking {
         contexts.configure("first", true)
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val worker = Executors.newSingleThreadExecutor()
         try {
             val late = worker.submit<String?> {
-                contexts.use("first") { _, cache ->
-                    entered.countDown()
-                    check(release.await(5, TimeUnit.SECONDS))
-                    cache["track"] = "old stream"
-                    "old stream"
+                runBlocking {
+                    contexts.use("first") { _, cache ->
+                        entered.countDown()
+                        check(release.await(5, TimeUnit.SECONDS))
+                        cache["track"] = "old stream"
+                        "old stream"
+                    }
                 }
             }
             assertTrue(entered.await(5, TimeUnit.SECONDS))

@@ -158,6 +158,12 @@ class ProviderRouter(
         return bestResult.get()
     }
 
+    internal fun resetFailures() {
+        failures.clear()
+        openUntil.clear()
+        stats.resetAll()
+    }
+
     private fun recordFailure(name: String, language: String) {
         stats.recordFailure(name, language)
         if ((failures.merge(name, 1, Int::plus) ?: 0) >= 3) openUntil[name] = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)

@@ -22,6 +22,118 @@ class SpotifyTrackMatcherTest {
     private fun candidate(title: String = track.title, artist: String = "The Artist - Topic", duration: Long = 180_000) =
         OnlineSong("video", title, artist, durationMs = duration)
 
+    @Test fun missingCreditsContributeNeitherArtistBonusesNorMismatchPenalties() {
+        val sparse = track.copy(artist = " uNkNoWn ArTiSt ")
+        val credited = candidate(artist = "Different")
+        val blank = candidate(artist = "<unknown>")
+        assertEquals(85, SpotifyTrackMatcher.score(sparse, credited))
+        assertEquals(85, SpotifyTrackMatcher.score(sparse, blank))
+        assertEquals(85, SpotifyTrackMatcher.score(track, blank))
+        assertTrue(SpotifyTrackMatcher.score(sparse.copy(durationMs = 0), blank) < SpotifyTrackMatcher.MIN_SCORE)
+    }
+
+    @Test fun searchesWithoutPlaceholderAndBackfillsOnlyFromTheAcceptedCandidate() = runTest {
+        val queries = mutableListOf<String>()
+        val matcher = SpotifyTrackMatcher(temporary.newFolder(), SpotifyMatchSearch { query ->
+            queries.add(query)
+            listOf(candidate(title = "Wrong song", artist = "Wrong Artist"), candidate(artist = " Unknown artist "),
+                candidate(artist = "Singer - Topic"))
+        }, this, StandardTestDispatcher(testScheduler), { 100 })
+        val song = matcher.resolve(track.copy(artist = " <UnKnOwN> "))
+        assertEquals(listOf(track.title), queries)
+        assertEquals("Singer", song.artist)
+        assertEquals("Singer", matcher.cachedMatch(track.copy(artist = "Unknown artist"))?.artist)
+    }
+
+    @Test fun knownSpotifyCreditSurvivesAMatchWithoutAByline() = runTest {
+        val matcher = SpotifyTrackMatcher(temporary.newFolder(), SpotifyMatchSearch { listOf(candidate(artist = "Unknown Artist")) },
+            this, StandardTestDispatcher(testScheduler), { 100 })
+        assertEquals(track.artist, matcher.resolve(track).artist)
+    }
+
+    @Test fun incompleteSessionMatchCanAcquireANewBylineForTheSameSparseSpotifyRow() = runTest {
+        var now = 100L
+        var onlineArtist = ""
+        val matcher = SpotifyTrackMatcher(temporary.newFolder(), SpotifyMatchSearch { listOf(candidate(artist = onlineArtist)) },
+            this, StandardTestDispatcher(testScheduler), { now })
+        val sparse = track.copy(artist = "<unknown>")
+        assertEquals("", matcher.resolve(sparse).artist)
+        now += SpotifyTrackMatcher.MISSING_ARTIST_RETRY_MS
+        onlineArtist = "Performer"
+        assertEquals("Performer", matcher.resolve(sparse).artist)
+    }
+
+    @Test fun titleAndDurationCannotChooseBetweenEquallyScoredDifferentArtists() = runTest {
+        val matcher = SpotifyTrackMatcher(temporary.newFolder(), SpotifyMatchSearch {
+            listOf(candidate(artist = "First"), candidate(artist = "Second").copy(videoId = "another"))
+        }, this, StandardTestDispatcher(testScheduler), { 100 })
+        val sparse = track.copy(artist = "<unknown>")
+        try { matcher.resolve(sparse); fail("Ambiguous recording was accepted") } catch (_: SpotifyException) { }
+        assertNull(matcher.cachedMatch(sparse))
+    }
+
+    @Test fun artistlessSessionMatchCanBePlayedAgainAndRefetchedForABetterCredit() = runTest {
+        val directory = temporary.newFolder()
+        var calls = 0
+        val matcher = SpotifyTrackMatcher(directory, SpotifyMatchSearch {
+            calls++
+            listOf(candidate(artist = ""))
+        }, this, StandardTestDispatcher(testScheduler), { 100 })
+        val sparse = track.copy(artist = "unknown artist")
+        val played = matcher.resolve(sparse)
+        assertEquals("", played.artist)
+        assertSame(played, matcher.resolve(sparse))
+        matcher.flush()
+        assertFalse(java.io.File(directory, "spotify_yt_match_cache.json").readText().contains("videoId"))
+        assertEquals(track.artist, matcher.resolve(track).artist)
+        assertEquals(2, calls)
+    }
+
+    @Test fun rechecksLegacyPlaceholderMatchOnDiskAndPersistsTheRepairedByline() = runTest {
+        val directory = temporary.newFolder()
+        val file = java.io.File(directory, "spotify_yt_match_cache.json")
+        val key = SpotifyTrackMatcher.keys(track).first()
+        file.writeText("""{"entries":{"$key":{"videoId":"old","title":"Northern Lights","artist":" Unknown artist ","durationMs":180000,"savedAtMs":50}}}""")
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val sparse = track.copy(artist = "")
+        val matcher = SpotifyTrackMatcher(directory, SpotifyMatchSearch { listOf(candidate()) }, this, dispatcher, { 100 })
+        matcher.warmUp()
+        assertNull(matcher.cachedMatch(sparse))
+        assertEquals("The Artist", matcher.resolve(sparse).artist)
+        matcher.flush()
+        val restored = SpotifyTrackMatcher(directory, SpotifyMatchSearch { error("Expected repaired disk hit") }, this, dispatcher, { 150 })
+        restored.warmUp()
+        assertEquals("The Artist", restored.resolve(sparse).artist)
+        assertFalse(file.readText().contains("Unknown artist", ignoreCase = true))
+    }
+
+    @Test fun newlySuppliedSpotifyCreditRefreshesAnIncompatibleMatchForTheSameId() = runTest {
+        val queries = mutableListOf<String>()
+        val matcher = SpotifyTrackMatcher(temporary.newFolder(), SpotifyMatchSearch { query ->
+            queries.add(query)
+            if (query == track.title) listOf(candidate(artist = "Earlier").copy(videoId = "old"))
+            else listOf(candidate().copy(videoId = "right"))
+        }, this, StandardTestDispatcher(testScheduler), { 100 })
+        val sparse = track.copy(artist = "")
+        assertEquals("Earlier", matcher.resolve(sparse).artist)
+        assertNull(matcher.cachedMatch(track))
+        assertEquals("right", matcher.resolve(track).videoId)
+        assertEquals(track.artist, matcher.cachedMatch(sparse)?.artist)
+        assertEquals(listOf(track.title, "${track.title} ${track.artist}"), queries)
+    }
+
+    @Test fun missingArtistsDoNotMakeDifferentSpotifyIdsWithTheSameTitleShareAMatch() = runTest {
+        var calls = 0
+        val matcher = SpotifyTrackMatcher(temporary.newFolder(), SpotifyMatchSearch {
+            calls++
+            listOf(candidate(artist = "Artist $calls").copy(videoId = "video$calls"))
+        }, this, StandardTestDispatcher(testScheduler), { 100 })
+        val sparse = track.copy(artist = "", isrc = null)
+        assertEquals("video1", matcher.resolve(sparse).videoId)
+        assertEquals("video2", matcher.resolve(sparse.copy(id = "another")).videoId)
+        assertEquals(2, calls)
+    }
+
     @Test fun exactArtistAudioAndDurationWinAgainstVideoAndWrongArtist() {
         val official = SpotifyTrackMatcher.score(track, candidate("Northern Lights (Official Audio)"))
         assertTrue(official > SpotifyTrackMatcher.score(track, candidate("Northern Lights (Official Video)", "The Artist", 204_000)))

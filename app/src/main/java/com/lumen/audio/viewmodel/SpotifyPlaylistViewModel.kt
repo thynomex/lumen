@@ -14,12 +14,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 
 class SpotifyPlaylistViewModel @JvmOverloads constructor(
     application: Application,
@@ -129,7 +128,12 @@ class SpotifyPlaylistViewModel @JvmOverloads constructor(
         }
     }
 
-    fun resolveAndPlayTrack(track: SpotifyTrack, queue: List<SpotifyTrack> = tracks.value, onResolved: (List<SongItem>, Int) -> Unit) {
+    fun resolveAndPlayTrack(track: SpotifyTrack, queue: List<SpotifyTrack> = tracks.value,
+        selectedIndex: Int = -1,
+        queueRevision: () -> Long = { 0L },
+        onAppend: ((Long, List<SongItem>) -> Unit)? = null,
+        onResolved: (List<SongItem>, Int) -> Unit
+    ) {
         playJob?.cancel()
         val request = generation
         val playRequest = ++playGeneration
@@ -140,14 +144,30 @@ class SpotifyPlaylistViewModel @JvmOverloads constructor(
             try {
                 val selected = dependencies.matcher.resolve(track)
                 if (request != generation || playRequest != playGeneration || accountRevision != dependencies.auth.sessionRevision) return@launch
-                val ready = queue.mapNotNull { if (it.id == track.id) selected else cachedMatch(it) }.toMutableList()
-                if (ready.none { it.videoId == selected.videoId }) ready.add(0, selected)
-                onResolved(ready, ready.indexOfFirst { it.videoId == selected.videoId }.coerceAtLeast(0))
-                prefetchMatches(queue)
+                mutableMatching.value = null
+                playSpotifySelection(track, selected, queue, selectedIndex, ::cachedMatch, dependencies.matcher::resolve,
+                    queueRevision, { request == generation && playRequest == playGeneration &&
+                        accountRevision == dependencies.auth.sessionRevision }, onResolved, onAppend)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) { if (request == generation && playRequest == playGeneration) mutableError.value = spotifyError(error) }
             finally { if (request == generation && playRequest == playGeneration) mutableMatching.value = null }
         }
+    }
+
+    suspend fun downloadSelection(tracks: List<SpotifyTrack>, enqueue: (SongItem) -> Unit): Int {
+        val revision = dependencies.auth.sessionRevision
+        val request = generation
+        val seen = hashSetOf<String>()
+        for (batch in tracks.chunked(6)) {
+            if (request != generation || revision != dependencies.auth.sessionRevision) break
+            val matches = resolveSpotifyBatch(batch, dependencies.matcher::resolve)
+            if (request != generation || revision != dependencies.auth.sessionRevision) break
+            for (song in matches) {
+                val id = song.videoId?.takeIf { it.isNotBlank() } ?: continue
+                if (seen.add(id)) enqueue(song)
+            }
+        }
+        return seen.size
     }
 
     fun playAll(shuffle: Boolean = false, onResolved: (List<SongItem>, Int) -> Unit) {
@@ -161,15 +181,7 @@ class SpotifyPlaylistViewModel @JvmOverloads constructor(
         mutableMatchingQueue.value = true
         playJob = workScope.launch {
             try {
-                val resolved = coroutineScope {
-                    queue.chunked(8).flatMap { batch ->
-                        batch.map { track -> async {
-                            try { dependencies.matcher.resolve(track) }
-                            catch (cancelled: CancellationException) { throw cancelled }
-                            catch (_: Exception) { null }
-                        } }.awaitAll().filterNotNull()
-                    }
-                }
+                val resolved = queue.chunked(8).flatMap { resolveSpotifyBatch(it, dependencies.matcher::resolve) }
                 if (request == generation && playRequest == playGeneration && revision == dependencies.auth.sessionRevision) {
                     if (resolved.isEmpty()) mutableError.value = "No playable matches were found."
                     else onResolved(resolved, 0)

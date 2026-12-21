@@ -10,6 +10,7 @@ interface SyncLrcApi {
         @Query("track") track: String,
         @Query("artist") artist: String,
         @Query("album") album: String?,
-        @Query("duration") duration: Int? // duration in seconds
+        @Query("duration") duration: Int?, // duration in seconds
+        @Query("type") type: String? = null
     ): Call<SyncLrcResponse>
 }

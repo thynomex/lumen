@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.lumen.audio.model.ArtistCredit
 import com.lumen.audio.model.SongItem
 import com.lumen.audio.viewmodel.SpotifyPlaylistViewModel
 
@@ -54,6 +55,8 @@ fun SpotifyPlaylistDetailScreen(
     onPlayQueue: (List<SongItem>, Int) -> Unit,
     onBack: () -> Unit,
     onEnqueue: (SongItem, Boolean) -> Unit,
+    queueRevision: () -> Long = { 0L },
+    onAppend: ((Long, List<SongItem>) -> Unit)? = null,
     viewModel: SpotifyPlaylistViewModel = viewModel(),
 ) {
     val playlist by viewModel.playlist.collectAsState()
@@ -91,6 +94,7 @@ fun SpotifyPlaylistDetailScreen(
                                 Text("Shuffle")
                             }
                         }
+                        if (tracks.isNotEmpty()) SpotifyPlaylistDownload(playlist?.name ?: "Spotify playlist", tracks, viewModel)
                         Spacer(Modifier.height(12.dp))
                     }
                 }
@@ -101,7 +105,7 @@ fun SpotifyPlaylistDetailScreen(
                     }
                 } }
                 itemsIndexed(tracks, key = { index, track -> "${track.id}:$index" }, contentType = { _, _ -> "track" }) { index, track ->
-                    val ready = remember(track, cacheRevision) { viewModel.cachedMatch(track) != null }
+                    val match = remember(track, cacheRevision) { viewModel.cachedMatch(track) }
                     val duration = remember(track.durationMs) { "${track.durationMs / 60_000}:${(track.durationMs / 1000 % 60).toString().padStart(2, '0')}" }
                     com.lumen.audio.ui.components.SwipeToEnqueue(track.id, onEnqueue = { next ->
                         viewModel.resolveForQueue(track) { song ->
@@ -110,7 +114,7 @@ fun SpotifyPlaylistDetailScreen(
                         }
                     }) {
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
-                        viewModel.resolveAndPlayTrack(track) { songs, selected ->
+                        viewModel.resolveAndPlayTrack(track, selectedIndex = index, queueRevision = queueRevision, onAppend = onAppend) { songs, selected ->
                             if (songs.size == 1) onPlaySong(songs.single()) else onPlayQueue(songs, selected)
                         }
                     }.padding(vertical = 10.dp, horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -118,11 +122,11 @@ fun SpotifyPlaylistDetailScreen(
                         SpotifyArtwork(track.imageUrl, Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)))
                         Column(Modifier.weight(1f)) {
                             Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                            Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(ArtistCredit.known(track.artist) ?: ArtistCredit.display(match?.artist), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Text(duration, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (matching == track.id && !ready) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        else if (ready) Icon(Icons.Default.CheckCircle, "Ready to play", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                        if (matching == track.id && match == null) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        else if (match != null) Icon(Icons.Default.CheckCircle, "Ready to play", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                     }
                 }
                 }

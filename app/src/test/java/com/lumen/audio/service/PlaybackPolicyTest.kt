@@ -4,6 +4,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlaybackPolicyTest {
+    @Test fun failedTrackRetryBypassesLosslessProvidersAndKeepsTheNormalSourceOrder() {
+        assertTrue(PlaybackPolicy.shouldResolveLosslessOnRetry(isRetry = false))
+        assertFalse(PlaybackPolicy.shouldResolveLosslessOnRetry(isRetry = true))
+    }
+
     @Test fun transientRecoveryHasABoundedBackoff() {
         val state = PlaybackRequestState()
         state.begin(true)
@@ -80,5 +85,56 @@ class PlaybackPolicyTest {
         assertFalse(PlaybackPolicy.isCurrentPreparation(1, 1, 2, 3, 10, 10, true))
         assertFalse(PlaybackPolicy.isCurrentPreparation(1, 1, 2, 2, 10, 11, true))
         assertFalse(PlaybackPolicy.isCurrentPreparation(1, 1, 2, 2, 10, 10, false))
+    }
+
+    @Test fun streamFailuresRetryTwiceThenSkipWithIncreasingDelayAndPauseAtLegacyThresholds() {
+        val policy = PlaybackFailurePolicy()
+        policy.onTrackSelected()
+        assertEquals(PlaybackFailureAction.RETRY_SAME_TRACK, policy.onStreamFailure(true).action)
+        assertEquals(PlaybackFailureAction.RETRY_SAME_TRACK, policy.onStreamFailure(true).action)
+        assertEquals(PlaybackFailureDecision(PlaybackFailureAction.SKIP_TRACK, 400L), policy.onStreamFailure(true))
+
+        policy.onTrackSelected()
+        repeat(2) { assertEquals(PlaybackFailureAction.RETRY_SAME_TRACK, policy.onStreamFailure(true).action) }
+        assertEquals(PlaybackFailureDecision(PlaybackFailureAction.SKIP_TRACK, 800L), policy.onStreamFailure(true))
+
+        policy.onTrackSelected()
+        repeat(2) { assertEquals(PlaybackFailureAction.RETRY_SAME_TRACK, policy.onStreamFailure(true).action) }
+        assertEquals(PlaybackFailureAction.PAUSE, policy.onStreamFailure(false).action)
+    }
+
+    @Test fun connectedPlaybackPausesAfterFiveFailedTracksAndReadyAudioResetsTheCircuitBreaker() {
+        val policy = PlaybackFailurePolicy()
+        repeat(4) { failure ->
+            policy.onTrackSelected()
+            repeat(2) { assertEquals(PlaybackFailureAction.RETRY_SAME_TRACK, policy.onStreamFailure(true).action) }
+            assertEquals(PlaybackFailureDecision(PlaybackFailureAction.SKIP_TRACK, 400L * (failure + 1)), policy.onStreamFailure(true))
+        }
+        policy.onTrackSelected()
+        repeat(2) { assertEquals(PlaybackFailureAction.RETRY_SAME_TRACK, policy.onStreamFailure(true).action) }
+        assertEquals(PlaybackFailureAction.PAUSE, policy.onStreamFailure(true).action)
+
+        policy.onPlaybackReady()
+        policy.onTrackSelected()
+        assertEquals(PlaybackFailureAction.RETRY_SAME_TRACK, policy.onStreamFailure(true).action)
+        assertEquals(PlaybackFailureAction.RETRY_SAME_TRACK, policy.onStreamFailure(true).action)
+        assertEquals(PlaybackFailureDecision(PlaybackFailureAction.SKIP_TRACK, 400L), policy.onStreamFailure(true))
+    }
+
+    @Test fun resolutionFailuresSkipTwiceThenPauseAtThree() {
+        val policy = PlaybackFailurePolicy()
+        assertEquals(PlaybackFailureDecision(PlaybackFailureAction.SKIP_TRACK, 600L), policy.onResolutionFailure())
+        assertEquals(PlaybackFailureDecision(PlaybackFailureAction.SKIP_TRACK, 600L), policy.onResolutionFailure())
+        assertEquals(PlaybackFailureAction.PAUSE, policy.onResolutionFailure().action)
+    }
+
+    @Test fun previousTrackWarmupSelectsOnlyTheLinearPredecessor() {
+        assertNull(PlaybackPolicy.previousWarmupIndex(0))
+        assertEquals(0, PlaybackPolicy.previousWarmupIndex(1))
+        assertEquals(3, PlaybackPolicy.previousWarmupIndex(4))
+        assertFalse(PlaybackPolicy.mayWarmPreviousTrack(1, unmetered = false, offlineOnly = false, dataSaver = false))
+        assertFalse(PlaybackPolicy.mayWarmPreviousTrack(1, unmetered = true, offlineOnly = true, dataSaver = false))
+        assertFalse(PlaybackPolicy.mayWarmPreviousTrack(1, unmetered = true, offlineOnly = false, dataSaver = true))
+        assertTrue(PlaybackPolicy.mayWarmPreviousTrack(1, unmetered = true, offlineOnly = false, dataSaver = false))
     }
 }

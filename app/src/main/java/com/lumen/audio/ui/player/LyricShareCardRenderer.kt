@@ -9,6 +9,7 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.core.content.FileProvider
 import com.lumen.audio.BuildConfig
+import com.lumen.audio.model.ArtistCredit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -16,16 +17,27 @@ import java.io.File
 
 object LyricShareCardRenderer {
     enum class Format(val label: String, val height: Int) { PORTRAIT("4:5", 1350), STORY("Story 9:16", 1920), SQUARE("Square", 1080) }
-    const val MAX_LINES = 5
+    enum class Alignment(val label: String) { LEFT("Left"), CENTER("Center"), RIGHT("Right") }
+    const val MAX_LINES = 12
+    const val MAX_CHARACTERS = 450
+    private val lineBreaks = Regex("[\\r\\n]+")
+    private fun clean(line: String) = line.trim().replace(lineBreaks, " ")
+
+    fun canSelect(lines: List<String>, indices: Set<Int>): Boolean =
+        indices.size in 1..MAX_LINES && indices.all { it in lines.indices && lines[it].isNotBlank() } &&
+            indices.sumOf { clean(lines[it]).length } <= MAX_CHARACTERS
+
     /** Keep source order, including intentional repeated lyrics at distinct indices. */
     fun selectedLines(lines: List<String>, indices: Set<Int>): List<String> {
-        require(indices.size in 1..MAX_LINES) { "Select 1 to 5 lines" }
-        require(indices.all { it in lines.indices && lines[it].isNotBlank() }) { "Select nonblank lyric lines" }
-        return indices.sorted().map { lines[it].trim().replace(Regex("[\\r\\n]+"), " ") }
+        require(canSelect(lines, indices)) { "Select up to $MAX_LINES nonblank lines and $MAX_CHARACTERS characters" }
+        return indices.sorted().map { clean(lines[it]) }
     }
 
-    suspend fun render(title: String, artist: String, lines: List<String>, accentColor: Int, artwork: Bitmap? = null, format: Format = Format.PORTRAIT): ByteArray = withContext(Dispatchers.Default) {
-        require(lines.size in 1..MAX_LINES && lines.all { it.isNotBlank() })
+    suspend fun render(
+        title: String, artist: String, lines: List<String>, accentColor: Int, artwork: Bitmap? = null,
+        format: Format = Format.PORTRAIT, alignment: Alignment = Alignment.LEFT
+    ): ByteArray = withContext(Dispatchers.Default) {
+        val quote = selectedLines(lines, lines.indices.toSet()).joinToString("\n")
         val height = format.height
         val bitmap = Bitmap.createBitmap(1080, height, Bitmap.Config.ARGB_8888)
         try {
@@ -62,16 +74,26 @@ object LyricShareCardRenderer {
                 return layout.height
             }
             text(title, 344f, 120f, 648, 44f, 2, true)
-            text(artist, 344f, 236f, 648, 30f, 1)
-            val quote = lines.joinToString("\n") { it.trim() }
-            var size = 64f
-            fun quoteHeight(font: Float): Int = StaticLayout.Builder.obtain(quote, 0, quote.length,
+            ArtistCredit.known(artist)?.let { text(it, 344f, 236f, 648, 30f, 1) }
+            val align = when (alignment) {
+                Alignment.LEFT -> Layout.Alignment.ALIGN_NORMAL
+                Alignment.CENTER -> Layout.Alignment.ALIGN_CENTER
+                Alignment.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
+            }
+            fun quoteLayout(font: Float) = StaticLayout.Builder.obtain(quote, 0, quote.length,
                 TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = font; typeface = Typeface.create("sans-serif", Typeface.BOLD) }, 904)
-                .setIncludePad(false).setLineSpacing(8f, 1f).build().height
+                .setAlignment(align).setIncludePad(false).setLineSpacing(font * 0.12f, 1f).build()
             val textHeight = height - 560
-            while (size > 24f && quoteHeight(size) > textHeight) size -= 2f
-            val maxLines = (textHeight / (size * 1.25f + 8f)).toInt().coerceAtLeast(1)
-            text(quote, 88f, 390f, 904, size, maxLines, true)
+            var low = 8
+            var high = 64
+            while (low < high) {
+                val mid = (low + high + 1) / 2
+                if (quoteLayout(mid.toFloat()).height <= textHeight) low = mid else high = mid - 1
+            }
+            val save = canvas.save()
+            canvas.translate(88f, 390f)
+            quoteLayout(low.toFloat()).draw(canvas)
+            canvas.restoreToCount(save)
             paint.color = if (light) 0x18000000 else 0x22FFFFFF
             canvas.drawRoundRect(RectF(88f, height - 140f, 342f, height - 72f), 34f, 34f, paint)
             text("Lumen", 116f, height - 123f, 210, 29f, 1, true)
@@ -81,13 +103,29 @@ object LyricShareCardRenderer {
         } finally { bitmap.recycle() }
     }
 
-    suspend fun share(context: Context, png: ByteArray) {
+    suspend fun share(context: Context, png: ByteArray, instagramStory: Boolean = false) {
         val uri = withContext(Dispatchers.IO) {
             val file = File(context.cacheDir, "lumen_lyric_card.png")
             file.writeBytes(png)
             FileProvider.getUriForFile(context, BuildConfig.APPLICATION_ID + ".fileprovider", file)
         }
         withContext(Dispatchers.Main) {
+            if (instagramStory) {
+                val story = Intent("com.instagram.share.ADD_TO_STORY").apply {
+                    setPackage("com.instagram.android")
+                    setDataAndType(uri, "image/png")
+                    clipData = ClipData.newRawUri("Lyric story", uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                try {
+                    context.startActivity(story)
+                    return@withContext
+                } catch (_: android.content.ActivityNotFoundException) {
+                    // A device without Instagram can still share the 9:16 image.
+                } catch (_: SecurityException) {
+                    // A restricted profile may have disabled direct story sharing.
+                }
+            }
             val send = Intent(Intent.ACTION_SEND).apply {
                 type = "image/png"; putExtra(Intent.EXTRA_STREAM, uri)
                 clipData = ClipData.newRawUri("Lyric quote", uri)

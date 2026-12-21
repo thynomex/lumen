@@ -28,6 +28,17 @@ class ListeningHistoryAccumulatorTest {
         assertEquals(8000L, history.pendingDuration(600_000L, force = true))
     }
 
+    @Test fun pausingHistoryMidTrackExcludesTheEntirePausedInterval() {
+        val history = ListeningHistoryAccumulator()
+        history.setPlaying(true, 10_000L)
+        history.setPlaying(false, 25_000L) // History preference was enabled.
+        history.setPlaying(false, 125_000L) // Still paused.
+        history.setPlaying(true, 125_000L) // Preference was disabled again.
+        history.setPlaying(false, 140_000L)
+
+        assertEquals(30_000L, history.pendingDuration(140_000L, force = true))
+    }
+
     @Test fun songChangeFlushesShortPlaysButNotAccidentalTaps() {
         val history = ListeningHistoryAccumulator()
         history.setPlaying(true, 0L)

@@ -35,9 +35,27 @@ import com.lumen.audio.R
 import com.lumen.audio.model.SongItem
 import com.lumen.audio.service.PlaybackQolPreferences
 import com.lumen.audio.ui.QueueListItem
+import com.lumen.audio.ui.SnackbarController
+import com.lumen.audio.ui.theme.observeKey
 import com.lumen.audio.ui.rememberDragDropState
 import com.lumen.audio.viewmodel.PlayerSharedViewModel
+import com.lumen.audio.viewmodel.QueueClearMode
 import kotlin.math.abs
+
+internal fun formatQueueSummary(songCount: Int, remainingDurationMs: Long): String {
+    val count = songCount.coerceAtLeast(0)
+    val summary = "$count ${if (count == 1) "song" else "songs"}"
+    if (remainingDurationMs <= 0L) return summary
+    val totalMinutes = remainingDurationMs / 60_000L
+    val hours = totalMinutes / 60
+    val minutes = totalMinutes % 60
+    val duration = when {
+        hours > 0 -> "$hours hr $minutes min remaining"
+        minutes > 0 -> "$minutes min remaining"
+        else -> "less than 1 min remaining"
+    }
+    return "$summary • $duration"
+}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
 @Composable
@@ -58,7 +76,7 @@ fun SlidingQueueDrawer(
     dynamicAccentColor: Color,
     isDark: Boolean,
     onRemoveFromQueue: ((Int) -> Unit)? = null,
-    onClearQueue: ((Boolean) -> Unit)? = null,
+    onClearQueue: ((QueueClearMode) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val configuration = LocalConfiguration.current
@@ -178,7 +196,13 @@ fun SlidingQueueDrawer(
 
             val context = LocalContext.current
             val playbackQol = remember(context) { PlaybackQolPreferences(context) }
-            var autoplayEnabled by remember { mutableStateOf(playbackQol.autoplayEnabled) }
+            val autoplayEnabled by context.getSharedPreferences(PlaybackQolPreferences.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                .observeKey("autoplay_enabled", true)
+            val queueSummary = remember(songList, currentSongIndex) {
+                val duration = songList.drop(currentSongIndex.coerceAtLeast(0))
+                    .sumOf { it.duration.coerceAtLeast(0L) }
+                formatQueueSummary(songList.size, duration)
+            }
             var showClearMenu by remember { mutableStateOf(false) }
             val currentSong = songList.getOrNull(currentSongIndex)
             val queueSourceTitle = remember(currentSong, songList.size) {
@@ -236,7 +260,7 @@ fun SlidingQueueDrawer(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${songList.size} ${if (songList.size == 1) "song" else "songs"}",
+                                    text = queueSummary,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -248,7 +272,7 @@ fun SlidingQueueDrawer(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            com.lumen.audio.ui.library.SaveQueueToPlaylist(songList, compactPill = true)
+                            com.lumen.audio.ui.library.SaveQueueToPlaylist(songList, compactPill = true, currentIndex = currentSongIndex)
                             if (onClearQueue != null) {
                                 Box {
                                     Surface(
@@ -274,16 +298,27 @@ fun SlidingQueueDrawer(
                                     ) {
                                         DropdownMenuItem(
                                             text = { Text("Clear upcoming tracks") },
+                                            enabled = currentSong != null,
                                             onClick = {
                                                 showClearMenu = false
-                                                onClearQueue(true)
+                                                onClearQueue(QueueClearMode.UPCOMING)
+                                                SnackbarController.showMessage("Cleared upcoming tracks")
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Clear all except current") },
+                                            enabled = currentSong != null,
+                                            onClick = {
+                                                showClearMenu = false
+                                                onClearQueue(QueueClearMode.ALL_EXCEPT_CURRENT)
+                                                SnackbarController.showMessage("Cleared queue except current track")
                                             }
                                         )
                                         DropdownMenuItem(
                                             text = { Text("Clear entire queue") },
                                             onClick = {
                                                 showClearMenu = false
-                                                onClearQueue(false)
+                                                onClearQueue(QueueClearMode.ENTIRE_QUEUE)
                                             }
                                         )
                                     }
@@ -323,7 +358,6 @@ fun SlidingQueueDrawer(
                         Switch(
                             checked = autoplayEnabled,
                             onCheckedChange = { enabled ->
-                                autoplayEnabled = enabled
                                 playbackQol.autoplayEnabled = enabled
                             }
                         )

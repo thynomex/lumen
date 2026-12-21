@@ -6,7 +6,7 @@
 
 // Ring buffer capacity: 500ms of audio at maximum resolution (384kHz, 32-bit float/int, stereo)
 // 384000 samples/sec * 8 bytes/frame * 0.5s = ~1,536,000 bytes
-static constexpr size_t DEFAULT_RING_BUFFER_CAPACITY = 1536000;
+static constexpr size_t DEFAULT_RING_BUFFER_CAPACITY = 2'097'152;
 
 OboeStreamEngine::OboeStreamEngine()
     : mRingBuffer(std::make_unique<LockFreeRingBuffer>(DEFAULT_RING_BUFFER_CAPACITY)) {}
@@ -94,9 +94,11 @@ bool OboeStreamEngine::openStream(int32_t deviceId, int32_t sampleRate, int32_t 
         return false;
     }
     mActiveStream.store(mStream.get(), std::memory_order_release);
+    mActiveBufferSizeInFrames.store(mStream->getBufferSizeInFrames(), std::memory_order_release);
     mRingBuffer->reset();
     mHardwareFrames.store(0, std::memory_order_relaxed);
     mFinalDataFrame.store(0, std::memory_order_relaxed);
+    mFinalBufferSizeInFrames.store(0, std::memory_order_relaxed);
     mTotalFramesRendered.store(0, std::memory_order_relaxed);
     mUnderflowCount.store(0, std::memory_order_relaxed);
 
@@ -143,6 +145,7 @@ bool OboeStreamEngine::flush() {
     // The producer is the calling renderer thread; the consumer is now quiescent.
     mRingBuffer->reset();
     mFinalDataFrame.store(0, std::memory_order_relaxed);
+    mFinalBufferSizeInFrames.store(0, std::memory_order_relaxed);
     if (mStream->getState() == oboe::StreamState::Paused && mStream->flush() != oboe::Result::OK) return false;
     return !resume || mStream->requestStart() == oboe::Result::OK;
 }
@@ -161,6 +164,7 @@ void OboeStreamEngine::close() {
 
 void OboeStreamEngine::closeStreamInternal() {
     mActiveStream.store(nullptr, std::memory_order_release);
+    mActiveBufferSizeInFrames.store(0, std::memory_order_release);
     if (mStream) {
         mStream->stop();
         mStream->close();
@@ -173,15 +177,13 @@ void OboeStreamEngine::closeStreamInternal() {
 
 bool OboeStreamEngine::hasDrained() const noexcept {
     if (mRingBuffer->getAvailableRead() != 0) return false;
-    std::lock_guard<std::mutex> lock(mStreamMutex);
-    if (!mStream) return true;
+    if (mActiveStream.load(std::memory_order_acquire) == nullptr) return true;
     const auto finalFrame = mFinalDataFrame.load(std::memory_order_acquire);
     if (finalFrame == 0) return true;
-    int64_t played = 0, timeNanos = 0;
-    if (mStream->getTimestamp(CLOCK_MONOTONIC, &played, &timeNanos) == oboe::Result::OK) {
-        return played >= finalFrame;
-    }
-    return mHardwareFrames.load(std::memory_order_acquire) >= finalFrame + mStream->getBufferSizeInFrames();
+    // Keep this renderer poll lock free. The callback's frame counter is monotonic
+    // and already includes the hardware callback cadence.
+    return mHardwareFrames.load(std::memory_order_acquire) >=
+        finalFrame + mFinalBufferSizeInFrames.load(std::memory_order_relaxed);
 }
 
 int64_t OboeStreamEngine::getHardwareTimestampUs() {
@@ -226,6 +228,8 @@ oboe::DataCallbackResult OboeStreamEngine::onAudioReady(
     const auto start = mHardwareFrames.fetch_add(numFrames, std::memory_order_acq_rel);
     if (dataFrames > 0) {
         mTotalFramesRendered.fetch_add(dataFrames, std::memory_order_relaxed);
+        const auto bufferFrames = mActiveBufferSizeInFrames.load(std::memory_order_relaxed);
+        if (bufferFrames > 0) mFinalBufferSizeInFrames.store(bufferFrames, std::memory_order_relaxed);
         mFinalDataFrame.store(start + dataFrames, std::memory_order_release);
     }
     return oboe::DataCallbackResult::Continue;

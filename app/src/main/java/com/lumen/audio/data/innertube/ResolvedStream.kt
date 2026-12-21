@@ -11,8 +11,20 @@ data class ResolvedStream(
     val cacheKey: String? = null,
     val bitrateBps: Int? = null,
     val contentLengthBytes: Long? = null,
-    val youtubeVideoId: String? = null
+    val youtubeVideoId: String? = null,
+    val artist: String? = null,
+    val artistSource: PlayerArtistSource = PlayerArtistSource.UPLOADER
 ) {
+    val musicArtist: String? get() = if (artistSource >= PlayerArtistSource.MUSIC) MusicByline.performer(artist) else null
+
+    internal fun withMetadataFrom(track: PlayerResult?): ResolvedStream {
+        if (track == null || track.videoId != youtubeVideoId) return this
+        val credit = track.normalizedArtist ?: return this
+        if (artist != null && track.artistSource < artistSource) return this
+        return if (credit == artist && track.artistSource == artistSource) this
+            else copy(artist = credit, artistSource = track.artistSource)
+    }
+
     companion object {
         fun from(videoId: String, stream: StreamData): ResolvedStream =
             ResolvedStream(

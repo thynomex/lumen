@@ -57,7 +57,8 @@ class ContentFilterStoreTest {
     @Test fun allSupportedDefaultTabsPersist() {
         val prefs = FilterPreferences()
         val store = ContentFilterStore(prefs.api)
-        assertEquals("Songs", store.state.value.defaultLibraryTab)
+        assertEquals("", store.state.value.defaultLibraryTab)
+        assertTrue(ContentFilterStore.LIBRARY_TABS.containsAll(listOf("", "Artists", "Device Files")))
         ContentFilterStore.LIBRARY_TABS.forEach { tab ->
             store.setDefaultLibraryTab(tab)
             assertEquals(tab, ContentFilterStore(prefs.api).state.value.defaultLibraryTab)
@@ -68,8 +69,8 @@ class ContentFilterStoreTest {
         val prefs = FilterPreferences()
         prefs.values["default_library_tab"] = "unknown"
         val store = ContentFilterStore(prefs.api)
-        assertEquals("Songs", store.state.value.defaultLibraryTab)
-        assertThrows(IllegalArgumentException::class.java) { store.setDefaultLibraryTab("Artists") }
+        assertEquals("", store.state.value.defaultLibraryTab)
+        assertThrows(IllegalArgumentException::class.java) { store.setDefaultLibraryTab("Unsupported") }
         assertEquals("unknown", prefs.values["default_library_tab"])
     }
 

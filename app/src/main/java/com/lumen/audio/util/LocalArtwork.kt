@@ -2,6 +2,7 @@ package com.lumen.audio.util
 
 import android.appwidget.AppWidgetManager
 import android.content.Context
+import com.lumen.audio.model.ArtistCredit
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
@@ -70,7 +71,7 @@ object LocalArtwork {
         override fun sizeOf(key: String, value: Picture): Int = (value.bytes?.size ?: 0) + key.length * 2 + 128
     }
     private val sourceLocks = Array(32) { Mutex() }
-    private val extractionSlots = Semaphore(2)
+    private val extractionSlots = Semaphore(Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
     private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val widgetJobs = mutableMapOf<Pair<Int, Int>, Job>()
 
@@ -132,25 +133,41 @@ object LocalArtwork {
                 retriever.release()
             }
         }
+        var uriReadable = false
         try {
             context.contentResolver.openFileDescriptor(source.uri, "r")?.use { descriptor ->
+                uriReadable = true
                 retrieve { it.setDataSource(descriptor.fileDescriptor) }?.let { return it }
             }
         } catch (_: Exception) {
             // Old playlist entries can retain a valid path after their MediaStore ID disappears.
         }
+        val path = source.filePath?.takeUnless { it.startsWith("http://") || it.startsWith("https://") }
+        val maybeContainerWithVorbisArt = path == null ||
+            path.endsWith(".ogg", ignoreCase = true) ||
+            path.endsWith(".opus", ignoreCase = true) ||
+            path.endsWith(".flac", ignoreCase = true) ||
+            path.endsWith(".oga", ignoreCase = true)
         // Some Android versions omit Vorbis/Opus METADATA_BLOCK_PICTURE. Parse only headers.
-        try {
-            context.contentResolver.openInputStream(source.uri)?.use {
-                EmbeddedArtworkReader.read(it)?.let { picture -> return picture }
-            }
-        } catch (_: Exception) { }
-        val path = source.filePath?.takeUnless { it.startsWith("http://") || it.startsWith("https://") } ?: return null
+        if (maybeContainerWithVorbisArt) {
+            try {
+                context.contentResolver.openInputStream(source.uri)?.use {
+                    uriReadable = true
+                    EmbeddedArtworkReader.read(it)?.let { picture -> return picture }
+                }
+            } catch (_: Exception) { }
+        }
+        // Only fall back to direct File access if the ContentResolver URI could not be opened.
+        if (uriReadable || path == null) return null
         return try {
             val file = File(path)
             if (!file.isFile) null else {
                 val native = retrieve { it.setDataSource(file.absolutePath) }
-                native ?: file.inputStream().use(EmbeddedArtworkReader::read)
+                native ?: if (maybeContainerWithVorbisArt) {
+                    file.inputStream().use(EmbeddedArtworkReader::read)
+                } else {
+                    null
+                }
             }
         } catch (_: Exception) {
             null
@@ -215,7 +232,8 @@ class LocalArtworkFetcher(private val data: LocalArtworkSource, private val opti
             val albumAndArtist = arrayOf(MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.ARTIST)
             val albumIsKnown = resolver.query(data.uri, albumAndArtist, null, null, null)?.use {
                 it.moveToFirst() && (0..1).all { column ->
-                    it.getString(column)?.trim()?.lowercase(java.util.Locale.ROOT) !in GENERIC_TAGS
+                    val value = ArtistCredit.known(it.getString(column))
+                    value != null && value.lowercase(java.util.Locale.ROOT) !in GENERIC_TAGS
                 }
             } == true
             if (albumIsKnown) {
@@ -242,7 +260,7 @@ class LocalArtworkFetcher(private val data: LocalArtworkSource, private val opti
     }
 
     private companion object {
-        val GENERIC_TAGS = setOf(null, "", "<unknown>", "unknown", "unknown artist", "unknown album", "various artists",
+        val GENERIC_TAGS = setOf("unknown album", "various artists",
             "download", "downloads", "music", "audio", "internal storage", "sd card", "telegram", "whatsapp audio", "media")
     }
 

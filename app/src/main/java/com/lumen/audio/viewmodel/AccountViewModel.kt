@@ -11,9 +11,11 @@ import com.lumen.audio.data.innertube.OnlineSong
 import com.lumen.audio.data.innertube.UserProfile
 import com.lumen.audio.data.innertube.YouTubeMusic
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Activity-scoped account state with parallel, shared library requests. */
 class AccountViewModel(application: Application) : AndroidViewModel(application) {
@@ -144,6 +146,19 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
         AccountManager.saveLoginState(context, cookies)
         YouTubeMusic.setCookie(cookies)
         refreshAll()
+    }
+
+    fun loginWithManualCookie(rawCookie: String, onResult: (Result<UserProfile>) -> Unit) {
+        viewModelScope.launch {
+            val context = getApplication<Application>()
+            val result = withContext(Dispatchers.IO) { AccountManager.testAndSaveCookie(context, rawCookie) }
+            result.onSuccess { profile ->
+                YouTubeMusic.setCookie(AccountManager.getAuthCookie(context))
+                _userProfile.value = profile
+                loadLibrary(force = true)
+                onResult(Result.success(profile))
+            }.onFailure { error -> onResult(Result.failure(error)) }
+        }
     }
 
     fun toggleSync(enabled: Boolean) {

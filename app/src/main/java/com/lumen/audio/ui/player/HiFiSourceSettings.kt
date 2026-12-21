@@ -2,6 +2,9 @@ package com.lumen.audio.ui.player
 
 import android.content.Context
 import android.content.Intent
+import android.webkit.CookieManager
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -19,6 +22,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -385,8 +390,22 @@ private fun SourceAccountDialog(provider: HiFiProvider, dismiss: () -> Unit) {
     var status by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var code by remember { mutableStateOf<TidalDeviceAuth.Code?>(null) }
+    var membership by remember(provider) { mutableStateOf<String?>(null) }
+    var showDeezerBrowser by remember(provider) { mutableStateOf(false) }
+    var arlCandidate by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(provider) {
-        name = withContext(Dispatchers.IO) { runCatching { AudioProviderAccounts.read(context, provider.id)?.optString("name", provider.label) }.getOrNull() }
+        val account = withContext(Dispatchers.IO) { runCatching { AudioProviderAccounts.read(context, provider.id) }.getOrNull() }
+            ?: return@LaunchedEffect
+        name = account.optString("name", provider.label)
+        val offline = com.lumen.audio.service.PlaybackQolPreferences(context).offlineOnlyMode
+        membership = when {
+            provider == HiFiProvider.DEEZER && account.has("lossless") ->
+                if (account.optBoolean("lossless")) "HiFi · Lossless" else "Standard"
+            provider == HiFiProvider.TIDAL && !offline -> try {
+                TidalDeviceAuth.membership(context)
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            else -> null
+        }
     }
     fun action(block: suspend () -> Unit) {
         busy = true
@@ -397,15 +416,49 @@ private fun SourceAccountDialog(provider: HiFiProvider, dismiss: () -> Unit) {
             } finally { busy = false }
         }
     }
+    LaunchedEffect(arlCandidate) {
+        val arl = arlCandidate ?: return@LaunchedEffect
+        if (provider != HiFiProvider.DEEZER || busy) return@LaunchedEffect
+        busy = true
+        status = null
+        try {
+            val info = withContext(Dispatchers.IO) { DeezerAudioProvider.verifyArlSuspend(arl) }
+            if (info == null) {
+                status = "Deezer could not validate this browser session. Keep the sign-in open and try again."
+                arlCandidate = null
+            } else {
+                withContext(Dispatchers.IO) {
+                    AudioProviderAccounts.save(context, "deezer", JSONObject()
+                        .put("token", arl).put("name", info.name).put("lossless", info.lossless))
+                    DeezerAudioProvider.setManualArl(arl, info.lossless)
+                }
+                name = info.name
+                membership = if (info.lossless) "HiFi · Lossless" else "Standard"
+                showDeezerBrowser = false
+                dismiss()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            status = "Deezer could not validate this browser session. Keep the sign-in open and try again."
+            arlCandidate = null
+        } finally {
+            busy = false
+        }
+    }
     AlertDialog(onDismissRequest = dismiss, title = { Text(provider.label) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             name?.let { Text("Connected · $it") }
+            membership?.let { Text("Membership · $it", style = MaterialTheme.typography.bodyMedium) }
             if (provider == HiFiProvider.QOBUZ && (BuildConfig.QOBUZ_APP_ID.isBlank() || BuildConfig.QOBUZ_APP_SECRET.isBlank())) {
                 Text("This build needs a registered Qobuz application ID and secret to stream with your account.")
             }
             OutlinedTextField(value = token, onValueChange = { token = it.trim().take(8192) }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(), enabled = !busy,
                 label = { Text(if (provider == HiFiProvider.DEEZER) "Account ARL" else "Account access token") })
+            if (provider == HiFiProvider.DEEZER) {
+                TextButton(enabled = !busy, onClick = { showDeezerBrowser = true }) { Text("Sign in with Deezer") }
+            }
             if (provider == HiFiProvider.TIDAL && BuildConfig.TIDAL_CLIENT_ID.isNotBlank()) {
                 TextButton(enabled = !busy, onClick = { action {
                     val pending = TidalDeviceAuth.begin()
@@ -435,8 +488,8 @@ private fun SourceAccountDialog(provider: HiFiProvider, dismiss: () -> Unit) {
             when (provider) {
                 HiFiProvider.TIDAL -> TidalDeviceAuth.useBearer(context, token)
                 HiFiProvider.DEEZER -> {
-                    val info = requireNotNull(DeezerAudioProvider.verifyArl(token))
-                    AudioProviderAccounts.save(context, "deezer", JSONObject().put("token", token).put("name", info.name))
+                    val info = requireNotNull(DeezerAudioProvider.verifyArlSuspend(token))
+                    AudioProviderAccounts.save(context, "deezer", JSONObject().put("token", token).put("name", info.name).put("lossless", info.lossless))
                     DeezerAudioProvider.setManualArl(token, info.lossless)
                 }
                 HiFiProvider.QOBUZ -> AudioProviderAccounts.save(context, "qobuz", JSONObject().put("token", token).put("name", "Qobuz account"))
@@ -445,4 +498,51 @@ private fun SourceAccountDialog(provider: HiFiProvider, dismiss: () -> Unit) {
         }
         dismiss()
     } }) { Text("Save") } }, dismissButton = { TextButton(onClick = dismiss) { Text("Close") } })
+
+    if (showDeezerBrowser && provider == HiFiProvider.DEEZER) {
+        Dialog(onDismissRequest = { showDeezerBrowser = false }) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().fillMaxHeight(0.86f),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surface
+            ) {
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(if (busy) "Checking Deezer account" else "Sign in with Deezer", style = MaterialTheme.typography.titleMedium)
+                        TextButton(enabled = !busy, onClick = { showDeezerBrowser = false }) { Text("Close") }
+                    }
+                    status?.let { Text(it, modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
+                    AndroidView(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        factory = { webContext ->
+                            WebView(webContext).apply {
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                CookieManager.getInstance().setAcceptCookie(true)
+                                webViewClient = object : WebViewClient() {
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        super.onPageFinished(view, url)
+                                        val domains = listOf("https://www.deezer.com", "https://deezer.com", "https://connect.deezer.com")
+                                        val arl = domains.asSequence()
+                                            .mapNotNull { CookieManager.getInstance().getCookie(it) }
+                                            .flatMap { it.split(';').asSequence() }
+                                            .map(String::trim)
+                                            .firstOrNull { it.startsWith("arl=") }
+                                            ?.substringAfter("arl=")
+                                            ?.takeIf { it.length >= 20 }
+                                        if (arl != null && arlCandidate == null) arlCandidate = arl
+                                    }
+                                }
+                                loadUrl("https://www.deezer.com/login")
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
 }

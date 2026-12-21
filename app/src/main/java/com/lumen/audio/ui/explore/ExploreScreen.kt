@@ -1,5 +1,7 @@
 package com.lumen.audio.ui.explore
 
+import com.lumen.audio.model.ArtistCredit
+import com.lumen.audio.data.innertube.toPlayableSong
 import android.R.attr.translationY
 import android.app.Activity
 import android.content.Intent
@@ -101,6 +103,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -285,23 +288,27 @@ fun ExploreScreen(
     }
 
     val prefs = remember { context.getSharedPreferences("explore_prefs", 0) }
-    var lastPlayedArtist by remember { mutableStateOf(prefs.getString("last_played_artist", null)) }
+    var lastPlayedArtist by remember { mutableStateOf(ArtistCredit.known(prefs.getString("last_played_artist", null))) }
 
     DisposableEffect(context) {
         val listener =
             android.content.SharedPreferences.OnSharedPreferenceChangeListener { p, key ->
                 if (key == "last_played_artist") lastPlayedArtist =
-                    p.getString("last_played_artist", null)
+                    ArtistCredit.known(p.getString("last_played_artist", null))
             }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
     val appPrefs = remember { context.getSharedPreferences("AppSettings", 0) }
+    fun providerPreference() = appPrefs.getString("explore_provider_priority", null)
+        ?: appPrefs.getString("explore_section_priority", "yt")
+    var preferredProvider by remember { mutableStateOf(providerPreference()) }
     DisposableEffect(context) {
         val listener =
             android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
                 if (key == "yt_cookies") viewModel.forceReloadHomeFeed()
+                if (key == "explore_provider_priority" || key == "explore_section_priority") preferredProvider = providerPreference()
             }
         appPrefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { appPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
@@ -414,6 +421,18 @@ fun ExploreScreen(
 
     val currentFilter by viewModel.searchFilter.collectAsStateWithLifecycle()
 
+    val activeList = if (isSearchActive || searchQuery.isNotBlank() || searchResults.isNotEmpty()) searchListState else homeListState
+    LaunchedEffect(activeList, currentScreen) {
+        if (currentScreen == "home") {
+            snapshotFlow { activeList.firstVisibleItemIndex > 0 || activeList.firstVisibleItemScrollOffset > 50 }
+                .collect { viewModel.setScrolledDown(it) }
+        } else viewModel.setScrolledDown(false)
+    }
+    LaunchedEffect(activeList) {
+        viewModel.scrollToTop.collect { activeList.animateScrollToItem(0) }
+    }
+    DisposableEffect(viewModel) { onDispose { viewModel.setScrolledDown(false) } }
+
     val onSearchHeaderQueryChange = remember(viewModel) {
         { query: String -> viewModel.setSearchQuery(query) }
     }
@@ -511,6 +530,15 @@ fun ExploreScreen(
                 }
                 return@Column
             }
+            val spotifyVm: com.lumen.audio.viewmodel.SpotifyViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+            val spotifyAuth by spotifyVm.authState.collectAsStateWithLifecycle()
+            val sessionRevision by com.lumen.audio.data.innertube.AccountManager.sessionRevision.collectAsStateWithLifecycle()
+            val youtubeSignedIn = remember(context, sessionRevision) {
+                com.lumen.audio.data.innertube.AccountManager.isLoggedIn(context)
+            }
+            val spotifyConnected = spotifyAuth == com.lumen.audio.data.spotify.SpotifyAuthState.Connected
+            val spotifyFirst = prioritizeSpotify(preferredProvider, youtubeSignedIn, spotifyConnected)
+            val spotifyHome by spotifyVm.homeFeed.collectAsStateWithLifecycle()
             // ===== Main Content (Now encapsulates scrolling headers) =====
             Box(modifier = Modifier.fillMaxSize().nestedScroll(nestedScrollConnection)) {
                 SharedTransitionLayout {
@@ -570,6 +598,11 @@ fun ExploreScreen(
                                     "album" -> albumDetail?.let { detail ->
                                         AlbumDetailView(
                                             albumPage = detail,
+                                            onArtist = { artist ->
+                                                val id = artist.id
+                                                if (!id.isNullOrBlank()) viewModel.loadArtist(id)
+                                                else viewModel.loadArtistByName(artist.name)
+                                            },
                                             currentOnlineSong = currentOnlineSong,
                                             isLoadingStream = isLoadingStream,
                                             onBack = { handleDetailBack() },
@@ -597,13 +630,8 @@ fun ExploreScreen(
                                             currentOnlineSong = currentOnlineSong,
                                             isLoadingStream = isLoadingStream,
                                             onBack = { handleDetailBack() },
-                                            onSongClick = { song, queue, index ->
-                                                viewModel.playOnlineSongWithQueue(
-                                                    song,
-                                                    queue,
-                                                    index
-                                                )
-                                            },
+                                            isPaging = uiState.isPagingPlaylist,
+                                            onPlay = { index, shuffle -> viewModel.playPlaylist(detail, index, shuffle, playerSharedViewModel) },
                                             onSongMenuClick = { selectedSongForMenu = it },
                                             onStartRadioClick = { videoId ->
                                                 viewModel.startRadio(
@@ -616,6 +644,8 @@ fun ExploreScreen(
                                     "artist" -> artistDetail?.let { detail ->
                                         ArtistDetailView(
                                             artistPage = detail,
+                                            onCommunityRadio = viewModel::startRadioForItem,
+                                            onCommunitySave = viewModel::saveItemToLibrary,
                                             currentOnlineSong = currentOnlineSong,
                                             isSubscribed = detail.artist.isSubscribed,
                                             onBack = { handleDetailBack() },
@@ -690,11 +720,16 @@ fun ExploreScreen(
                                     "credits" -> showCreditsForSong?.let { s ->
                                         SongCreditsScreen(
                                             song = s,
-                                            onBack = { showCreditsForSong = null }
+                                            onBack = { showCreditsForSong = null },
+                                            onArtistClick = { name ->
+                                                showCreditsForSong = null
+                                                viewModel.loadArtistByName(name)
+                                            }
                                         )
                                     }
 
                                     "genres" -> GenresScreen(
+                                        pages = viewModel.genrePages,
                                         filter = filterState,
                                         playingVideoId = currentOnlineSong?.videoId,
                                         onClose = {
@@ -845,7 +880,7 @@ fun ExploreScreen(
                                                             if (remainingResults.isNotEmpty()) {
                                                                 item(key = "more_from_youtube_header") {
                                                                     Text(
-                                                                        text = "MORE FROM YOUTUBE",
+                                                                        text = "MORE RESULTS",
                                                                         style = MaterialTheme.typography.labelMedium,
                                                                         fontWeight = FontWeight.Bold,
                                                                         letterSpacing = 1.sp,
@@ -896,6 +931,9 @@ fun ExploreScreen(
                                                                             onSongMenuClick = {
                                                                                 selectedSongForMenu =
                                                                                     it
+                                                                            },
+                                                                            onSongTouchDown = {
+                                                                                playerSharedViewModel.specPrefetch(it.toPlayableSong())
                                                                             },
                                                                             onClick = {
                                                                                 when (item) {
@@ -972,7 +1010,7 @@ fun ExploreScreen(
                                                             searchListState.isScrollInProgress &&
                                                                 (searchListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) >=
                                                                 searchListState.layoutInfo.totalItemsCount - 3
-                                                        }.collect { nearEnd ->
+                                                        }.distinctUntilChanged().collect { nearEnd ->
                                                             if (nearEnd) viewModel.loadMoreResults()
                                                         }
                                                     }
@@ -1014,7 +1052,7 @@ fun ExploreScreen(
                                                         rememberPullToRefreshState()
                                                     PullToRefreshBox(
                                                         isRefreshing = isRefreshing,
-                                                        onRefresh = { viewModel.refreshHomeFeed() },
+                                                        onRefresh = { viewModel.refreshHomeFeed(); if (spotifyConnected) spotifyVm.reload() },
                                                         state = pullToRefreshState,
                                                         modifier = Modifier.fillMaxSize(),
                                                         indicator = {
@@ -1026,7 +1064,7 @@ fun ExploreScreen(
                                                         }
                                                     ) {
                                                         when {
-                                                            homeSections.isNotEmpty() -> {
+                                                            homeSections.isNotEmpty() || spotifyConnected -> {
                                                                 LazyColumn(
                                                                     state = homeListState,
                                                                     modifier = Modifier.fillMaxSize()
@@ -1052,44 +1090,49 @@ fun ExploreScreen(
                                                                             }
                                                                         }
                                                                     }
-                                                                    item(key = "spotify-connect", contentType = "spotify") {
-                                                                        val spotifyVm: com.lumen.audio.viewmodel.SpotifyViewModel =
-                                                                            androidx.lifecycle.viewmodel.compose.viewModel()
-                                                                        val spotifyAuth by spotifyVm.authState.collectAsStateWithLifecycle()
-                                                                        val spotifyHome by spotifyVm.homeFeed.collectAsStateWithLifecycle()
-                                                                        val spotifyMatching by spotifyVm.matchingTrackId.collectAsStateWithLifecycle()
-                                                                        if (spotifyAuth == com.lumen.audio.data.spotify.SpotifyAuthState.Connected && spotifyHome.isNotEmpty()) {
-                                                                            Column(
-                                                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                                                                                verticalArrangement = Arrangement.spacedBy(18.dp)
-                                                                            ) {
-                                                                                spotifyHome.take(4).forEach { spotifySection ->
+                                                                    val spotifySections: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
+                                                                        if (!spotifyConnected || spotifyHome.isEmpty()) {
+                                                                            item(key = "spotify-connect", contentType = "spotify") {
+                                                                                com.lumen.audio.ui.spotify.SpotifyExploreBanner(onOpenSpotify)
+                                                                            }
+                                                                        } else {
+                                                                            itemsIndexed(spotifyHome, key = { index, section -> "spotify-$index-${section.id}" },
+                                                                                contentType = { _, _ -> "spotify-carousel" }) { _, section ->
+                                                                                val matching by spotifyVm.matchingTrackId.collectAsStateWithLifecycle()
+                                                                                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                                                                                     com.lumen.audio.ui.spotify.SpotifyHomeCarousel(
-                                                                                        section = spotifySection,
-                                                                                        matchingTrackId = spotifyMatching,
+                                                                                        section = section,
+                                                                                        matchingTrackId = matching,
                                                                                         onOpenPlaylist = { playlistId ->
                                                                                             if (playlistId.isNotBlank()) onOpenSpotifyPlaylist(playlistId) else onOpenSpotify()
                                                                                         },
                                                                                         onPlay = { track, queue ->
-                                                                                            spotifyVm.resolveAndPlayTrack(track, queue) { songs, idx ->
+                                                                                            spotifyVm.resolveAndPlayTrack(track, queue,
+                                                                                                queueRevision = { playerSharedViewModel.queueRevision },
+                                                                                                onAppend = { revision, songs -> playerSharedViewModel.appendToQueueIfCurrent(revision, songs) }
+                                                                                            ) { songs, idx ->
                                                                                                 if (songs.isNotEmpty()) playerSharedViewModel.playQueue(songs, idx)
                                                                                             }
                                                                                         },
-                                                                                        prefetch = spotifyVm::prefetchMatches
+                                                                                        viewModel = spotifyVm
                                                                                     )
                                                                                 }
                                                                             }
-                                                                        } else {
-                                                                            com.lumen.audio.ui.spotify.SpotifyExploreBanner(onOpenSpotify)
                                                                         }
                                                                     }
-                                                                    items(
+                                                                    if (spotifyFirst) spotifySections()
+                                                                    itemsIndexed(
                                                                         items = homeSections,
-                                                                        key = { section -> "section-${section.title}" },
-                                                                        contentType = { section -> homeSectionLayout(section) }
-                                                                    ) { section ->
+                                                                        key = { index, section -> "section-$index-${section.title}" },
+                                                                        contentType = { _, section -> homeSectionLayout(section) }
+                                                                    ) { _, section ->
                                                                         HomeSectionRow(
                                                                             section = section,
+                                                                            onCommunityRadio = viewModel::startRadioForItem,
+                                                                            onCommunitySave = viewModel::saveItemToLibrary,
+                                                                            onSongTouchDown = {
+                                                                                playerSharedViewModel.specPrefetch(it.toPlayableSong())
+                                                                            },
                                                                             currentOnlineSong = currentOnlineSong,
                                                                             onSongClick = { song ->
                                                                                 val sectionSongs =
@@ -1132,6 +1175,7 @@ fun ExploreScreen(
                                                                             }
                                                                         )
                                                                     }
+                                                                    if (!spotifyFirst) spotifySections()
                                                                     item {
                                                                         val isLoadingMore by viewModel.isLoadingMoreHome.collectAsStateWithLifecycle()
                                                                         if (isLoadingMore) {
@@ -1150,12 +1194,12 @@ fun ExploreScreen(
                                                                     }
                                                                 }
                                                                 LaunchedEffect(homeListState, homeSections.size, viewModel) {
-                                                                    snapshotFlow { homeListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
-                                                                        .collect { lastVisibleIndex ->
-                                                                            if (lastVisibleIndex != null && lastVisibleIndex >= homeSections.size) {
-                                                                                viewModel.loadMoreHomeSections()
-                                                                            }
-                                                                        }
+                                                                    snapshotFlow {
+                                                                        val last = homeListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+                                                                        last != null && last >= homeListState.layoutInfo.totalItemsCount - 2
+                                                                    }.distinctUntilChanged().collect { nearEnd ->
+                                                                        if (nearEnd) viewModel.loadMoreHomeSections()
+                                                                    }
                                                                 }
                                                             }
 
@@ -1283,7 +1327,7 @@ fun ExploreScreen(
 }
 
     @Composable
-    fun SongCreditsScreen(song: OnlineSong, onBack: () -> Unit) {
+    fun SongCreditsScreen(song: OnlineSong, onBack: () -> Unit, onArtistClick: ((String) -> Unit)? = null) {
         val configuration = LocalConfiguration.current
         val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
@@ -1335,7 +1379,7 @@ fun ExploreScreen(
                                 contentScale = ContentScale.Crop
                             )
                             Text(
-                                text = song.artist,
+                                text = ArtistCredit.display(song.artist),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onBackground,
@@ -1404,7 +1448,7 @@ fun ExploreScreen(
                                 color = MaterialTheme.colorScheme.onBackground
                             )
 
-                            SongCreditSections(song, credits)
+                            SongCreditSections(song, credits, onArtistClick)
 
                             Spacer(modifier = Modifier.height(32.dp))
                         }
@@ -1457,7 +1501,7 @@ fun ExploreScreen(
                             verticalArrangement = Arrangement.spacedBy(28.dp),
                             horizontalAlignment = Alignment.Start
                         ) {
-                            SongCreditSections(song, credits)
+                            SongCreditSections(song, credits, onArtistClick)
                         }
 
                         Spacer(modifier = Modifier.height(64.dp))
@@ -1468,8 +1512,8 @@ fun ExploreScreen(
     }
 
     @Composable
-    private fun SongCreditSections(song: OnlineSong, credits: com.lumen.audio.data.innertube.SongCreditsData?) {
-        CreditsTextSection("Performed by", credits?.performers ?: listOf(song.artist))
+    private fun SongCreditSections(song: OnlineSong, credits: com.lumen.audio.data.innertube.SongCreditsData?, onArtistClick: ((String) -> Unit)?) {
+        CreditsTextSection("Performed by", credits?.performers ?: listOfNotNull(ArtistCredit.known(song.artist)), onArtistClick)
         if (credits == null) {
             androidx.compose.material3.LinearProgressIndicator()
             return
@@ -1483,7 +1527,7 @@ fun ExploreScreen(
     }
 
     @Composable
-    fun CreditsTextSection(title: String, content: List<String>) {
+    fun CreditsTextSection(title: String, content: List<String>, onClick: ((String) -> Unit)? = null) {
         Column(
             verticalArrangement = Arrangement.spacedBy(4.dp),
             horizontalAlignment = Alignment.Start
@@ -1497,8 +1541,9 @@ fun ExploreScreen(
             content.forEach { item ->
                 Text(
                     text = item,
+                    modifier = if (onClick == null) Modifier else Modifier.clickable { onClick(item) }.padding(vertical = 6.dp),
                     style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (onClick == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary
                 )
             }
         }
@@ -1702,7 +1747,7 @@ fun ExploreScreen(
                                                 icon = Icons.Default.MusicNote,
                                                 containerColor = Color(0xFF1F2347),
                                                 accentColor = Color(0xFF3E4B94),
-                                                onClick = { onOpenCategory("FEmusic_new_releases", "New Releases") },
+                                                onClick = { onOpenCategory("FEmusic_new_releases_albums", "New Releases") },
                                                 modifier = Modifier.weight(1f)
                                             )
                                             SearchCategoryCard(
@@ -1804,7 +1849,7 @@ fun ExploreScreen(
                                             },
                                             supportingContent = {
                                                 Text(
-                                                    song.artist,
+                                                    ArtistCredit.display(song.artist),
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
@@ -1866,7 +1911,7 @@ fun ExploreScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(homeMoods) { label ->
+                    items(homeMoods, key = { it }, contentType = { "mood_chip" }) { label ->
                         val selected = currentMood == label
                         FilterChip(
                             selected = selected,
@@ -1898,18 +1943,20 @@ fun ExploreScreen(
 
             // Search Result Filter Chips (hidden during active search typing inputs, without animations)
             if (!isSearchActive && searchQuery.isNotBlank()) {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    val filters = listOf(
+                val filters = remember {
+                    listOf(
                         null to "All",
                         SearchFilter.SONGS to "Songs",
                         SearchFilter.ALBUMS to "Albums",
                         SearchFilter.ARTISTS to "Artists",
                         SearchFilter.PLAYLISTS to "Playlists"
                     )
-                    items(filters) { (filter, label) ->
+                }
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(filters, key = { it.second }, contentType = { "filter_chip" }) { (filter, label) ->
                         val selected = currentFilter == filter
                         FilterChip(
                             selected = selected,
@@ -2010,7 +2057,7 @@ private fun TopResultHeroCard(
     val subtitle = when (item) {
         is SearchItem.Artist -> listOfNotNull("Artist", item.artist.subscriberCount).joinToString(" • ")
         is SearchItem.Song -> listOfNotNull(
-            item.song.artist.takeIf { it.isNotBlank() && it != item.song.duration },
+            ArtistCredit.known(item.song.artist)?.takeUnless { it == item.song.duration },
             item.song.duration?.takeIf { it.isNotBlank() }
         ).joinToString(" • ").ifBlank { "Song" }
         is SearchItem.Album -> listOfNotNull("Album", item.album.artists.joinToString { it.name }.ifBlank { null }, item.album.year).joinToString(" • ")

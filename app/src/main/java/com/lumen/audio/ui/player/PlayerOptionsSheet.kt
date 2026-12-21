@@ -1,5 +1,6 @@
 package com.lumen.audio.ui.player
 
+import com.lumen.audio.model.ArtistCredit
 import android.content.Context
 import android.media.AudioManager
 import androidx.compose.foundation.background
@@ -79,6 +80,7 @@ internal fun PlayerOptionsSheet(
     onSleepTimerClick: () -> Unit,
     onTrackInfoClick: () -> Unit,
     onViewArtistClick: () -> Unit,
+    onViewAlbumClick: () -> Unit,
     onAudioOutputClick: () -> Unit
 ) {
     val context = LocalContext.current
@@ -155,7 +157,7 @@ internal fun PlayerOptionsSheet(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = song.artist,
+                                    text = ArtistCredit.display(song.artist),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -278,6 +280,11 @@ internal fun PlayerOptionsSheet(
                 }
             }
 
+            if (song != null) {
+                androidx.compose.material3.TextButton(onClick = { onDismiss(); onViewAlbumClick() }, modifier = Modifier.fillMaxWidth()) {
+                    Text("View Album", style = MaterialTheme.typography.titleSmall)
+                }
+            }
             // View Artist & Audio Output rows
             Surface(
                 shape = RoundedCornerShape(20.dp),
@@ -288,7 +295,7 @@ internal fun PlayerOptionsSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(enabled = song != null) { onDismiss(); onViewArtistClick() }
+                            .clickable(enabled = ArtistCredit.canNavigate(song?.artistId, song?.artist)) { onDismiss(); onViewArtistClick() }
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)

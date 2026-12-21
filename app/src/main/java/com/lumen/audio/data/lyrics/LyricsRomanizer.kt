@@ -200,15 +200,25 @@ object LyricsRomanizer {
 
     @JvmStatic fun romanize(text: String): String = romanize(text, LyricsQolState(romanizationEnabled = true))
 
-    fun romanize(text: String, state: LyricsQolState, japaneseContext: Boolean = text.any(::isKana)): String {
+    fun romanize(
+        text: String,
+        state: LyricsQolState,
+        japaneseContext: Boolean = text.any(::isKana),
+        tokenizedInput: String? = null
+    ): String {
         val isUkrainian = UKRAINIAN_HINT_REGEX.containsMatchIn(text)
-        val input = if (state.romanizationEnabled && state.romanizeJapanese && japaneseContext && text.any { it in '一'..'鿿' }) {
-            val expanded = expandRubyFurigana(text)
-            JapaneseLanguagePackManager.tokenizerOrNull()?.tokenize(expanded)?.joinToString("") { token ->
-                (token as? com.atilika.kuromoji.ipadic.Token)?.reading?.takeUnless { it == "*" || it.isEmpty() } ?: token.surface
-            } ?: expanded
-        } else text
+        val input = tokenizedInput ?: tokenizeJapanese(text, state, japaneseContext)
         return romanizeWith(input, state) { run -> transliterate(run, isUkrainian) }
+    }
+
+    private fun tokenizeJapanese(text: String, state: LyricsQolState, japaneseContext: Boolean): String {
+        if (!state.romanizationEnabled || !state.romanizeJapanese || !japaneseContext ||
+            !text.any { it in '一'..'鿿' }) return text
+        val expanded = expandRubyFurigana(text)
+        return JapaneseLanguagePackManager.tokenizerOrNull()?.tokenize(expanded)?.joinToString("") { token ->
+            (token as? com.atilika.kuromoji.ipadic.Token)?.reading
+                ?.takeUnless { it == "*" || it.isEmpty() } ?: token.surface
+        } ?: expanded
     }
 
     private fun isKana(c: Char): Boolean = c in 'ぁ'..'ヿ' || c in 'ｦ'..'ﾟ'
@@ -459,7 +469,10 @@ object LyricsRomanizer {
                             backgroundVocals = bg
                         )
                     } else {
-                        val converted = stripZeroWidth(romanize(line.content, state, japaneseContext))
+                        // Kuromoji is invoked once for the complete line. Tokenizing each word
+                        // separately is both slower and produces different readings at word seams.
+                        val tokenized = tokenizeJapanese(line.content, state, japaneseContext)
+                        val converted = stripZeroWidth(romanize(line.content, state, japaneseContext, tokenized))
                             .replace(Regex("\\s+"), " ")
                             .trim()
                         val distinct = converted.takeIf { it.isNotEmpty() && bare(it) != bare(line.content) }

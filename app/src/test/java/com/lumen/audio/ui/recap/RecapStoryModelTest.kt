@@ -3,6 +3,8 @@ package com.lumen.audio.ui.recap
 import com.lumen.audio.data.db.HistoryArtistCount
 import com.lumen.audio.data.db.HistorySongCount
 import com.lumen.audio.data.db.HistoryTotals
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.Calendar
@@ -36,6 +38,42 @@ class RecapStoryModelTest {
         assertEquals(0.8, stories[4].diversityRatio, 0.0001)
         assertEquals(ListeningPersonality.EXPLORER, stories[4].personality)
         assertEquals(10, songs.size)
+    }
+    @Test fun summarySavesTenRankedSongsIndependentlyOfTheFiveVisibleRows() {
+        val songs = (1..14).map { HistorySongCount("$it", "Song $it", "Artist $it", null, 20 - it) }
+        val stories = RecapStoryModel.build(RecapAggregates(topTracks = songs))
+        assertEquals(6, stories.size)
+        assertTrue(stories.all { it.topTracks.size == 5 })
+        val summary = stories.single { it.kind == RecapSlideKind.SUMMARY }
+        assertEquals(songs.take(10).map { it.songId }, summary.playlistTracks.map { it.id })
+        assertThrows(UnsupportedOperationException::class.java) { (summary.playlistTracks as MutableList).clear() }
+        val short = RecapStoryModel.build(RecapAggregates(topTracks = songs.take(2))).last()
+        assertEquals(short.topTracks, short.playlistTracks)
+    }
+
+    @Test fun combinedSaveCompletesOtherDestinationsAndRetriesOnlyFailures() = runBlocking {
+        val all = RecapDestination.entries.toSet()
+        for (failed in all) {
+            val completed = saveRecapDestinations(all, emptySet()) { if (it == failed) error("failed") }
+            assertEquals(all - failed, completed)
+            val retry = mutableListOf<RecapDestination>()
+            assertEquals(all, saveRecapDestinations(all, completed) { retry += it })
+            assertEquals(listOf(failed), retry)
+        }
+    }
+
+    @Test fun localSaveNeverAttemptsExternalDestinationsAndCancellationStopsTheBatch() {
+        val attempts = mutableListOf<RecapDestination>()
+        val local = setOf(RecapDestination.DEVICE)
+        runBlocking {
+            val saved = saveRecapDestinations(local, emptySet()) { attempts += it; error("disk full") }
+            val pending = local - saved
+            saveRecapDestinations(pending, saved) { attempts += it }
+        }
+        assertEquals(listOf(RecapDestination.DEVICE, RecapDestination.DEVICE), attempts)
+        assertThrows(CancellationException::class.java) {
+            runBlocking { saveRecapDestinations(RecapDestination.entries.toSet(), emptySet()) { throw CancellationException() } }
+        }
     }
     @Test fun slidesAreDefensivelyCopiedAndUnmodifiable() {
         val input = mutableListOf(HistorySongCount("1", "Song", "Artist", null, 1))

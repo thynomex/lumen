@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.lumen.audio.BuildConfig
+import com.lumen.audio.data.sourcepool.PREFER_HIGH_FIDELITY
 import com.lumen.audio.data.innertube.SharedHttpClients
 import com.lumen.audio.data.innertube.awaitResponseText
 import com.lumen.audio.ui.theme.observeKey
@@ -57,7 +58,14 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import org.json.JSONObject
 
-private data class SourceHealth(val label: String, val detail: String, val healthy: Boolean)
+private data class SourceHealth(
+    val label: String, val detail: String, val healthy: Boolean, val premium: Int?, val uptime: Double?
+)
+
+private fun sourceMetrics(premium: Int?, uptime: Double?) = listOfNotNull(
+    premium?.let { "$it premium" },
+    uptime?.let { "%.1f%% uptime".format(it) }
+).joinToString(" • ")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -92,10 +100,14 @@ internal fun SourcePoolStatus() {
         }
     }
 
-    if (!open) return
-
     val context = LocalContext.current
     val settings = remember(context) { context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE) }
+    val preferFidelity by settings.observeKey(PREFER_HIGH_FIDELITY, true)
+    SettingSwitch("Prefer higher fidelity",
+        "With High quality, USB or bit-perfect playback, try hi-res providers first and use lossy tracks only as a fallback.",
+        preferFidelity) { settings.edit().putBoolean(PREFER_HIGH_FIDELITY, it).apply() }
+    if (!open) return
+
     val offline by settings.observeKey("offline_only_mode", false)
     var refresh by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
@@ -128,7 +140,9 @@ internal fun SourcePoolStatus() {
                         SourceHealth(
                             label = row.optString("label").ifBlank { row.optString("service") },
                             detail = "$alive of $total available • $health",
-                            healthy = alive > 0
+                            healthy = alive > 0,
+                            premium = row.optInt("premium", -1).takeIf { it >= 0 },
+                            uptime = row.optDouble("uptimePct", Double.NaN).takeIf { it in 0.0..100.0 }
                         )
                     }
                     generatedAt = json.optString("generatedAt").takeIf { it.isNotBlank() }
@@ -214,6 +228,11 @@ internal fun SourcePoolStatus() {
                         generatedAt?.let { ts ->
                             Text("Updated: $ts", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        val summary = sourceMetrics(
+                            rows.mapNotNull { it.premium }.takeIf { it.isNotEmpty() }?.sum(),
+                            rows.mapNotNull { it.uptime }.takeIf { it.isNotEmpty() }?.average()
+                        )
+                        if (summary.isNotBlank()) Text(summary, style = MaterialTheme.typography.titleMedium)
                         rows.forEach { row ->
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
@@ -229,6 +248,9 @@ internal fun SourcePoolStatus() {
                                         Text(row.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                         Spacer(Modifier.height(2.dp))
                                         Text(row.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        val metrics = sourceMetrics(row.premium, row.uptime)
+                                        if (metrics.isNotBlank()) Text(metrics, style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     Surface(
                                         shape = CircleShape,

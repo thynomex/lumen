@@ -60,6 +60,27 @@ class LastFmApiClientTest {
         }
         assertEquals("verified", api.loginWithSessionKey(credentials, "test-session").username)
     }
+    @Test fun loveAndUnloveUseSignedTrackActions() = runBlocking {
+        val methods = mutableListOf<String>()
+        val api = client("{}") { request ->
+            assertEquals(LastFmApiClient.ENDPOINT, request.url.toString())
+            assertEquals("POST", request.method)
+            val body = request.body as FormBody
+            val values = (0 until body.size).associate { body.name(it) to body.value(it) }
+            methods += values.getValue("method")
+            assertEquals("Song", values["track"])
+            assertEquals("Artist", values["artist"])
+            assertEquals("listener-session", values["sk"])
+            assertEquals(LastFmSigner.sign(values - "api_sig", credentials.apiSecret), values["api_sig"])
+            assertFalse(request.url.toString().contains("listener-session"))
+        }
+        val session = LastFmSession("listener", "listener-session")
+
+        api.setLoved(credentials, session, "Song", "Artist", loved = true)
+        api.setLoved(credentials, session, "Song", "Artist", loved = false)
+
+        assertEquals(listOf("track.love", "track.unlove"), methods)
+    }
     @Test fun errorBodyDoesNotLeakServerMessages() {
         val api = client("""{"error":13,"message":"leaked-test-secret"}""")
         val failure = assertThrows(LastFmApiException::class.java) { runBlocking { api.getUserInfo(credentials, "listener") } }

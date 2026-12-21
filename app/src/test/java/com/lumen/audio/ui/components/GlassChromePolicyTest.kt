@@ -92,6 +92,21 @@ class GlassChromePolicyTest {
     @Test(expected = IllegalArgumentException::class)
     fun invalidBorderWidthIsRejected() { GlassStyle(borderWidth = (-1).dp) }
 
+    @Test fun navigationDefaultsToFloatingWithGlassAndDockedWithoutIt() {
+        for (style in listOf(null, "", "unknown")) {
+            assertTrue(GlassNavigationDefaults.isFloating(style, "balanced"))
+            assertTrue(GlassNavigationDefaults.isFloating(style, "liquid"))
+            assertFalse(GlassNavigationDefaults.isFloating(style, "off"))
+        }
+    }
+
+    @Test fun explicitNavigationStyleOverridesTheGlassDefault() {
+        for (quality in listOf(null, "off", "balanced", "liquid")) {
+            assertTrue(GlassNavigationDefaults.isFloating("floating", quality))
+            assertFalse(GlassNavigationDefaults.isFloating("docked", quality))
+        }
+    }
+
     @Test fun navTranslationMatchesMainActivityExpansionContract() {
         assertEquals(0f, resolveGlassNavTranslation(0f, 0f, 104f), 0f)
         assertEquals(52f, resolveGlassNavTranslation(0f, 0.5f, 104f), 0f)

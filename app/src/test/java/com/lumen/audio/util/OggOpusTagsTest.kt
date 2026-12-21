@@ -7,6 +7,19 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class OggOpusTagsTest {
+    @Test fun missingDownloadOrEditorFieldsNeverRemoveExistingOpusTags() {
+        val input = fixture()
+        try {
+            LocalAudioTagWriter.updateTags(input, LocalTrackMetadata("Song", "Crédit feat. Guest", "Album"))
+            LocalAudioTagWriter.updateTags(input, LocalTrackMetadata(" Unknown Title ", " unknown ARTIST ", "Unknown Album"), lyrics = "Lyrics")
+            val comment = String(pages(input.readBytes())[1].payload, Charsets.UTF_8)
+            for (field in listOf("TITLE=Song", "ARTIST=Crédit feat. Guest", "ALBUM=Album", "LYRICS=Lyrics")) {
+                assertTrue(comment, field in comment)
+            }
+            assertFalse(comment, comment.contains("unknown", ignoreCase = true))
+        } finally { input.delete() }
+    }
+
     @Test fun largeCommentsRepaginateWithoutChangingAudioPayload() {
         val input = fixture()
         try {
@@ -42,6 +55,29 @@ class OggOpusTagsTest {
             OggOpusTags.write(file, mapOf("TITLE" to "x".repeat(140_000)))
             assertArrayEquals(chain, pages(file.readBytes()).last().bytes)
         } finally { file.delete() }
+    }
+
+    @Test fun directReaderPreservesFourByteUtf8NonBmpArtistAndTitle() {
+        val file = fixture()
+        try {
+            val artist = "𝐒𝐮𝐛𝐚𝐫𝐮 💀" // 𝐒𝐮𝐛𝐚𝐫𝐮 💀
+            val title = "PRETTY BOY V3 - (Clear Eyes remix)"
+            OggOpusTags.write(file, mapOf("TITLE" to title, "ARTIST" to artist, "ALBUM" to "Remix"))
+            val parsed = file.inputStream().use(OggOpusTags::read)
+            assertNotNull(parsed)
+            assertEquals(title, parsed!!.title)
+            assertEquals(artist, parsed.artist)
+            assertEquals("Remix", parsed.album)
+        } finally { file.delete() }
+    }
+
+    @Test fun questionMarkCorruptionDetectorFlagsStagefrightRunsOnly() {
+        assertTrue(LocalTrackMetadata.looksQuestionMarkCorrupted("???????????????????????? ????"))
+        assertTrue(LocalTrackMetadata.looksQuestionMarkCorrupted("Artist ????"))
+        assertFalse(LocalTrackMetadata.looksQuestionMarkCorrupted("?"))
+        assertFalse(LocalTrackMetadata.looksQuestionMarkCorrupted("???"))
+        assertFalse(LocalTrackMetadata.looksQuestionMarkCorrupted("Why?"))
+        assertFalse(LocalTrackMetadata.looksQuestionMarkCorrupted("𝐒𝐮𝐛𝐚𝐫𝐮 💀"))
     }
 
     private fun fixture(validTags: Boolean = true): File {

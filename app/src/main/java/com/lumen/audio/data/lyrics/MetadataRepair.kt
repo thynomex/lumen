@@ -1,7 +1,7 @@
 package com.lumen.audio.data.lyrics
 
-import android.util.Log
-import java.io.File
+import com.lumen.audio.model.ArtistCredit
+import com.lumen.audio.util.LocalTrackMetadata
 
 /**
  * Cleans and normalizes raw song metadata BEFORE any lyrics search.
@@ -16,12 +16,10 @@ import java.io.File
 class MetadataRepair {
 
     companion object {
-        private const val TAG = "MetadataRepair"
         private val VERSION_TAGS = Regex("(?i)\\s*[(\\[]\\s*(?:remix|rmx|slowed|reverb|live|cover|acoustic|extended|edit|radio\\s*edit|nightcore|daycore|bass\\s*boosted|8d|16d)\\s*[)\\]]")
         private val WHITESPACE = Regex("\\s+")
         private val TRAILING_DASH = Regex("\\s*[-–—]\\s*$")
         private val COMPOUND_ARTIST = Regex("(?i)\\s*(?:feat\\.?|ft\\.?|featuring|&|,|\\bx\\b|\\bvs\\.?)\\s+.*$")
-        private val FILENAME_SEPARATOR = Regex("\\s*[-–—]\\s*")
         private val HINDI_ARTIST = Regex("(?:arijit|atif|shreya|lata|kishore|kumar|sonu|neha|badshah|honey|yo yo)", RegexOption.IGNORE_CASE)
 
         // Pattern: things in parentheses or brackets that are NOT part of the actual title
@@ -84,15 +82,11 @@ class MetadataRepair {
         filePath: String?,
         videoId: String? = null
     ): TrackMetadata {
-        var title = rawTitle?.trim() ?: ""
-        var artist = rawArtist?.trim() ?: ""
-
-        // If metadata is missing, try to extract from filename
-        if (isMissing(title) || isMissing(artist)) {
-            val extracted = extractFromFilename(filePath)
-            if (isMissing(title)) title = extracted[1] // title
-            if (isMissing(artist)) artist = extracted[0] // artist
-        }
+        val supplied = LocalTrackMetadata(LocalTrackMetadata.knownTitle(rawTitle), ArtistCredit.known(rawArtist))
+        val fields = if (supplied.title != null && supplied.artist != null) supplied
+            else supplied.withFallback(LocalTrackMetadata.fromFileName(filePath))
+        val title = fields.title.orEmpty()
+        val artist = fields.artist.orEmpty()
 
         // Detect version BEFORE cleaning (we need the raw data)
         val version = detectVersion(title)
@@ -106,11 +100,9 @@ class MetadataRepair {
         // Detect language
         val language = detectLanguage(title, artist)
 
-        Log.d(TAG, "Repaired: '$rawTitle' → '$cleanedTitle' | '$rawArtist' → '$cleanedArtist' | version=$version | lang=$language")
-
         return TrackMetadata(
-            rawTitle = rawTitle ?: "",
-            rawArtist = rawArtist ?: "",
+            rawTitle = title,
+            rawArtist = artist,
             cleanedTitle = cleanedTitle,
             cleanedArtist = cleanedArtist,
             album = album ?: "",
@@ -168,43 +160,6 @@ class MetadataRepair {
         return cleaned.ifEmpty { artist.trim() }
     }
 
-    /**
-     * Extracts [artist, title] from filename.
-     * Handles patterns like "Artist - Title.mp3" or just "Title.mp3".
-     */
-    private fun extractFromFilename(filePath: String?): Array<String> {
-        val result = arrayOf("", "")
-        if (filePath.isNullOrEmpty()) return result
-
-        try {
-            val file = File(filePath)
-            var name = file.name
-            // Remove extension
-            val dotIndex = name.lastIndexOf('.')
-            if (dotIndex > 0) {
-                name = name.substring(0, dotIndex)
-            }
-
-            // Try "Artist - Title" pattern
-            val parts = name.split(FILENAME_SEPARATOR, limit = 2)
-            if (parts.size == 2) {
-                result[0] = parts[0].trim() // artist
-                result[1] = parts[1].trim() // title
-            } else {
-                // No separator — use entire name as title
-                result[1] = name.trim()
-            }
-
-            // Clean extracted values
-            result[0] = result[0].replace('_', ' ').trim()
-            result[1] = result[1].replace('_', ' ').trim()
-        } catch (e: Exception) {
-            Log.w(TAG, "Error extracting from filename: ${e.message}")
-        }
-
-        return result
-    }
-
     private fun detectVersion(title: String?): String {
         if (title == null) return "original"
         return when {
@@ -228,12 +183,5 @@ class MetadataRepair {
             HINDI_ARTIST.containsMatchIn(combined) -> "hi"
             else -> "en"
         }
-    }
-
-    private fun isMissing(value: String?): Boolean {
-        return value.isNullOrEmpty() ||
-                value.equals("Unknown Title", ignoreCase = true) ||
-                value.equals("Unknown Artist", ignoreCase = true) ||
-                value.equals("<unknown>", ignoreCase = true)
     }
 }

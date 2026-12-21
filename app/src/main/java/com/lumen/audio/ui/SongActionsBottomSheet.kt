@@ -2,13 +2,18 @@
 
 package com.lumen.audio.ui
 
+import com.lumen.audio.model.ArtistCredit
 import android.annotation.SuppressLint
+import android.app.Dialog
+import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.graphics.drawable.ColorDrawable
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalAnimationApi
@@ -37,7 +42,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -48,6 +52,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -102,6 +107,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lumen.audio.util.LocalArtwork
@@ -109,6 +117,7 @@ import com.lumen.audio.R
 import com.lumen.audio.model.SongItem
 import com.lumen.audio.ui.theme.GoogleSansFlex
 import com.lumen.audio.ui.theme.LumenTheme
+import com.lumen.audio.ui.theme.observeKey
 import com.lumen.audio.viewmodel.PlayerSharedViewModel
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 
@@ -151,6 +160,50 @@ class SongActionsBottomSheet : BottomSheetDialogFragment() {
         viewModel = ViewModelProvider(requireActivity())[PlayerSharedViewModel::class.java]
     }
 
+    override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
+        return super.onCreateDialog(savedInstanceState).also { dialog ->
+            configureDialogWindow(dialog)
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val bottomSheetDialog = dialog as? com.google.android.material.bottomsheet.BottomSheetDialog
+        bottomSheetDialog?.let { sheetDialog ->
+            configureDialogWindow(sheetDialog)
+            sheetDialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.let { bottomSheet ->
+                // The Material container must be transparent so the Compose surface owns
+                // the sheet shape and color all the way through the navigation bar.
+                bottomSheet.background = ColorDrawable(AndroidColor.TRANSPARENT)
+                ViewCompat.setBackgroundTintList(bottomSheet, ColorStateList.valueOf(AndroidColor.TRANSPARENT))
+            }
+        }
+    }
+
+    private fun configureDialogWindow(dialog: Dialog) {
+        dialog.window?.let { window ->
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
+            window.navigationBarColor = AndroidColor.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                window.navigationBarDividerColor = AndroidColor.TRANSPARENT
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isNavigationBarContrastEnforced = false
+            }
+            WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightNavigationBars = !isDarkTheme()
+        }
+    }
+
+    private fun isDarkTheme(): Boolean {
+        val prefs = requireContext().getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE)
+        return when (prefs.getString("theme_mode", "system")) {
+            "dark" -> true
+            "light" -> false
+            else -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        }
+    }
+
     @RequiresApi(Build.VERSION_CODES.Q)
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -160,7 +213,27 @@ class SongActionsBottomSheet : BottomSheetDialogFragment() {
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
-                LumenTheme {
+                val prefs = remember { requireContext().getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE) }
+                val themeMode by prefs.observeKey("theme_mode", "system")
+                val systemDark = isSystemInDarkTheme()
+                val darkTheme = when (themeMode) {
+                    "dark" -> true
+                    "light" -> false
+                    else -> systemDark
+                }
+                val albumArtThemeEnabled by prefs.observeKey("dynamic_album_theme", true)
+                val currentSongMetadata by viewModel.currentSongSnapshot.collectAsStateWithLifecycle()
+                val dynamicThemeSeed by viewModel.dynamicThemeSeed.collectAsStateWithLifecycle()
+                val playerBackgroundColor by viewModel.playerBackgroundColor.collectAsStateWithLifecycle()
+                val dynamicAlbumColor = if (albumArtThemeEnabled) {
+                    val candidate = dynamicThemeSeed
+                        ?: playerBackgroundColor.takeIf { it != 0xFF0F0F0F.toInt() && it != 0xFF0A0B0E.toInt() }
+                    candidate.takeIf { currentSongMetadata.value != null }
+                } else {
+                    null
+                }
+
+                LumenTheme(darkTheme = darkTheme, dynamicAlbumColor = dynamicAlbumColor) {
                     BottomSheetScaffoldContent(
                         song = song,
                         actionListener = actionListener,
@@ -238,14 +311,13 @@ fun BottomSheetScaffoldContent(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.extraLarge, // Expressive corner radius
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 6.dp
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .then(if (!isLandscape) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                 .padding(top = 12.dp, bottom = 16.dp)
                 .then(if (isLandscape) Modifier.padding(start = 88.dp, end = 20.dp) else Modifier.padding(horizontal = 20.dp)),
@@ -599,7 +671,7 @@ fun HeaderSection(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    song?.artist ?: "Unknown Artist",
+                    ArtistCredit.display(song?.artist),
                     style = MaterialTheme.typography.bodyMedium,
                     fontFamily = GoogleSansFlex,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -667,7 +739,7 @@ fun HeaderSection(
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                song?.artist ?: "Unknown Artist",
+                ArtistCredit.display(song?.artist),
                 style = MaterialTheme.typography.bodySmall,
                 fontFamily = GoogleSansFlex,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1044,7 +1116,7 @@ fun InfoContent(song: SongItem?) {
         )
         InfoRow(
             label = "Artist",
-            value = song?.artist ?: "Unknown Artist",
+            value = ArtistCredit.display(song?.artist),
             icon = Icons.Filled.Person
         )
         InfoRow(

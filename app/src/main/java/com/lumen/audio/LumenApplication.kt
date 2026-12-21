@@ -1,6 +1,7 @@
 package com.lumen.audio
 
 import android.app.Application
+import android.util.Log
 import androidx.appcompat.app.AppCompatDelegate
 import coil.ImageLoader
 import coil.ImageLoaderFactory
@@ -12,7 +13,7 @@ import com.lumen.audio.data.innertube.SharedHttpClients
 import com.lumen.audio.data.innertube.NewPipeStreamExtractor
 import com.lumen.audio.data.lyrics.providers.UnifiedLyricsAccess
 import com.lumen.audio.data.sourcepool.SourcePoolAccounts
-import com.google.android.material.color.DynamicColors
+import androidx.work.Configuration
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,8 +21,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 @HiltAndroidApp
-class LumenApplication : Application(), ImageLoaderFactory {
+class LumenApplication : Application(), ImageLoaderFactory, Configuration.Provider {
     private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var postFrameStartupStarted = false
+
+    override val workManagerConfiguration: Configuration
+        get() = Configuration.Builder()
+            .setMinimumLoggingLevel(Log.INFO)
+            .build()
 
     companion object {
         lateinit var instance: LumenApplication
@@ -74,25 +81,30 @@ class LumenApplication : Application(), ImageLoaderFactory {
         val prefs = getSharedPreferences("AppSettings", MODE_PRIVATE)
         val isDarkMode = prefs.getBoolean("dark_mode", true)
         AppCompatDelegate.setDefaultNightMode(
-            if (isDarkMode) AppCompatDelegate.MODE_NIGHT_YES 
+            if (isDarkMode) AppCompatDelegate.MODE_NIGHT_YES
             else AppCompatDelegate.MODE_NIGHT_NO
         )
 
-        // Apply dynamic colors to all activities
-        DynamicColors.applyToActivitiesIfAvailable(this)
-
-        // Load saved YouTube Music cookies for logged-in features
-        val savedCookie = prefs.getString("yt_cookies", null)
-        if (savedCookie != null) {
-            InnerTubeClient.cookie = savedCookie
-        }
-
-        startupScope.launch { UnifiedLyricsAccess.migrate(this@LumenApplication) }
-        if (!prefs.getBoolean("offline_only_mode", false)) {
-            startupScope.launch { SourcePoolAccounts.refresh(this@LumenApplication) }
-        }
+        // Restore YouTube Music cookies before the initial Home feed runs (InnerTubeClient.cookie
+        // skips eager cache clearing on initial null -> savedCookie transition).
+        prefs.getString("yt_cookies", null)?.let { InnerTubeClient.cookie = it }
 
         // Coil and FFmpeg initialize on the first image request or actual conversion.
-        // Temporary-file cleanup is scheduled after the first activity frame.
+        // Disk-backed migrations and provider refreshes start after MainActivity's first frame.
+    }
+
+    /** Defers Keystore, package-manager and account work until the first UI frame is visible. */
+    fun onFirstFrameDrawn() {
+        synchronized(this) {
+            if (postFrameStartupStarted) return
+            postFrameStartupStarted = true
+        }
+        startupScope.launch {
+            val prefs = getSharedPreferences("AppSettings", MODE_PRIVATE)
+            UnifiedLyricsAccess.migrate(this@LumenApplication)
+            if (!prefs.getBoolean("offline_only_mode", false)) {
+                SourcePoolAccounts.refresh(this@LumenApplication)
+            }
+        }
     }
 }

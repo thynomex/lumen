@@ -14,17 +14,19 @@ object PlaybackStateManager {
 
     private class Preferences(private val load: () -> SharedPreferences) : PlaybackPreferences {
         override fun string(key: String): String? = load().getString(key, null)
-        override fun number(key: String, default: Long): Long = (load().all[key] as? Number)?.toLong() ?: default
+        override fun putString(key: String, value: String): Boolean { load().edit().putString(key, value).apply(); return true }
+        override fun number(key: String, default: Long): Long = try { load().getLong(key, default) }
+            catch (_: ClassCastException) { load().getInt(key, default.toInt()).toLong() }
         override fun contains(key: String): Boolean = load().contains(key)
-        override fun putLong(key: String, value: Long): Boolean = load().edit().putLong(key, value).commit()
+        override fun putLong(key: String, value: Long): Boolean { load().edit().putLong(key, value).apply(); return true }
         override fun remove(vararg keys: String) {
             val prefs = load()
             if (keys.none(prefs::contains)) return
             val editor = prefs.edit()
             keys.forEach(editor::remove)
-            editor.commit()
+            editor.apply()
         }
-        override fun clear() { load().edit().clear().commit() }
+        override fun clear() { load().edit().clear().apply() }
     }
 
     @Synchronized
@@ -45,6 +47,7 @@ object PlaybackStateManager {
     }
 
     @JvmStatic fun savePosition(context: Context, positionMs: Long) = store(context).savePosition(positionMs)
+    internal fun getLastSelection(context: Context): PlaybackStateStorage.Snapshot? = store(context).read()
     @JvmStatic fun getLastSong(context: Context): SongItem? = store(context).read()?.song
     @JvmStatic fun getLastQueue(context: Context): List<SongItem> = store(context).read()?.queue ?: emptyList()
     @JvmStatic fun getLastIndex(context: Context): Int = store(context).read()?.index ?: 0

@@ -12,12 +12,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.runtime.*
-import androidx.compose.ui.draw.drawWithContent
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lumen.audio.service.automix.AutoMixUiState
 import com.lumen.audio.service.sponsorblock.SponsorBlockUiState
 import com.lumen.audio.service.sponsorblock.SponsorSegmentFraction
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -71,28 +71,50 @@ fun WavyMusicSlider(
     semanticsProgressStep: Float = 0.01f,
     seekbarStyle: SeekbarStyle = SeekbarStyle.WAVY,
     showMixWindow: Boolean = false,
-    showSponsorBlock: Boolean = showMixWindow
+    showSponsorBlock: Boolean = showMixWindow,
+    positionProvider: (() -> Float)? = null
 ) {
+    val mixing = showMixWindow && AutoMixUiState.mixing.collectAsStateWithLifecycle().value
     val window = if (showMixWindow) AutoMixUiState.transitionWindow.collectAsStateWithLifecycle() else null
     val sponsorSegments = if (showSponsorBlock && seekbarStyle != SeekbarStyle.APPLE) {
         SponsorBlockUiState.segments.collectAsStateWithLifecycle()
     } else null
-    val trackModifier = if (window == null) modifier else modifier.drawWithContent {
-        drawContent()
-        val margin = if (seekbarStyle == SeekbarStyle.APPLE) 0f else thumbRadius.toPx()
-        val width = (size.width - margin * 2).coerceAtLeast(0f)
-        val marker = window.value ?: return@drawWithContent
-        val left = margin + width * marker.startFraction.coerceIn(0f, 1f)
-        val right = margin + width * marker.endFraction.coerceIn(0f, 1f)
-        if (right > left) {
-            drawLine(activeTrackColor.copy(alpha = 0.65f), Offset(left, center.y), Offset(right, center.y),
-                strokeWidth = trackHeight.toPx() + 3.dp.toPx(), cap = StrokeCap.Round)
-        }
-    }
     if (seekbarStyle == SeekbarStyle.APPLE) {
-        AppleMusicSlider(value, onValueChange, trackModifier, enabled, valueRange, onValueChangeFinished,
+        AppleMusicSlider(value, onValueChange, modifier, enabled, valueRange, onValueChangeFinished,
             interactionSource, activeTrackColor, inactiveTrackColor, thumbColor,
-            semanticsLabel = semanticsLabel, showSponsorBlock = showSponsorBlock)
+            semanticsLabel = semanticsLabel, transitionWindow = window?.value,
+            mixing = mixing, showSponsorBlock = showSponsorBlock, positionProvider = positionProvider)
+        return
+    }
+    val hapticFeedback = LocalHapticFeedback.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val hapticPrefs = remember(context) { context.getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE) }
+    val lastHapticStep = remember { mutableIntStateOf(-1) }
+    val span = valueRange.endInclusive - valueRange.start
+    val updateValue: (Float) -> Unit = { newValue ->
+        val fraction = if (span <= 0f) 0f else ((newValue - valueRange.start) / span).coerceIn(0f, 1f)
+        val currentStep = (fraction * 50f).roundToInt()
+        if (currentStep != lastHapticStep.intValue) {
+            if (hapticPrefs.getBoolean("haptic_slider_ticks", true) &&
+                hapticPrefs.getBoolean("haptics_enabled", false) && hapticPrefs.getFloat("vibration_strength", 80f) > 0f) {
+                hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            lastHapticStep.intValue = currentStep
+        }
+        onValueChange(newValue)
+    }
+    if (seekbarStyle == SeekbarStyle.EXPRESSIVE) {
+        SpatialWaveMusicSlider(
+            value = if (span <= 0f) 0f else ((value - valueRange.start) / span).coerceIn(0f, 1f),
+            onValueChange = { updateValue(valueRange.start + it * span) },
+            onValueChangeFinished = onValueChangeFinished,
+            isPlaying = isPlaying && isWaveEligible && !mixing,
+            activeColor = activeTrackColor, inactiveColor = inactiveTrackColor,
+            modifier = modifier, semanticsLabel = semanticsLabel ?: "Playback progress",
+            enabled = enabled, interactionSource = interactionSource,
+            segments = sponsorSegments?.value.orEmpty(), mixing = mixing, transitionWindow = window?.value,
+            positionProvider = positionProvider
+        )
         return
     }
     val isDragged by interactionSource.collectIsDraggedAsState()
@@ -100,12 +122,12 @@ fun WavyMusicSlider(
     val isInteracting = isDragged || isPressed
 
     val thumbInteractionFraction = animateFloatAsState(
-        targetValue = if (isInteracting) 1f else 0f,
+        targetValue = if (isInteracting && !mixing) 1f else 0f,
         animationSpec = tween(250, easing = FastOutSlowInEasing),
         label = "ThumbInteractionAnim"
     )
 
-    val shouldShowWave = (seekbarStyle == SeekbarStyle.WAVY || seekbarStyle == SeekbarStyle.EXPRESSIVE) && isWaveEligible && isPlaying && !isInteracting
+    val shouldShowWave = !mixing && seekbarStyle == SeekbarStyle.WAVY && isWaveEligible && isPlaying && !isInteracting
 
     val animatedWaveAmplitude = animateDpAsState(
         targetValue = if (shouldShowWave) waveAmplitudeWhenPlaying else 0.dp,
@@ -141,9 +163,6 @@ fun WavyMusicSlider(
         max(trackHeight * 2, max(thumbRadius * 2, thumbLineHeightWhenInteracting) + 8.dp)
     }
 
-    val hapticFeedback = LocalHapticFeedback.current
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val hapticPrefs = remember(context) { context.getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE) }
     val clampedValue = value.coerceIn(valueRange.start, valueRange.endInclusive)
     val normalizedValue = if (valueRange.endInclusive == valueRange.start) 0f
         else ((clampedValue - valueRange.start) / (valueRange.endInclusive - valueRange.start)).coerceIn(0f, 1f)
@@ -167,7 +186,11 @@ fun WavyMusicSlider(
         label = "ProgressValueAnim"
     )
     // Providers are evaluated only while drawing; animation frames never invalidate composition.
-    val progressProvider = { if (isInteracting) normalizedValue else animatedNormalizedValue.value }
+    val mixFill = animateFloatAsState(if (mixing) 0f else 1f, tween(450, easing = FastOutSlowInEasing), label = "mixFill")
+    val progressProvider = {
+        if (isInteracting) normalizedValue
+        else positionProvider?.invoke()?.coerceIn(0f, 1f) ?: animatedNormalizedValue.value * mixFill.value
+    }
     val phaseProvider = { phaseShiftAnim.value }
     val amplitudeProvider = { animatedWaveAmplitude.value }
     val interactionProvider = { thumbInteractionFraction.value }
@@ -181,26 +204,16 @@ fun WavyMusicSlider(
         valueRange.start + semanticNormalizedValue * (valueRange.endInclusive - valueRange.start)
     }
 
-    BoxWithConstraints(modifier = trackModifier.clipToBounds()) {
-        val lastHapticStep = remember { mutableIntStateOf(-1) }
-
+    BoxWithConstraints(modifier = modifier.clipToBounds()) {
+        if (mixing) {
+            Box(Modifier.align(androidx.compose.ui.Alignment.Center).padding(horizontal = thumbRadius)
+                .fillMaxWidth().zIndex(1f)) {
+                MixSheen(trackHeight, activeTrackColor)
+            }
+        }
         Slider(
             value = clampedValue,
-            onValueChange = { newValue ->
-                val normalizedNew = if (valueRange.endInclusive == valueRange.start) 0f
-                    else ((newValue - valueRange.start) / (valueRange.endInclusive - valueRange.start)).coerceIn(0f, 1f)
-                
-                // Quantum trigger for drag vibration ticks
-                val currentStep = (normalizedNew * 50f).roundToInt()
-                if (currentStep != lastHapticStep.intValue) {
-                    if (hapticPrefs.getBoolean("haptic_slider_ticks", true) &&
-                        hapticPrefs.getBoolean("haptics_enabled", false) && hapticPrefs.getFloat("vibration_strength", 80f) > 0f) {
-                        hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    }
-                    lastHapticStep.intValue = currentStep
-                }
-                onValueChange(newValue)
-            },
+            onValueChange = updateValue,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(sliderVisualHeight)
@@ -255,13 +268,8 @@ fun WavyMusicSlider(
                     )
                     val activeGradient = ShaderBrush(activeShader)
                     val gradientMatrix = android.graphics.Matrix()
-                    val expressiveHeight = 12.dp.toPx()
                     val minimalHeight = 3.dp.toPx()
                     val dotRadius = 3.dp.toPx()
-                    val pillWidth = 8.dp.toPx()
-                    val pillHeight = 24.dp.toPx()
-                    val glowColor = activeTrackColor.copy(alpha = 0.12f)
-                    val glowWidth = 10.dp.toPx()
                     val upcomingSponsorColor = activeTrackColor.copy(alpha = 0.36f)
                     val sponsorEdgeFraction = if (localTrackWidth > 0f) (10.dp.toPx() / localTrackWidth).coerceAtMost(0.05f) else 0f
 
@@ -273,113 +281,20 @@ fun WavyMusicSlider(
                         val currentProgressPxEndVisual = localTrackStart + localTrackWidth * renderNormalizedValue
                         val activeSponsorSegments = sponsorSegmentsProvider()
 
-                        if (seekbarStyle == SeekbarStyle.EXPRESSIVE) {
-                            // Multi-layer volumetric fluid waves with dynamic harmonic flow & glowing ring thumb
-                            drawLine(
-                                color = inactiveTrackColor,
-                                start = Offset(localTrackStart, localCenterY),
-                                end = Offset(localTrackEnd, localCenterY),
-                                strokeWidth = 4.dp.toPx(),
-                                cap = StrokeCap.Round
-                            )
-                            if (activeSponsorSegments.isNotEmpty()) {
-                                drawUpcomingSponsorSegments(
-                                    segments = activeSponsorSegments,
-                                    trackStart = localTrackStart,
-                                    trackWidth = localTrackWidth,
-                                    progressEndX = currentProgressPxEndVisual,
-                                    centerY = localCenterY,
-                                    strokeWidth = 4.dp.toPx(),
-                                    color = upcomingSponsorColor
-                                )
-                            }
-                            val activeSpan = (currentProgressPxEndVisual - localTrackStart).coerceAtLeast(0f)
-                            if (activeSpan > 2f) {
-                                val layerAmp = maxOf(waveAmplitudePxInternal * 1.45f, 8.dp.toPx()) * (1f - 0.55f * thumbInteractionFraction)
-                                val steps = (activeSpan / 3f).toInt().coerceIn(20, 120)
-                                val layers = listOf(
-                                    Triple(1.00f, 0.0f, 0.28f),
-                                    Triple(0.78f, 1.85f, 0.44f),
-                                    Triple(0.56f, 3.60f, 0.72f)
-                                )
-                                layers.forEachIndexed { layerIdx, (ampScale, phaseOffset, alpha) ->
-                                    wavePath.reset()
-                                    val freqMul = 1f + layerIdx * 0.42f
-                                    wavePath.moveTo(localTrackStart, localCenterY)
-                                    for (s in 0..steps) {
-                                        val frac = s.toFloat() / steps.toFloat()
-                                        val x = localTrackStart + activeSpan * frac
-                                        val trackFrac = if (localTrackWidth > 0f) (x - localTrackStart) / localTrackWidth else 0f
-                                        val sponsorDamping = sponsorWaveDamping(trackFrac, activeSponsorSegments, sponsorEdgeFraction)
-                                        val envelope = sin(frac * PI).toFloat().coerceIn(0f, 1f) * sponsorDamping
-                                        val h1 = sin(x * waveFrequency * 0.72f * freqMul + phaseShift * (1f + layerIdx * 0.25f) + phaseOffset)
-                                        val h2 = 0.45f * sin(x * waveFrequency * 1.35f * freqMul - phaseShift * 0.7f + phaseOffset * 1.5f)
-                                        val topY = localCenterY - (layerAmp * ampScale * envelope * (0.58f + 0.42f * (h1 + h2))).coerceAtLeast(1.5.dp.toPx() * sponsorDamping)
-                                        wavePath.lineTo(x, topY)
-                                    }
-                                    wavePath.lineTo(currentProgressPxEndVisual, localCenterY + 2.dp.toPx())
-                                    wavePath.lineTo(localTrackStart, localCenterY + 2.dp.toPx())
-                                    wavePath.close()
-                                    drawPath(wavePath, color = activeTrackColor.copy(alpha = alpha))
-                                }
-                                drawLine(
-                                    color = activeTrackColor.copy(alpha = 0.9f),
-                                    start = Offset(localTrackStart, localCenterY),
-                                    end = Offset(currentProgressPxEndVisual, localCenterY),
-                                    strokeWidth = 3.5.dp.toPx(),
-                                    cap = StrokeCap.Round
-                                )
-                            }
-                            val ringRadius = (thumbRadiusPx + 2.5.dp.toPx()) * (1f + 0.18f * thumbInteractionFraction)
-                            drawCircle(
-                                color = thumbColor.copy(alpha = 0.28f),
-                                radius = ringRadius + 5.dp.toPx(),
-                                center = Offset(currentProgressPxEndVisual, localCenterY)
-                            )
-                            drawCircle(
-                                color = Color(0xFF1A1A1E),
-                                radius = ringRadius,
-                                center = Offset(currentProgressPxEndVisual, localCenterY)
-                            )
-                            drawCircle(
-                                color = thumbColor,
-                                radius = ringRadius,
-                                center = Offset(currentProgressPxEndVisual, localCenterY),
-                                style = Stroke(width = 2.5.dp.toPx())
-                            )
-                            return@onDrawWithContent
+                        window?.value?.let { marker ->
+                            val start = localTrackStart + localTrackWidth * marker.startFraction.coerceIn(0f, 1f)
+                            val end = localTrackStart + localTrackWidth * marker.endFraction.coerceIn(0f, 1f)
+                            if (end > start) drawLine(activeTrackColor.copy(alpha = 0.40f), Offset(start, localCenterY),
+                                Offset(end, localCenterY), trackHeightPx * 1.5f, StrokeCap.Round)
                         }
-
-                        if (seekbarStyle != SeekbarStyle.WAVY) {
-                            val height = when (seekbarStyle) {
-                                SeekbarStyle.MINIMAL -> minimalHeight
-                                else -> trackHeightPx
-                            }
-                            if (seekbarStyle == SeekbarStyle.CLASSIC) {
-                                drawLine(glowColor, Offset(localTrackStart, localCenterY),
-                                    Offset(currentProgressPxEndVisual, localCenterY), glowWidth, StrokeCap.Round)
-                            }
+                        if (seekbarStyle == SeekbarStyle.MINIMAL) {
                             drawLine(inactiveTrackColor, Offset(localTrackStart, localCenterY),
-                                Offset(localTrackEnd, localCenterY), height, StrokeCap.Round)
-                            if (activeSponsorSegments.isNotEmpty()) {
-                                drawUpcomingSponsorSegments(
-                                    segments = activeSponsorSegments,
-                                    trackStart = localTrackStart,
-                                    trackWidth = localTrackWidth,
-                                    progressEndX = currentProgressPxEndVisual,
-                                    centerY = localCenterY,
-                                    strokeWidth = height,
-                                    color = upcomingSponsorColor
-                                )
-                            }
+                                Offset(localTrackEnd, localCenterY), minimalHeight, StrokeCap.Round)
+                            drawUpcomingSponsorSegments(activeSponsorSegments, localTrackStart, localTrackWidth,
+                                currentProgressPxEndVisual, localCenterY, minimalHeight, upcomingSponsorColor)
                             drawLine(activeTrackColor, Offset(localTrackStart, localCenterY),
-                                Offset(currentProgressPxEndVisual, localCenterY), height, StrokeCap.Round)
-                            when (seekbarStyle) {
-                                SeekbarStyle.MINIMAL -> drawCircle(thumbColor, dotRadius,
-                                    Offset(currentProgressPxEndVisual, localCenterY))
-                                else -> drawCircle(thumbColor, thumbRadiusPx,
-                                    Offset(currentProgressPxEndVisual, localCenterY))
-                            }
+                                Offset(currentProgressPxEndVisual, localCenterY), minimalHeight, StrokeCap.Round)
+                            drawCircle(thumbColor, dotRadius, Offset(currentProgressPxEndVisual, localCenterY))
                             return@onDrawWithContent
                         }
 
@@ -495,8 +410,8 @@ fun WavyMusicSlider(
                             return start + (stop - start) * fraction
                         }
 
-                        val thumbCurrentWidthPx = fastLerp(thumbRadiusPx * 2f, trackHeightPx * 1.2f, thumbInteractionFraction)
-                        val thumbCurrentHeightPx = fastLerp(thumbRadiusPx * 2f, thumbLineHeightPxInternal, thumbInteractionFraction)
+                        val thumbCurrentWidthPx = fastLerp(thumbRadiusPx * 2f, trackHeightPx * 1.2f, thumbInteractionFraction) * mixFill.value
+                        val thumbCurrentHeightPx = fastLerp(thumbRadiusPx * 2f, thumbLineHeightPxInternal, thumbInteractionFraction) * mixFill.value
 
                         drawRoundRect(
                             color = thumbColor,

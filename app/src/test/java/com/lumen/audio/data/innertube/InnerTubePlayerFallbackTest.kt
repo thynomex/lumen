@@ -52,6 +52,12 @@ class InnerTubePlayerFallbackTest {
                 assertFalse(headers.containsKey("Cookie"))
                 assertFalse(headers.containsKey("Authorization"))
             }
+            InnerTubeClient.visitorData = "visitor-web"
+            val musicHeaders = InnerTubeClient.buildHeaders(ClientType.ANDROID_MUSIC, isYoutube = false)
+            assertEquals("21", musicHeaders["X-YouTube-Client-Name"])
+            assertFalse(musicHeaders.containsKey("Cookie"))
+            assertFalse(musicHeaders.containsKey("Authorization"))
+            assertFalse(musicHeaders.containsKey("X-Goog-Visitor-Id"))
         } finally {
             InnerTubeClient.cookie = previousCookie
             InnerTubeClient.visitorData = previousVisitor

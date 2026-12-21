@@ -26,6 +26,34 @@ class DownloadedSongIndexTest {
         }
     }
 
+    @Test fun playlistDownloadMayReplaceOfflineTrackAndIndexesNewFileBeforeRemovingOldFile() {
+        assertTrue(SongDownloader.shouldSkipDownload(null, replaceExisting = false).not())
+        assertTrue(SongDownloader.shouldSkipDownload("content://audio/old", replaceExisting = false))
+        assertFalse(SongDownloader.shouldSkipDownload("content://audio/old", replaceExisting = true))
+
+        val events = mutableListOf<String>()
+        SongDownloader.publishDownloadReplacement(
+            videoId = "video",
+            newUri = "content://audio/new",
+            previousUri = "content://audio/old",
+            writeMapping = { id, uri -> events += "map:$id:$uri" },
+            deletePrevious = { uri -> events += "delete:$uri" }
+        )
+        assertEquals(listOf("map:video:content://audio/new", "delete:content://audio/old"), events)
+    }
+
+    @Test fun replacementDoesNotDeleteSameUriAndCleanupFailureDoesNotUndoNewMapping() {
+        val sameUriEvents = mutableListOf<String>()
+        SongDownloader.publishDownloadReplacement("video", "content://audio/same", "content://audio/same",
+            { _, uri -> sameUriEvents += "map:$uri" }, { sameUriEvents += "delete:$it" })
+        assertEquals(listOf("map:content://audio/same"), sameUriEvents)
+
+        val mapped = mutableListOf<String>()
+        SongDownloader.publishDownloadReplacement("video", "content://audio/new", "content://audio/old",
+            { _, uri -> mapped += uri }, { error("provider refused deletion") })
+        assertEquals(listOf("content://audio/new"), mapped)
+    }
+
     @Test fun tenThousandUndownloadedTapsOnlyReadTheirVideoId() {
         val store = MemoryStore()
         var validated = 0

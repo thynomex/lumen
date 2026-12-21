@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LastFmJsonParserTest {
+    @Test fun parsesLovedFlagWithExtendedArtistAndOnlyOpensLastFmTrackLinks() {
+        val track = LastFmJsonParser.recentTracks("""{"recenttracks":{"track":[{"artist":{"name":"Band"},"name":"Song","loved":"1","url":"https://www.last.fm/music/Band/_/Song"}]}}""").single()
+        assertTrue(track.isLoved)
+        assertEquals("Band", track.artist)
+        assertEquals(track.url, track.browserUrl())
+        assertNull(track.copy(url = "https://last.fm.example.org/song").browserUrl())
+        assertTrue(track.sameRecording(LastFmTrack("song", " BAND ")))
+        assertFalse(track.sameRecording(LastFmTrack("song", "Another band")))
+    }
+
     @Test fun parsesUserAndLargestSecureAvatar() {
         val user = LastFmJsonParser.user("""{"user":{"name":"listener","realname":"Listener","playcount":"12345678901","url":"https://www.last.fm/user/listener","image":[{"#text":"https://img/small","size":"small"},{"#text":"https://img/large","size":"large"}]}}""")
         assertEquals("listener", user.name)

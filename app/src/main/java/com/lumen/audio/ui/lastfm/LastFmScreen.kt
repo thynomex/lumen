@@ -1,5 +1,6 @@
 package com.lumen.audio.ui.lastfm
 
+import com.lumen.audio.model.ArtistCredit
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +25,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.foundation.clickable
+import com.lumen.audio.data.lastfm.browserUrl
+import com.lumen.audio.data.lastfm.sameRecording
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
@@ -169,7 +174,10 @@ fun LastFmScreen(viewModel: LastFmViewModel = viewModel(), onBack: () -> Unit = 
                     Text(if (loading) "Loading your listening history..." else "No tracks to show yet. Play something you love.", Modifier.padding(vertical = 24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 itemsIndexed(tracks, key = { index, track -> "$selectedTab:${period.wireValue}:${track.artist}:${track.name}:${track.playedAtSec}:$index" }, contentType = { _, _ -> "track" }) { index, track ->
-                    LastFmTrackRow(track, if (selectedTab == 1) index + 1 else null, selectedTab == 2)
+                    val isLoved = selectedTab == 2 || track.isLoved || loved.any { it.sameRecording(track) }
+                    LastFmTrackRow(track, if (selectedTab == 1) index + 1 else null, isLoved, !loading) {
+                        viewModel.setLoved(track, !isLoved)
+                    }
                 }
             }
             item(key = "bottom", contentType = "spacer") { Spacer(Modifier.height(24.dp)) }
@@ -219,8 +227,15 @@ private fun SettingRow(title: String, subtitle: String, checked: Boolean, onChan
 }
 
 @Composable
-private fun LastFmTrackRow(track: LastFmTrack, rank: Int?, loved: Boolean) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+private fun LastFmTrackRow(track: LastFmTrack, rank: Int?, loved: Boolean, enabled: Boolean, toggle: () -> Unit) {
+    val uriHandler = LocalUriHandler.current
+    val url = remember(track.url) { track.browserUrl() }
+    val open = if (url != null) Modifier.clickable {
+        runCatching { uriHandler.openUri(url) }.onFailure {
+            com.lumen.audio.ui.SnackbarController.showMessage("Couldn’t open this Last.fm track")
+        }
+    } else Modifier
+    Row(Modifier.fillMaxWidth().then(open), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         if (rank != null) Text(rank.toString(), style = MaterialTheme.typography.titleMedium)
         Box(Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
             Icon(Icons.Default.MusicNote, null)
@@ -235,11 +250,20 @@ private fun LastFmTrackRow(track: LastFmTrack, rank: Int?, loved: Boolean) {
         }
         Column(Modifier.weight(1f)) {
             Text(track.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(track.artist, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(ArtistCredit.display(track.artist), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (track.isNowPlaying) Text("Playing now", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
             else if (rank != null) Text("${track.playCount} plays", style = MaterialTheme.typography.labelSmall)
+            else track.playedAtSec?.takeIf { it > 0 }?.let { timestamp ->
+                Text(android.text.format.DateUtils.getRelativeTimeSpanString(timestamp * 1000L,
+                    System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS).toString(),
+                    style = MaterialTheme.typography.labelSmall)
+            }
         }
-        if (loved) Icon(Icons.Default.Favorite, "Loved", tint = Color(0xFFE44852), modifier = Modifier.size(20.dp))
+        IconButton(enabled = enabled && track.artist.isNotBlank(), onClick = toggle) {
+            Icon(if (loved) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                if (loved) "Unlove ${track.name}" else "Love ${track.name}",
+                tint = if (loved) Color(0xFFE44852) else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 

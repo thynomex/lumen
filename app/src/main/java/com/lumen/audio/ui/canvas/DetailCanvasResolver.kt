@@ -41,9 +41,8 @@ internal data class CanvasDetail(val type: CanvasEntity, val id: String, val nam
         .lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{M}\\p{N}]+"), " ").trim()
 }
 
-internal class DetailCanvasResolver(private val app: Application) {
+internal class DetailCanvasResolver(private val app: Application, private val tracks: TrackCanvasResolver = TrackCanvasResolver(app)) {
     private val cache = CanvasMediaCache.metadata(app)
-    private val tracks = TrackCanvasResolver(app)
     private val auth by lazy { SpotifyRuntime.get(app).auth }
 
     suspend fun resolve(detail: CanvasDetail, order: String, offline: Boolean): String? = withContext(Dispatchers.IO) {
@@ -67,7 +66,7 @@ internal class DetailCanvasResolver(private val app: Application) {
         null
     }
 
-    private suspend fun apple(detail: CanvasDetail): String? {
+    internal suspend fun apple(detail: CanvasDetail): String? {
         val type = detail.type
         val token = BuildConfig.APPLE_MUSIC_DEVELOPER_TOKEN
         if (token.isNotBlank()) {

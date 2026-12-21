@@ -2,11 +2,13 @@
 
 package com.lumen.audio.ui.explore
 
+import com.lumen.audio.model.ArtistCredit
 import com.lumen.audio.ui.canvas.CanvasDetail
 import com.lumen.audio.ui.canvas.CanvasEntity
 import com.lumen.audio.ui.canvas.DetailCanvas
 
 import com.lumen.audio.data.innertube.toPlayableSong
+import com.lumen.audio.data.innertube.thumbnailUrlOrNull
 import com.lumen.audio.ui.library.PlaylistDownloadAction
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
@@ -58,6 +60,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -98,6 +103,7 @@ import com.lumen.audio.viewmodel.PlayerSharedViewModel
 @Composable
 fun AlbumDetailView(
     albumPage: AlbumPage,
+    onArtist: (com.lumen.audio.data.innertube.OnlineArtistRef) -> Unit,
     currentOnlineSong: OnlineSong?,
     isLoadingStream: Boolean,
     onBack: () -> Unit,
@@ -114,15 +120,27 @@ fun AlbumDetailView(
         motionCover = { DetailCanvas(CanvasDetail(CanvasEntity.ALBUM, albumPage.album.browseId, albumPage.album.title,
             albumPage.album.artists.firstOrNull()?.name.orEmpty()), Modifier.matchParentSize()) },
         title = albumPage.album.title,
-        subtitle = "Album • ${albumPage.songs.size} tracks",
+        subtitle = listOfNotNull(albumPage.album.artists.firstOrNull()?.name,
+            albumPage.album.year?.toString(), "${albumPage.songs.size} tracks",
+            collectionDuration(albumPage.songs)).joinToString(" • "),
+        onSubtitleClick = albumPage.album.artists.firstOrNull()?.let { artist -> { onArtist(artist) } },
         sharedElementKey = albumPage.album.browseId,
         onBack = onBack,
         headerActions = {
-            ExpressiveConnectedButtonGroup(
-                onShuffleClick = { albumPage.songs.shuffled().let { shuffled -> shuffled.firstOrNull()?.let { onSongClick(it, shuffled, 0) } } },
-                onRadioClick = { if (albumPage.songs.isNotEmpty()) onStartRadioClick(albumPage.songs.first().videoId) },
-                modifier = Modifier.fillMaxWidth()
-            )
+            val songs = albumPage.songs
+            IconButton(enabled = songs.isNotEmpty(), onClick = {
+                val shuffled = songs.shuffled()
+                onSongClick(shuffled.first(), shuffled, 0)
+            }) { Icon(Icons.Default.Shuffle, "Shuffle") }
+            Button(modifier = Modifier.weight(1f), enabled = songs.isNotEmpty(), onClick = {
+                onSongClick(songs.first(), songs, 0)
+            }) {
+                Icon(Icons.Default.PlayArrow, null)
+                Text("Play")
+            }
+            IconButton(enabled = songs.isNotEmpty(), onClick = { onStartRadioClick(songs.first().videoId) }) {
+                Icon(Icons.Default.Radio, "Start Radio")
+            }
         }
     ) {
         item {
@@ -160,7 +178,8 @@ fun PlaylistDetailView(
     currentOnlineSong: OnlineSong?,
     isLoadingStream: Boolean,
     onBack: () -> Unit,
-    onSongClick: (OnlineSong, List<OnlineSong>, Int) -> Unit,
+    isPaging: Boolean,
+    onPlay: (index: Int, shuffle: Boolean) -> Unit,
     onSongMenuClick: (OnlineSong) -> Unit,
     onStartRadioClick: (String) -> Unit,
     onRefresh: () -> Unit,
@@ -175,7 +194,8 @@ fun PlaylistDetailView(
         motionCover = { DetailCanvas(CanvasDetail(CanvasEntity.PLAYLIST, playlistPage.playlist.playlistId, playlistPage.playlist.title,
             playlistPage.playlist.author?.name.orEmpty()), Modifier.matchParentSize()) },
         title = playlistPage.playlist.title,
-        subtitle = "Curated Playlist • ${playlistPage.songs.size} items",
+        subtitle = listOfNotNull(playlistPage.playlist.author?.name,
+            "${playlistPage.songs.size} tracks", collectionDuration(playlistPage.songs)).joinToString(" • "),
         sharedElementKey = playlistPage.playlist.playlistId,
         onBack = onBack,
         headerActions = {
@@ -185,11 +205,7 @@ fun PlaylistDetailView(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
-                    onClick = {
-                        playlistPage.songs.shuffled().let { shuffled ->
-                            shuffled.firstOrNull()?.let { onSongClick(it, shuffled, 0) }
-                        }
-                    },
+                    onClick = { onPlay(0, true) },
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier.size(50.dp)
@@ -199,11 +215,7 @@ fun PlaylistDetailView(
                     }
                 }
                 Button(
-                    onClick = {
-                        playlistPage.songs.firstOrNull()?.let { first ->
-                            onSongClick(first, playlistPage.songs, 0)
-                        }
-                    },
+                    onClick = { onPlay(0, false) },
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color.White,
@@ -275,13 +287,85 @@ fun PlaylistDetailView(
                         isLoading = isLoadingStream && song.videoId == currentOnlineSong?.videoId,
                         onSongMenuClick = onSongMenuClick,
                         showTypeBadge = false,
-                        onClick = { onSongClick(song, playlistPage.songs, index) }
+                        onClick = { onPlay(index, false) }
                     )
                 }
             }
         }
         if (playlistPage.continuation != null) item {
-            androidx.compose.material3.TextButton(onClick = onMore) { Text("Load more tracks") }
+            if (isPaging) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+            else androidx.compose.material3.TextButton(onClick = onMore) { Text("Retry loading tracks") }
+        }
+    }
+}
+
+private fun collectionDuration(songs: List<OnlineSong>): String? {
+    val minutes = songs.sumOf { it.durationMs } / 60_000L
+    return when {
+        minutes <= 0 -> null
+        minutes < 60 -> "$minutes min"
+        else -> "${minutes / 60} hr ${minutes % 60} min"
+    }
+}
+
+@Composable
+private fun ArtistProfile(
+    page: ArtistPage,
+    onAlbumClick: (OnlineAlbum) -> Unit,
+    onSongClick: (OnlineSong, List<OnlineSong>, Int) -> Unit
+) {
+    val context = LocalContext.current
+    val artist = page.artist
+    val latest = remember(page.sections) {
+        val sections = page.sections
+        val section = sections.firstOrNull { it.title.contains("latest", true) || it.title.contains("new release", true) }
+            ?: sections.firstOrNull { it.title.contains("album", true) || it.title.contains("single", true) }
+        section?.items?.firstOrNull { it is SearchItem.Album || it is SearchItem.Song }
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        page.description?.takeIf { it.isNotBlank() }?.let { bio ->
+            var expanded by remember(artist.browseId) { mutableStateOf(false) }
+            Text(bio, maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Show less" else "Read more") }
+        }
+        Row {
+            TextButton(onClick = {
+                val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Artist", artist.title))
+                com.lumen.audio.ui.SnackbarController.showMessage("Artist name copied")
+            }) { Text("Copy name") }
+            TextButton(onClick = {
+                com.lumen.audio.data.personalization.ContentFilterStore.getInstance(context).blockArtist(artist.title)
+                com.lumen.audio.ui.SnackbarController.showMessage("Hidden artist: ${artist.title}")
+            }) { Text("Don’t recommend") }
+        }
+        if (latest != null) {
+            val title = when (latest) {
+                is SearchItem.Album -> latest.album.title
+                is SearchItem.Song -> latest.song.title
+                else -> return@Column
+            }
+            Surface(onClick = {
+                when (latest) {
+                    is SearchItem.Album -> onAlbumClick(latest.album)
+                    is SearchItem.Song -> onSongClick(latest.song, listOf(latest.song), 0)
+                }
+            }, shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+                Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    AsyncImage(model = latest.thumbnailUrlOrNull(), contentDescription = null,
+                        modifier = Modifier.size(88.dp).clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Crop)
+                    Column(Modifier.weight(1f)) {
+                        Text("Latest release", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        val year = (latest as? SearchItem.Album)?.album?.year
+                        Text(if (latest is SearchItem.Song) "Play single" else listOfNotNull("View album", year).joinToString(" • "),
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    Icon(Icons.Default.ChevronRight, null)
+                }
+            }
         }
     }
 }
@@ -292,6 +376,8 @@ fun PlaylistDetailView(
 @Composable
 fun ArtistDetailView(
     artistPage: ArtistPage,
+    onCommunityRadio: (SearchItem) -> Unit,
+    onCommunitySave: (SearchItem) -> Unit,
     currentOnlineSong: OnlineSong?,
     isSubscribed: Boolean = false,
     onBack: () -> Unit,
@@ -416,6 +502,7 @@ fun ArtistDetailView(
         }
     ) {
         item(key = "artist-library-actions") {
+            ArtistProfile(artistPage, onAlbumClick, onSongClick)
             CollectionActions("${artistPage.artist.title} (Top Tracks)", artistPage.artist.thumbnailUrl,
                 "https://music.youtube.com/channel/${artistPage.artist.browseId}") {
                 artistPage.sections.flatMap { section -> section.items.filterIsInstance<SearchItem.Song>().map { it.song } }
@@ -493,6 +580,8 @@ fun ArtistDetailView(
                 item {
                     HomeSectionRow(
                         section = section,
+                        onCommunityRadio = onCommunityRadio,
+                        onCommunitySave = onCommunitySave,
                         currentOnlineSong = currentOnlineSong,
                         onSongClick = { song ->
                             val sectionSongs = section.items.filterIsInstance<SearchItem.Song>().map { it.song }
@@ -522,6 +611,7 @@ fun AdaptiveDetailContainer(
     thumbnailUrl: String?,
     title: String,
     subtitle: String,
+    onSubtitleClick: (() -> Unit)? = null,
     isCircular: Boolean = false,
     sharedElementKey: String? = null,
     headerActions: @Composable (RowScope.() -> Unit)?,
@@ -612,6 +702,7 @@ fun AdaptiveDetailContainer(
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = subtitle,
+                            modifier = if (onSubtitleClick != null) Modifier.clickable(onClick = onSubtitleClick) else Modifier,
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
                             fontWeight = FontWeight.SemiBold
@@ -655,15 +746,18 @@ fun AdaptiveDetailContainer(
         // --- PORTRAIT: PARALLAX ---
         val density = LocalDensity.current
         val fadeDistancePx = with(density) { 240.dp.toPx() }
-        val imageAlpha by remember {
+        val imageAlphaState = remember(fadeDistancePx) {
             derivedStateOf {
                 val offset = if (lazyListState.firstVisibleItemIndex == 0) lazyListState.firstVisibleItemScrollOffset.toFloat() else fadeDistancePx
                 1f - (offset / fadeDistancePx).coerceIn(0f, 1f)
             }
         }
-        
+        val showMotionCover by remember(fadeDistancePx) {
+            derivedStateOf { imageAlphaState.value > .02f }
+        }
+
         // 1:1 scroll tracking to move elements up in perfect sync with the list (no parallax)
-        val scrollOffset by remember {
+        val scrollOffsetState = remember(fadeDistancePx) {
             derivedStateOf {
                 if (lazyListState.firstVisibleItemIndex == 0) {
                     -lazyListState.firstVisibleItemScrollOffset.toFloat()
@@ -676,26 +770,30 @@ fun AdaptiveDetailContainer(
         Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             // Ambient dynamic blurred background art
             if (!thumbnailUrl.isNullOrBlank()) {
+                val context = LocalContext.current
+                val ambientArtRequest = remember(context, thumbnailUrl) {
+                    ImageRequest.Builder(context).data(thumbnailUrl).size(128).build()
+                }
                 AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current).data(thumbnailUrl).size(128).build(),
+                    model = ambientArtRequest,
                     contentDescription = null,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(420.dp)
-                        .graphicsLayer { 
-                            alpha = imageAlpha * 0.5f 
-                            translationY = scrollOffset
+                        .graphicsLayer {
+                            alpha = imageAlphaState.value * 0.5f
+                            translationY = scrollOffsetState.value
                         }
                         .blur(56.dp),
                     contentScale = ContentScale.Crop
                 )
-                
+
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(420.dp)
-                        .graphicsLayer { 
-                            translationY = scrollOffset
+                        .graphicsLayer {
+                            translationY = scrollOffsetState.value
                         }
                         .background(
                             Brush.verticalGradient(
@@ -711,20 +809,20 @@ fun AdaptiveDetailContainer(
 
             // Foreground image translating 1:1 on scroll
             Box(modifier = Modifier.fillMaxWidth().height(400.dp)) {
-                val baseModifier = Modifier.fillMaxSize().graphicsLayer { 
-                    alpha = imageAlpha 
-                    translationY = scrollOffset
+                val baseModifier = Modifier.fillMaxSize().graphicsLayer {
+                    alpha = imageAlphaState.value
+                    translationY = scrollOffsetState.value
                 }
                 Box(if (sharedElementKey != null) baseModifier.sharedElementIfAvailable("image-$sharedElementKey") else baseModifier) {
                     AsyncImage(model = thumbnailUrl, contentDescription = null, modifier = Modifier.matchParentSize(),
                         contentScale = ContentScale.Crop)
-                    if (imageAlpha > .02f && !isPlayerExpanded) motionCover?.invoke(this)
+                    if (showMotionCover && !isPlayerExpanded) motionCover?.invoke(this)
                 }
                 Box(
                     modifier = Modifier.fillMaxSize()
-                        .graphicsLayer { 
-                            alpha = imageAlpha 
-                            translationY = scrollOffset
+                        .graphicsLayer {
+                            alpha = imageAlphaState.value
+                            translationY = scrollOffsetState.value
                         }
                         .background(
                             Brush.verticalGradient(
@@ -759,6 +857,7 @@ fun AdaptiveDetailContainer(
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 text = subtitle,
+                                modifier = if (onSubtitleClick != null) Modifier.clickable(onClick = onSubtitleClick) else Modifier,
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
                                 fontWeight = FontWeight.SemiBold
@@ -861,7 +960,7 @@ private fun ArtistTopSongRow(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "${song.artist}${song.duration?.let { " • $it" } ?: ""}",
+                text = "${ArtistCredit.display(song.artist)}${song.duration?.let { " • $it" } ?: ""}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis

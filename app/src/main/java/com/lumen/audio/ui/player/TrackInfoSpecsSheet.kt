@@ -1,5 +1,6 @@
 package com.lumen.audio.ui.player
 
+import com.lumen.audio.model.ArtistCredit
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -158,9 +159,28 @@ internal fun TrackInfoSpecsSheet(
     }
 
     val albumName = song.albumName?.takeIf { it.isNotBlank() }
+    val tags by androidx.compose.runtime.produceState<Pair<String?, String?>>(null to null, song.id, song.path, song.artworkVersion) {
+        value = null to null
+        if (isOnlineSong) return@produceState
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val retriever = android.media.MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, song.contentUri)
+                fun tag(key: Int) = retriever.extractMetadata(key)?.trim()?.takeIf(String::isNotEmpty)
+                tag(android.media.MediaMetadataRetriever.METADATA_KEY_GENRE) to
+                    tag(android.media.MediaMetadataRetriever.METADATA_KEY_YEAR)
+            } catch (_: RuntimeException) { null to null }
+            catch (_: java.io.IOException) { null to null }
+            finally { runCatching { retriever.release() } }
+        }
+    }
+    val advisory = if (song.isExplicit) "Explicit" else "No explicit flag"
     val fullSummary = buildString {
-        appendLine("${song.title} — ${song.artist}")
+        appendLine("${song.title} — ${ArtistCredit.display(song.artist)}")
         if (albumName != null) appendLine("Album: $albumName")
+        tags.first?.let { appendLine("Genre · $it") }
+        tags.second?.let { appendLine("Year · $it") }
+        appendLine(advisory)
         appendLine("Source: $providerName")
         append("Format: $codecLabel • $qualityTier")
         bitrateText?.let { append(" • $it") }
@@ -233,7 +253,7 @@ internal fun TrackInfoSpecsSheet(
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = song.artist,
+                                text = ArtistCredit.display(song.artist),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -274,6 +294,14 @@ internal fun TrackInfoSpecsSheet(
                     }
                 }
             }
+
+            androidx.compose.material3.TextButton(onClick = {
+                val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(android.content.Intent.EXTRA_TEXT, fullSummary)
+                }
+                context.startActivity(android.content.Intent.createChooser(share, "Share audio specs"))
+            }) { Text("Share audio specs") }
 
             // Technical badge chips
             FlowRow(
@@ -338,14 +366,17 @@ internal fun TrackInfoSpecsSheet(
                     CopyableSpecRow(Icons.Rounded.MusicNote, "Song Title", song.title) {
                         copyText("Song Title", song.title)
                     }
-                    CopyableSpecRow(Icons.Rounded.Person, "Song Artist", song.artist) {
-                        copyText("Song Artist", song.artist)
+                    CopyableSpecRow(Icons.Rounded.Person, "Song Artist", ArtistCredit.display(song.artist)) {
+                        copyText("Song Artist", ArtistCredit.display(song.artist))
                     }
                     if (albumName != null) {
                         CopyableSpecRow(Icons.Rounded.Album, "Album", albumName) {
                             copyText("Album", albumName)
                         }
                     }
+                    tags.first?.let { CopyableSpecRow(Icons.Rounded.MusicNote, "Genre", it) { copyText("Genre", it) } }
+                    tags.second?.let { CopyableSpecRow(Icons.Rounded.Album, "Release year", it) { copyText("Year", it) } }
+                    CopyableSpecRow(Icons.Rounded.MusicNote, "Content advisory", advisory) { copyText("Content advisory", advisory) }
                     val formattedDur = formatDuration((if (durationMs > 0) durationMs else song.duration.toInt()).toLong())
                     CopyableSpecRow(Icons.Rounded.Timer, "Duration", formattedDur) {
                         copyText("Duration", formattedDur)

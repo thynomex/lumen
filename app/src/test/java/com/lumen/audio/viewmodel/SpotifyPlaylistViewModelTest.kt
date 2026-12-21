@@ -13,6 +13,46 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SpotifyPlaylistViewModelTest {
+    @Test fun tapStartsImmediatelyAndAppendsUpToThirtyInOrderWithoutDuplicatingCachedMatches() = runTest {
+        val tracks = (0..40).map { testTrack.copy(id = it.toString()) }
+        fun song(id: String) = SongItem.createOnlineSong(id, id, "Artist", null, 100L, null)
+        val started = mutableListOf<String?>()
+        val appended = mutableListOf<String?>()
+        playSpotifySelection(tracks[0], song("0"), tracks, 0,
+            cached = { if (it.id in setOf("1", "3", "38")) song(it.id) else null },
+            resolve = { if (it.id == "2") throw java.io.IOException() else song(it.id) },
+            queueRevision = { 5L }, isCurrent = { true },
+            onResolved = { songs, index -> assertEquals(0, index); started.addAll(songs.map { it.videoId }) },
+            onAppend = { revision, songs -> assertEquals(5L, revision); appended.addAll(songs.map { it.videoId }) })
+        assertEquals(listOf("0", "1"), started)
+        assertEquals((3..30).map { it.toString() } + "38", appended)
+    }
+
+    @Test fun replacementDuringResolutionNeverAppendsToNewQueue() = runTest {
+        val tracks = listOf(testTrack, testTrack.copy(id = "other"))
+        var revision = 6L
+        var appended = false
+        playSpotifySelection(testTrack, testSong, tracks, 0, { null }, { revision++; testSong },
+            { revision }, { true }, { _, _ -> }, { _, _ -> appended = true })
+        assertFalse(appended)
+    }
+
+    @Test fun downloadMatchesOnlyRequestedTracksAndSkipsUnavailableOrRepeatedVideos() = runTest {
+        val requested = mutableListOf<String>()
+        val matcher = TestSpotifyMatcher().apply { resolveBlock = {
+            requested += it.id
+            if (it.id == "missing") throw java.io.IOException()
+            SongItem.createOnlineSong("video", it.id, "Artist", null, 100L, null)
+        } }
+        val model = SpotifyPlaylistViewModel(testApplication(), testDependencies(backgroundScope, TestSpotifyRepository(), matcher), backgroundScope)
+        val downloads = mutableListOf<String?>()
+        val selected = listOf(testTrack, testTrack.copy(id = "missing"), testTrack.copy(id = "repeat"))
+        val count = model.downloadSelection(selected) { downloads += it.videoId }
+        assertEquals(selected.map { it.id }, requested)
+        assertEquals(1, count)
+        assertEquals(listOf("video"), downloads)
+    }
+
     @Test fun loadingAndLoadedStatesContainPlaylistAndTracks() = runTest {
         val gate = CompletableDeferred<Unit>()
         val repository = TestSpotifyRepository().apply { playlistBlock = { gate.await(); SpotifyPlaylist(it, "Mix") } }

@@ -46,7 +46,7 @@ class LastFmApiClient(client: OkHttpClient = SharedHttpClients.api) : LastFmGate
         LastFmJsonParser.user(request(credentials, "user.getInfo", mapOf("user" to username)))
 
     override suspend fun getRecentTracks(credentials: LastFmApiCredentials, username: String): List<LastFmTrack> =
-        LastFmJsonParser.recentTracks(request(credentials, "user.getRecentTracks", mapOf("user" to username, "limit" to "50")))
+        LastFmJsonParser.recentTracks(request(credentials, "user.getRecentTracks", mapOf("user" to username, "limit" to "50", "extended" to "1")))
 
     override suspend fun getLovedTracks(credentials: LastFmApiCredentials, username: String): List<LastFmTrack> =
         LastFmJsonParser.lovedTracks(request(credentials, "user.getLovedTracks", mapOf("user" to username, "limit" to "50")))

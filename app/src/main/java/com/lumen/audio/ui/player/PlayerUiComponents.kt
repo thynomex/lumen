@@ -1,13 +1,20 @@
 package com.lumen.audio.ui.player
 
-import androidx.compose.animation.AnimatedContent
+import com.lumen.audio.model.ArtistCredit
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.ThumbDown
+import androidx.compose.material.icons.rounded.ThumbDownOffAlt
+import androidx.compose.material.icons.rounded.ThumbUp
+import androidx.compose.material.icons.rounded.ThumbUpOffAlt
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -16,9 +23,12 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,7 +40,10 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -42,6 +55,12 @@ import androidx.compose.ui.unit.sp
 import com.lumen.audio.R
 import com.lumen.audio.data.lyrics.LyricsResult
 import com.lumen.audio.model.SongItem
+import com.lumen.audio.service.dac.UsbDacManager
+import com.lumen.audio.ui.components.glassSurface
+import com.lumen.audio.ui.theme.GlassQuality
+import com.lumen.audio.ui.theme.GlassTokens
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 
 /**
  * Custom Compose extension to render a marquee with smooth horizontal alpha-faded edges.
@@ -76,29 +95,11 @@ fun Modifier.basicMarqueeWithFadedEdges(
     .padding(horizontal = edgeWidth)
 
 internal fun formatDuration(ms: Long): String {
-    val totalSeconds = ms / 1000
-    val minutes = totalSeconds / 60
-    val seconds = totalSeconds % 60
-    return String.format(java.util.Locale.getDefault(), "%02d:%02d", minutes, seconds)
-}
-
-/**
- * Shared sizing contract between [FullPlayer] and [PlayerBottomSheetCompose] so the
- * morphing artwork layer aligns pixel-for-pixel while leaving room for the Queue handle.
- */
-internal fun computeFullPlayerAlbumArtSize(screenWidth: Dp, screenHeight: Dp): Dp {
-    val widthBound = screenWidth * 0.78f
-    val heightBound = (screenHeight - 456.dp).coerceAtLeast(210.dp)
-    return minOf(widthBound, heightBound)
-}
-
-internal fun computeFullPlayerTopOffset(
-    screenHeight: Dp,
-    albumArtSize: Dp,
-    statusBarTop: Dp
-): Dp {
-    val minTopOffset = statusBarTop + 62.dp
-    return ((screenHeight - albumArtSize) / 2f - 220.dp).coerceAtLeast(minTopOffset)
+    val seconds = ms.coerceAtLeast(0) / 1000
+    val minutes = seconds / 60
+    val hours = minutes / 60
+    val prefix = if (hours > 0) "$hours:" else ""
+    return "$prefix${minutes / 10 % 6}${minutes % 10}:${seconds / 10 % 6}${seconds % 10}"
 }
 
 /**
@@ -116,64 +117,134 @@ internal fun CodecBadgePill(
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val hasDolbyPrefix = codecBadgeLabel.startsWith("Dolby • ", ignoreCase = true)
-    val trailingText = if (hasDolbyPrefix) codecBadgeLabel.removePrefix("Dolby • ") else codecBadgeLabel
-    val resolvedBitrateDetail = bitrateDetail.ifBlank { "128 kbps" }
-    var showDetail by remember(codecBadgeLabel, resolvedBitrateDetail) { mutableStateOf(false) }
-
-    LaunchedEffect(showDetail, resolvedBitrateDetail) {
+    val hasDolby = codecBadgeLabel.startsWith("Dolby • ", ignoreCase = true)
+    val codec = if (hasDolby) codecBadgeLabel.substringAfter("• ") else codecBadgeLabel
+    val lossless = when (codec.uppercase()) {
+        "FLAC", "PCM", "ALAC", "WAV", "LOSSLESS", "HI-RES LOSSLESS" -> true
+        else -> false
+    }
+    val label = when {
+        hasDolby -> "• $codec"
+        lossless && !codec.contains("HI-RES", true) -> "LOSSLESS"
+        else -> codec
+    }
+    var showDetail by remember(codecBadgeLabel, bitrateDetail) { mutableStateOf(false) }
+    LaunchedEffect(showDetail) {
         if (showDetail) {
-            kotlinx.coroutines.delay(2400L)
+            kotlinx.coroutines.delay(3000L)
             showDetail = false
         }
     }
-
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = contentColor.copy(alpha = if (isDark) 0.14f else 0.10f),
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val route by UsbDacManager.state.collectAsStateWithLifecycle()
+    val usbDevice = if (route.usb) route.usbHardware ?: route.device else null
+    var lastDevice by remember { mutableStateOf(usbDevice) }
+    val pulse = remember { Animatable(1f) }
+    val ripple = remember { Animatable(0f) }
+    LaunchedEffect(usbDevice) {
+        pulse.snapTo(1f)
+        ripple.snapTo(0f)
+        val connected = usbDevice != null && usbDevice != lastDevice
+        lastDevice = usbDevice
+        if (!connected) return@LaunchedEffect
+        launch {
+            pulse.animateTo(1.15f, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium))
+            pulse.animateTo(1f, spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMediumLow))
+        }
+        repeat(3) {
+            ripple.snapTo(0f)
+            ripple.animateTo(1f, tween(1600, easing = LinearEasing))
+        }
+        ripple.snapTo(0f)
+    }
+    val scale = animateFloatAsState(if (pressed) 1.05f else 1f,
+        spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMedium), label = "FormatPress")
+    val alpha = animateFloatAsState(if (pressed) 0.22f else 0.14f,
+        spring(stiffness = Spring.StiffnessMediumLow), label = "FormatBackground")
+    val tint = contentColor.copy(alpha = if (isDark) 0.74f else 0.78f)
+    Row(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = { showDetail = !showDetail })
-            .animateContentSize(
-                animationSpec = spring(dampingRatio = 0.78f, stiffness = 360f)
-            )
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            if (hasDolbyPrefix) {
-                Icon(
-                    painter = painterResource(id = R.drawable.ic_dolby),
-                    contentDescription = "Dolby",
-                    tint = contentColor.copy(alpha = 0.92f),
-                    modifier = Modifier.size(15.dp)
-                )
-                Text(
-                    text = "•",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = contentColor.copy(alpha = 0.75f)
-                )
+            .graphicsLayer {
+                scaleX = scale.value * pulse.value
+                scaleY = scaleX
             }
-            AnimatedContent(
-                targetState = showDetail,
-                transitionSpec = {
-                    fadeIn(tween(180)) togetherWith fadeOut(tween(150))
-                },
-                label = "CodecBadgeReveal"
-            ) { expanded ->
-                Text(
-                    text = if (expanded) "$trailingText • $resolvedBitrateDetail" else trailingText,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = contentColor.copy(alpha = 0.92f),
-                    maxLines = 1
-                )
+            .clip(RoundedCornerShape(7.5.dp))
+            .drawBehind {
+                drawRect(contentColor.copy(alpha = alpha.value))
+                val progress = ripple.value
+                if (progress > 0f) {
+                    val origin = Offset(minOf(16.dp.toPx(), size.width * 0.25f), center.y)
+                    val radius = progress * (size.width - origin.x + 32.dp.toPx())
+                    val opacity = 0.75f * (1f - progress)
+                    drawCircle(contentColor.copy(alpha = opacity * 0.12f), radius, origin)
+                    drawCircle(contentColor.copy(alpha = opacity * 0.16f), radius, origin, style = Stroke(20.dp.toPx()))
+                    drawCircle(contentColor.copy(alpha = opacity * 0.28f), radius, origin, style = Stroke(14.dp.toPx()))
+                    drawCircle(contentColor.copy(alpha = opacity * 0.45f), radius, origin, style = Stroke(8.dp.toPx()))
+                    drawCircle(contentColor.copy(alpha = opacity), radius, origin, style = Stroke(3.dp.toPx()))
+                }
+            }
+            .animateContentSize(spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMediumLow))
+            .clickable(interactionSource = source, indication = null) { showDetail = !showDetail }
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        when {
+            hasDolby -> Icon(painterResource(R.drawable.ic_dolby), "Dolby", Modifier.size(18.dp), tint)
+            lossless -> Icon(painterResource(R.drawable.ic_lossless), null, Modifier.size(18.dp), tint)
+            else -> Icon(when (codec.uppercase()) {
+                "OPUS" -> Icons.Rounded.HighQuality
+                "MP3" -> Icons.Rounded.AudioFile
+                else -> Icons.Rounded.MusicNote
+            }, null, Modifier.size(18.dp), tint)
+        }
+        Text(
+            text = if (showDetail && bitrateDetail.isNotBlank()) "$label • $bitrateDetail" else label,
+            modifier = if (lossless) Modifier.formatShimmer(contentColor) else Modifier,
+            style = MaterialTheme.typography.labelSmall,
+            fontSize = 12.5.sp, letterSpacing = 0.25.sp,
+            fontWeight = FontWeight.Bold, color = if (lossless) contentColor else tint, maxLines = 1
+        )
+    }
+}
+
+/** Apply a moving alpha mask to the glyphs without remeasuring text on animation frames. */
+@Composable
+internal fun Modifier.formatShimmer(color: Color, mixing: Boolean = false): Modifier {
+    val start = if (mixing) -0.4f else -0.6f
+    val end = if (mixing) 1.4f else 1.6f
+    val phase = rememberInfiniteTransition(label = "FormatSweep").animateFloat(
+        initialValue = start, targetValue = end,
+        animationSpec = infiniteRepeatable(keyframes {
+            durationMillis = if (mixing) 2000 else 7500
+            start at 0 using (if (mixing) FastOutSlowInEasing else LinearEasing)
+            end at (if (mixing) 1350 else 4500)
+            end at durationMillis
+        }), label = "FormatSweepPosition"
+    )
+    return graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithCache {
+            val span = (if (mixing) 85.dp else 220.dp).toPx()
+            val band = (if (mixing) 55.dp else 100.dp).toPx()
+            val base = color.copy(alpha = if (mixing) 0.70f else 0.74f)
+            val colors = listOf(base, color.copy(alpha = 0.85f), color, color.copy(alpha = 0.85f), base)
+            // The gradient is invariant across frames. Translate the canvas for
+            // the moving band instead of allocating a new Brush per frame.
+            val shimmerBrush = Brush.linearGradient(
+                colors,
+                Offset.Zero,
+                Offset(band, if (mixing) 0f else 20.dp.toPx())
+            )
+            onDrawWithContent {
+                drawContent()
+                val x = phase.value * span
+                drawContext.canvas.save()
+                drawContext.canvas.translate(x, 0f)
+                drawRect(shimmerBrush, size = Size(band, size.height), blendMode = BlendMode.DstIn)
+                drawContext.canvas.restore()
             }
         }
-    }
 }
 
 internal fun deriveArtworkSurfaceColor(
@@ -199,6 +270,7 @@ internal fun deriveArtworkSurfaceColor(
     return Color(androidx.core.graphics.ColorUtils.HSLToColor(hsl))
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun SplitLikeDislikeChip(
     isLiked: Boolean,
@@ -208,66 +280,89 @@ internal fun SplitLikeDislikeChip(
     onDislikeClick: () -> Unit,
     contentColor: Color,
     accentColor: Color,
-    isDark: Boolean
+    isDark: Boolean,
+    glassQuality: GlassQuality = GlassQuality.Off
 ) {
-    val backgroundColor = contentColor.copy(alpha = if (isDark) 0.08f else 0.06f)
     val displayLikesText = remember(likesCount) {
         likesCount.ifBlank { "Like" }
     }
-    
+
+    // Glass draws and clips the outer capsule once. Each toggle fills its entire segment,
+    // including while pressed, so no inner corner or gutter can expose a second outline.
+    val glass = glassQuality != GlassQuality.Off
+    val segmentShapes = if (glass) ToggleButtonDefaults.shapes(
+        shape = RectangleShape, pressedShape = RectangleShape, checkedShape = RectangleShape
+    ) else null
+    val selectedFill = accentColor.copy(alpha = if (isDark) 0.25f else 0.18f)
+    val selectedTint = remember(glassQuality, isDark, selectedFill, contentColor, accentColor) {
+        if (glass) {
+            val surface = GlassTokens.Chrome.surfaceColor(glassQuality, isDark)
+            val background = selectedFill.compositeOver(surface.compositeOver(if (isDark) Color.White else Color.Black))
+            val contrast = androidx.core.graphics.ColorUtils.calculateContrast(accentColor.toArgb(), background.toArgb())
+            if (contrast >= 4.5) accentColor else contentColor
+        } else accentColor
+    }
+    val colors = ToggleButtonDefaults.toggleButtonColors(
+        containerColor = if (glass) Color.Transparent else contentColor.copy(alpha = if (isDark) 0.08f else 0.06f),
+        contentColor = contentColor.copy(alpha = 0.8f),
+        checkedContainerColor = selectedFill,
+        checkedContentColor = selectedTint
+    )
+
     Row(
-        modifier = Modifier
-            .height(36.dp)
-            .clip(CircleShape)
-            .background(backgroundColor),
+        modifier = Modifier.height(36.dp).then(
+            if (glass) Modifier.glassSurface(CircleShape, quality = glassQuality, isDark = isDark) else Modifier
+        ),
+        horizontalArrangement = Arrangement.spacedBy(if (glass) 0.dp else ButtonGroupDefaults.ConnectedSpaceBetween),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Like Button
-        Row(
-            modifier = Modifier
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp))
-                .clickable(onClick = onLikeClick)
-                .padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        val likeInteraction = remember { MutableInteractionSource() }
+        val likePressed by likeInteraction.collectIsPressedAsState()
+
+        // Like Button (Connected Leading)
+        ToggleButton(
+            checked = isLiked || (!glass && likePressed),
+            onCheckedChange = { onLikeClick() },
+            interactionSource = likeInteraction,
+            shapes = segmentShapes ?: ButtonGroupDefaults.connectedLeadingButtonShapes(),
+            colors = colors,
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+            modifier = Modifier.fillMaxHeight()
         ) {
-            Icon(
-                painter = painterResource(id = if (isLiked) R.drawable.ic_thumbup else R.drawable.ic_outline_thumbup),
-                contentDescription = "Like",
-                tint = if (isLiked) accentColor else contentColor.copy(alpha = 0.8f),
-                modifier = Modifier.size(18.dp)
-            )
-            Text(
-                text = displayLikesText,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 12.sp,
-                color = if (isLiked) accentColor else contentColor.copy(alpha = 0.8f)
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = if (isLiked) Icons.Rounded.ThumbUp else Icons.Rounded.ThumbUpOffAlt,
+                    contentDescription = "Like",
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = displayLikesText,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp
+                )
+            }
         }
-        
-        // Vertical Divider
-        Spacer(
-            modifier = Modifier
-                .width(1.dp)
-                .fillMaxHeight(0.5f)
-                .background(contentColor.copy(alpha = 0.15f))
-        )
-        
-        // Dislike Button
-        Box(
-            modifier = Modifier
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp))
-                .clickable(onClick = onDislikeClick)
-                .padding(horizontal = 14.dp),
-            contentAlignment = Alignment.Center
+
+        val dislikeInteraction = remember { MutableInteractionSource() }
+        val dislikePressed by dislikeInteraction.collectIsPressedAsState()
+
+        // Dislike Button (Connected Trailing)
+        ToggleButton(
+            checked = isDisliked || (!glass && dislikePressed),
+            onCheckedChange = { onDislikeClick() },
+            interactionSource = dislikeInteraction,
+            shapes = segmentShapes ?: ButtonGroupDefaults.connectedTrailingButtonShapes(),
+            colors = colors,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+            modifier = Modifier.fillMaxHeight()
         ) {
             Icon(
-                painter = painterResource(id = if (isDisliked) R.drawable.ic_thumbdown else R.drawable.ic_outline_thumbdown),
+                imageVector = if (isDisliked) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt,
                 contentDescription = "Dislike",
-                tint = if (isDisliked) accentColor else contentColor.copy(alpha = 0.8f),
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -295,7 +390,7 @@ internal fun PillChip(
     val tintColor = if (isSelected) accentColor else contentColor.copy(alpha = 0.8f)
     val progressColor = accentColor.copy(alpha = if (isDark) 0.35f else 0.25f)
     
-    val animatedFill by animateFloatAsState(
+    val animatedFill = animateFloatAsState(
         targetValue = progress ?: 0f,
         animationSpec = spring(dampingRatio = 0.85f, stiffness = 150f),
         label = "DownloadChipProgress"
@@ -310,7 +405,7 @@ internal fun PillChip(
                 if (progress != null && progress > 0f) {
                     drawRect(
                         color = progressColor,
-                        size = size.copy(width = size.width * animatedFill)
+                        size = size.copy(width = size.width * animatedFill.value.coerceIn(0f, 1f))
                     )
                 }
             }
@@ -455,10 +550,8 @@ internal fun LyricsMetadataFooter(
             Text(text = currentSong.title, style = metaStyle, maxLines = 1)
         }
         // Artist
-        if (currentSong.artist.isNotBlank() &&
-            !currentSong.artist.equals("Unknown Artist", ignoreCase = true)
-        ) {
-            Text(text = currentSong.artist, style = metaStyle, maxLines = 1)
+        ArtistCredit.known(currentSong.artist)?.let { artist ->
+            Text(text = artist, style = metaStyle, maxLines = 1)
         }
         // Album (from lyrics provider match)
         if (!albumName.isNullOrBlank()) {

@@ -12,6 +12,8 @@ import com.lumen.audio.data.lyrics.LyricsNormalizer
 import com.lumen.audio.data.lyrics.LyricsResult
 import com.lumen.audio.data.lyrics.MetadataRepair
 import com.lumen.audio.data.lyrics.TrackMetadata
+import com.lumen.audio.model.ArtistCredit
+import com.lumen.audio.util.LocalTrackMetadata
 import com.lumen.audio.data.lyrics.providers.EmbeddedLyricsProvider
 import com.lumen.audio.data.lyrics.providers.LrcLibProvider
 import com.lumen.audio.data.lyrics.providers.LyricsProvider
@@ -66,6 +68,8 @@ class LyricsFetchManager private constructor(context: Context) {
      * All methods called on main thread.
      */
     interface LyricsCallback {
+        fun onMetadataRepaired(title: String?, artist: String?) {}
+
         /** Called when lyrics are ready to display */
         fun onLyricsFound(result: LyricsResult)
 
@@ -127,7 +131,8 @@ class LyricsFetchManager private constructor(context: Context) {
         durationMs: Long,
         filePath: String?,
         callback: LyricsCallback,
-        videoId: String? = null
+        videoId: String? = null,
+        refind: Boolean = false
     ) {
         // Cancel any ongoing fetch
         cancelCurrent()
@@ -135,6 +140,9 @@ class LyricsFetchManager private constructor(context: Context) {
         val generation = requestGeneration.get()
         val currentCallback = object : LyricsCallback {
             private fun active() = generation == requestGeneration.get() && !cancelled.get()
+            override fun onMetadataRepaired(title: String?, artist: String?) {
+                if (active()) callback.onMetadataRepaired(title, artist)
+            }
             override fun onLyricsFound(result: LyricsResult) { if (active()) callback.onLyricsFound(result) }
             override fun onLyricsUpgraded(betterResult: LyricsResult) { if (active()) callback.onLyricsUpgraded(betterResult) }
             override fun onLyricsNotFound(reason: String) { if (active()) callback.onLyricsNotFound(reason) }
@@ -144,12 +152,12 @@ class LyricsFetchManager private constructor(context: Context) {
             }
             override fun onSearchStatus(message: String) { if (active()) callback.onSearchStatus(message) }
         }
-        startFetch(title, artist, album, durationMs, filePath, currentCallback, videoId)
+        startFetch(title, artist, album, durationMs, filePath, currentCallback, videoId, refind)
     }
 
     private fun startFetch(
         title: String, artist: String, album: String?, durationMs: Long, filePath: String?,
-        callback: LyricsCallback, videoId: String?
+        callback: LyricsCallback, videoId: String?, refind: Boolean
     ) {
         // Launch pipeline on background thread to prevent UI freeze during cache I/O
         currentFetch = backgroundExecutor.submit {
@@ -158,17 +166,44 @@ class LyricsFetchManager private constructor(context: Context) {
             // Repair metadata
             val track = metadataRepair.repair(title, artist, album, durationMs, filePath, videoId)
             currentTrackKey = track.getCacheKey()
+            val repairedTitle = track.rawTitle.takeIf { it.isNotBlank() && LocalTrackMetadata.knownTitle(title) == null }
+            val repairedArtist = track.rawArtist.takeIf { it.isNotBlank() && ArtistCredit.known(artist) == null }
+            if (repairedTitle != null || repairedArtist != null) {
+                mainHandler.post { callback.onMetadataRepaired(repairedTitle, repairedArtist) }
+            }
 
             customLyrics.awaitLoaded()
             if (isCancelled()) return@submit
+            val offlineOnly = appSettings.getBoolean("offline_only_mode", false)
+            if (refind && !offlineOnly) {
+                cacheManager.evict(track)
+                router.resetFailures()
+            }
             customLyrics.loadCustomLyrics(track.getCacheKey())?.let { content ->
                 val custom = LyricsResult(syncedLyrics = content, providerName = "Custom", confidence = 1f,
                     matchedTitle = track.cleanedTitle, matchedArtist = track.cleanedArtist).prepareParsedLines()
                 mainHandler.post { callback.onProviderResult("Custom", custom); callback.onLyricsFound(custom) }
+                if (shouldSearchProvidersForSavedLyrics(refind, offlineOnly)) {
+                    launchBackgroundUpgrade(track, custom, callback, explicit = true)
+                }
+                return@submit
+            }
+            CustomLyricsStorage.findSidecarLyrics(filePath)?.let { sidecar ->
+                mainHandler.post { callback.onProviderResult("Sidecar", sidecar); callback.onLyricsFound(sidecar) }
+                if (shouldSearchProvidersForSavedLyrics(refind, offlineOnly)) {
+                    launchBackgroundUpgrade(track, sidecar, callback, explicit = true)
+                }
                 return@submit
             }
             offlineKeys(track).firstNotNullOfOrNull { OfflineLyricsStorage.loadOffline(appContext, it) }?.let { offline ->
-                mainHandler.post { callback.onProviderResult(offline.providerName.orEmpty(), offline); callback.onLyricsFound(offline) }
+                // Keep the backup selectable even when its original provider returns no match.
+                mainHandler.post {
+                    callback.onProviderResult(if (refind) "Offline" else offline.providerName.orEmpty(), offline)
+                    callback.onLyricsFound(offline)
+                }
+                if (shouldSearchProvidersForSavedLyrics(refind, offlineOnly)) {
+                    launchBackgroundUpgrade(track, offline, callback, explicit = true)
+                }
                 return@submit
             }
             telemetry.logSearchStart(track)
@@ -176,8 +211,7 @@ class LyricsFetchManager private constructor(context: Context) {
             // Check cache first (fully safe on background thread)
             val cached = cacheManager.get(track)
             if (cached != null) {
-                saveOffline(track, cached)
-                val decision = decisionEngine.decideFetch(cached, false, allowBackgroundUpgrade = !dataSaverEnabled())
+                val decision = decisionEngine.decideFetch(cached, false, allowBackgroundUpgrade = !offlineOnly && !dataSaverEnabled())
 
                 when (decision) {
                     LyricsDecisionEngine.FetchDecision.USE_CACHE -> {
@@ -208,6 +242,17 @@ class LyricsFetchManager private constructor(context: Context) {
                 }
             }
 
+            if (offlineOnly) {
+                val embedded = EmbeddedLyricsProvider().search(track)
+                mainHandler.post {
+                    if (embedded == null) callback.onLyricsNotFound("No lyrics saved for offline playback")
+                    else {
+                        callback.onProviderResult(embedded.providerName.orEmpty(), embedded)
+                        callback.onLyricsFound(embedded)
+                    }
+                }
+                return@submit
+            }
             // Check negative cache
             if (cacheManager.isNegativeCacheActive(track)) {
                 telemetry.logCacheStatus("NEGATIVE_ACTIVE", "skipping search")
@@ -278,13 +323,7 @@ class LyricsFetchManager private constructor(context: Context) {
         callback: LyricsCallback,
         videoId: String? = null
     ) {
-        val track = metadataRepair.repair(title, artist, album, durationMs, filePath, videoId)
-        cacheManager.evict(track) // Clear ALL cache for this track
-        providerStats.resetAll() // Reset provider failure state
-        Log.d(TAG, "Retry: evicted cache and reset stats for ${track.getCacheKey()}")
-
-        // Now do a full fetch
-        fetchLyrics(title, artist, album, durationMs, filePath, callback, videoId)
+        fetchLyrics(title, artist, album, durationMs, filePath, callback, videoId, refind = true)
     }
 
     /**
@@ -349,9 +388,10 @@ class LyricsFetchManager private constructor(context: Context) {
     private fun launchBackgroundUpgrade(
         track: TrackMetadata,
         current: LyricsResult,
-        callback: LyricsCallback
+        callback: LyricsCallback,
+        explicit: Boolean = false
     ) {
-        if (isCancelled() || dataSaverEnabled()) return
+        if (isCancelled() || (!explicit && dataSaverEnabled()) || appSettings.getBoolean("offline_only_mode", false)) return
 
         Log.d(TAG, "Background upgrade search (current: synced=${current.isSynced}, wordByWord=${current.isWordByWord})...")
 
@@ -380,7 +420,7 @@ class LyricsFetchManager private constructor(context: Context) {
         track: TrackMetadata,
         onProviderResult: (String, LyricsResult?) -> Unit = { _, _ -> }
     ): LyricsResult? = try {
-        router.searchAll(track, track.detectedLanguage, cancelOnEarlyWin = false, onProviderResult = onProviderResult)
+        router.searchAll(track, track.detectedLanguage, cancelOnEarlyWin = true, onProviderResult = onProviderResult)
     } finally {
         // Interrupting a provider Future does not reliably interrupt a socket body read.
         // The manager serializes rounds, so these calls belong to the round just completed.
@@ -405,7 +445,8 @@ class LyricsFetchManager private constructor(context: Context) {
                 val session = LyricsHttpSession()
                 val search = ProviderRouter(createProviders(session), ConfidenceScorer(), providerStats)
                 try {
-                    search.searchAll(track, track.detectedLanguage)?.takeIf { it.hasLyrics() && it.confidence >= ConfidenceScorer.THRESHOLD_SHOW }
+                    search.searchAll(track, track.detectedLanguage, cancelOnEarlyWin = true)
+                        ?.takeIf { it.hasLyrics() && it.confidence >= ConfidenceScorer.THRESHOLD_SHOW }
                         ?.also { cacheManager.put(track, it); saveOffline(track, it) }
                 } finally {
                     session.cancelAll()
@@ -466,13 +507,15 @@ class LyricsFetchManager private constructor(context: Context) {
         providers.add(LrcLibProvider(lrcLibApi))
 
         // SyncLRC — alternative high-fidelity provider
-        val syncLrcApi = Retrofit.Builder()
-            .baseUrl("https://api.synclrc.dev/")
+        fun syncLrcApi(baseUrl: String) = Retrofit.Builder()
+            .baseUrl(baseUrl)
             .callFactory(client)
             .addConverterFactory(GsonConverterFactory.create())
             .build()
             .create(com.lumen.audio.data.lyrics.SyncLrcApi::class.java)
-        providers.add(com.lumen.audio.data.lyrics.providers.SyncLrcProvider(syncLrcApi))
+        providers.add(com.lumen.audio.data.lyrics.providers.SyncLrcProvider(
+            syncLrcApi("https://api.synclrc.dev/"), syncLrcApi("https://synclrc.dev/")
+        ))
 
         // Paxsenix Multi-Provider API
         val paxsenixApi = Retrofit.Builder()
@@ -491,3 +534,6 @@ class LyricsFetchManager private constructor(context: Context) {
         return providers
     }
 }
+
+internal fun shouldSearchProvidersForSavedLyrics(refind: Boolean, offlineOnly: Boolean): Boolean =
+    refind && !offlineOnly

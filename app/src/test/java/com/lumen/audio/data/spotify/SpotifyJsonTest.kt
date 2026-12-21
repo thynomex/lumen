@@ -4,6 +4,43 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SpotifyJsonTest {
+    @Test fun resolvesNestedSingularAndFirstArtistCreditsAndFiltersPlaceholders() {
+        val cases = mapOf(
+            """"artists":{"items":[{"data":{"profile":{"name":" First "}}},{"profile":{"name":"Unknown ARTIST"}},{"name":"Second"}]},"artist":"First"""" to "First, Second",
+            """"artists":null,"artist":{"data":{"profile":{"name":"Solo"}}}""" to "Solo",
+            """"artist":" Singer """" to "Singer",
+            """"artist":" <unknown> ","firstArtist":{"items":[{"profile":{"name":"Lead"}}]}""" to "Lead",
+            """"firstArtist":{"name":"Solo"}""" to "Solo",
+            """"artists":[null,{"name":" Unknown artist "}],"firstArtist":null""" to "",
+        )
+        for ((fields, expected) in cases) {
+            val track = SpotifyJson.track(SpotifyJson.parse("""{"uri":"spotify:track:one","name":"Song",$fields}"""))
+            assertEquals(fields, expected, track?.artist)
+        }
+        val wrapped = SpotifyJson.track(SpotifyJson.parse("""{"_uri":"spotify:track:one","data":{"name":"Song"},"firstArtist":{"data":{"name":"Outside"}}}"""))
+        assertEquals("Outside", wrapped?.artist)
+    }
+
+    @Test fun homeMergesDuplicateMetadataByIdWithoutMovingOrDroppingSectionTracks() {
+        val rows = listOf(
+            """{"uri":"spotify:track:one","name":"Song","firstArtist":"First","durationMs":150000}""",
+            """{"uri":"spotify:track:one","artist":" Unknown ARTIST ","name":"Song","albumName":"Album"}""",
+            """{"uri":"spotify:track:one","artists":{"items":[{"data":{"profile":{"name":"First"}}},{"name":"Second"}]},"imageUrl":"cover"}""",
+        )
+        for (duplicates in listOf(rows, rows.reversed())) {
+            val home = SpotifyJson.home(SpotifyJson.parse("""
+                [
+                    {"title":"First section","tracks":[{"uri":"spotify:track:two","name":"Two"},${duplicates.joinToString(",")}]},
+                    {"title":"More","tracks":[{"uri":"spotify:track:one","name":"Song"}]}
+                ]
+            """.trimIndent()))
+            assertEquals(listOf("two", "one"), home.first().tracks.map { it.id })
+            val merged = SpotifyTrack("one", "Song", "First, Second", 150000, "cover", "Album")
+            assertEquals(merged, home.first().tracks.last())
+            assertEquals(merged, home.last().tracks.single())
+        }
+    }
+
     @Test fun parsesProfileWithMissingDisplayNameAndAvatar() {
         assertEquals(SpotifyProfile("user", "user"), SpotifyJson.profile(SpotifyJson.parse("""{"id":"user"}""")))
         val profile = SpotifyJson.profile(SpotifyJson.parse("""{"id":"user","display_name":"Listener","images":[{"url":"https://image"}]}"""))!!
@@ -99,5 +136,28 @@ class SpotifyJsonTest {
         val home = SpotifyJson.home(SpotifyJson.parse("""{"data":{"home":{"sectionContainer":{"sections":{"items":[{"uri":"spotify:section:1","data":{"title":{"transformedLabel":"Made For Felix"}},"sectionItems":{"items":[{"content":{"data":{"__typename":"Playlist","uri":"spotify:playlist:mix1","name":"Daily Mix 1"}}}]}}]}}}}}"""))
         assertEquals("Made For Felix", home.single().title)
         assertEquals("mix1", home.single().playlists.single().id)
+    }
+
+    @Test fun parsesPathfinderTotalCountAndRawCountWhenEntriesAreFiltered() {
+        val tracksPage = SpotifyJson.tracks(SpotifyJson.parse("""
+            {"data":{"me":{"library":{"tracks":{"totalCount":120,"items":[
+                {"track":{"_uri":"spotify:track:t1","data":{"name":"Playable"}}},
+                {"track":{"_uri":"spotify:track:t2","data":{"name":"Local","is_local":true}}},
+                {"track":{"_uri":"spotify:track:t3","data":{"name":"Unavailable","is_playable":false}}}
+            ]}}}}}
+        """.trimIndent()))
+        assertEquals(listOf("t1"), tracksPage.items.map { it.id })
+        assertEquals(120, tracksPage.total)
+        assertEquals(3, tracksPage.rawCount)
+
+        val playlistsPage = SpotifyJson.playlists(SpotifyJson.parse("""
+            {"data":{"me":{"libraryV3":{"totalCount":80,"items":[
+                {"item":{"__typename":"PseudoPlaylist","data":{"uri":"spotify:collection:tracks","name":"Liked Songs"}}},
+                {"item":{"__typename":"PlaylistResponseWrapper","data":{"uri":"spotify:playlist:p1","name":"Mix"}}}
+            ]}}}}
+        """.trimIndent()))
+        assertEquals(listOf("p1"), playlistsPage.items.map { it.id })
+        assertEquals(80, playlistsPage.total)
+        assertEquals(2, playlistsPage.rawCount)
     }
 }

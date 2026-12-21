@@ -3,12 +3,14 @@ package com.lumen.audio.data.spotify
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.lumen.audio.model.ArtistCredit
 
 @androidx.annotation.Keep
 data class SpotifyPage<T>(
     @com.google.gson.annotations.SerializedName("items") val items: List<T>,
     @com.google.gson.annotations.SerializedName("next") val next: String?,
     @com.google.gson.annotations.SerializedName("total") val total: Int = 0,
+    @com.google.gson.annotations.SerializedName("rawCount") val rawCount: Int = items.size,
 )
 
 object SpotifyJson {
@@ -30,7 +32,9 @@ object SpotifyJson {
         )
     }
 
-    fun track(root: JsonElement?): SpotifyTrack? {
+    fun track(root: JsonElement?): SpotifyTrack? = parseTrack(root, allowMissingTitle = false)
+
+    private fun parseTrack(root: JsonElement?, allowMissingTitle: Boolean): SpotifyTrack? {
         val node = root.obj() ?: return null
         val rawTrack = when {
             node.has("track") -> node.get("track").obj() ?: return null
@@ -41,20 +45,49 @@ object SpotifyJson {
         if (value.get("is_local")?.bool() == true || value.get("is_playable")?.bool() == false) return null
         val uri = value.text("uri") ?: rawTrack.text("_uri") ?: rawTrack.text("uri") ?: node.text("_uri")
         val id = value.text("id") ?: uri?.takeIf { it.startsWith("spotify:track:") }?.substringAfterLast(':') ?: return null
-        val title = value.text("name") ?: value.text("title") ?: return null
-        val artists = value.get("artists")
-        val artistNodes = if (artists?.isJsonArray == true) artists.asJsonArray.toList() else artists.obj()?.get("items").elements()
-        val artist = artistNodes.mapNotNull { item ->
-            item.obj()?.text("name") ?: item.obj()?.get("profile").obj()?.text("name")
-        }.joinToString(", ").ifBlank { value.text("artist") ?: "Unknown artist" }
+        val title = value.text("name") ?: value.text("title") ?: if (allowMissingTitle) "" else return null
+        val artist = value.trackArtist() ?: rawTrack.takeUnless { it === value }?.trackArtist()
         val album = value.get("album").obj() ?: value.get("albumOfTrack").obj()
         val duration = value.get("duration_ms").long() ?: value.get("durationMs").long()
             ?: value.get("duration").obj()?.get("totalMilliseconds").long()
             ?: value.get("trackDuration").obj()?.get("totalMilliseconds").long() ?: 0
-        return SpotifyTrack(id, title, artist, duration.coerceAtLeast(0),
+        return SpotifyTrack(id, title, artist.orEmpty(), duration.coerceAtLeast(0),
             image(album) ?: image(value) ?: value.text("imageUrl"),
             album?.text("name") ?: value.text("albumName"),
             value.get("external_ids").obj()?.text("isrc") ?: value.text("isrc"))
+    }
+
+    private fun JsonObject.trackArtist(): String? =
+        artistNames(get("artists")) ?: artistNames(get("artist")) ?: artistNames(get("firstArtist"))
+
+    private fun artistNames(field: JsonElement?): String? {
+        if (field == null || field.isJsonNull) return null
+        val items = field.obj()?.get("items") ?: field
+        val entries = if (items.isJsonArray) items.asJsonArray.toList() else listOf(items)
+        return entries.mapNotNull { entry ->
+            if (entry.isJsonPrimitive && entry.asJsonPrimitive.isString) return@mapNotNull ArtistCredit.known(entry.asString)
+            val artist = entry.obj() ?: return@mapNotNull null
+            val data = artist.get("data").obj() ?: artist
+            ArtistCredit.known(data.get("profile").obj()?.text("name")) ?: ArtistCredit.known(data.text("name"))
+        }.distinct().joinToString(", ").ifEmpty { null }
+    }
+
+    private fun mergeTrack(first: SpotifyTrack, other: SpotifyTrack): SpotifyTrack {
+        val artist = ArtistCredit.known(first.artist)
+        val otherArtist = ArtistCredit.known(other.artist)
+        return first.copy(
+            title = first.title.takeUnless { it.isBlank() || it.equals("Unknown Title", true) }
+                ?: other.title.ifBlank { first.title },
+            artist = when {
+                artist == null -> otherArtist.orEmpty()
+                otherArtist?.startsWith("$artist, ", ignoreCase = true) == true -> otherArtist
+                else -> artist
+            },
+            durationMs = first.durationMs.takeIf { it > 0 } ?: other.durationMs,
+            imageUrl = first.imageUrl ?: other.imageUrl,
+            albumName = first.albumName ?: other.albumName,
+            isrc = first.isrc ?: other.isrc,
+        )
     }
 
     fun playlist(root: JsonElement?): SpotifyPlaylist? {
@@ -97,6 +130,7 @@ object SpotifyJson {
 
     fun home(root: JsonElement?): List<SpotifyHomeSection> {
         val sections = LinkedHashMap<String, SpotifyHomeSection>()
+        val tracksById = HashMap<String, SpotifyTrack>()
         walk(root) { node ->
             val title = node.text("title")
                 ?: node.get("data").obj()?.get("title").obj()?.let { it.text("transformedLabel") ?: it.text("text") }
@@ -108,11 +142,14 @@ object SpotifyJson {
                     val foundPlaylists = LinkedHashMap<String, SpotifyPlaylist>()
                     fun collect(content: JsonElement?) {
                         walk(content) { entry ->
-                            val uri = entry.text("uri").orEmpty()
+                            val uri = entry.text("uri") ?: entry.text("_uri").orEmpty()
                             val type = entry.text("__typename").orEmpty()
                             when {
                                 uri.startsWith("spotify:track:") || type == "Track" || entry.has("duration_ms") || entry.has("durationMs") ->
-                                    track(entry)?.let { foundTracks[it.id] = it }
+                                    parseTrack(entry, allowMissingTitle = true)?.let { track ->
+                                        tracksById[track.id] = tracksById[track.id]?.let { mergeTrack(it, track) } ?: track
+                                        foundTracks[track.id] = track
+                                    }
                                 uri.startsWith("spotify:playlist:") || type == "Playlist" || entry.has("owner") || entry.has("ownerV2") || entry.has("trackCount") ->
                                     playlist(entry)?.let { foundPlaylists[it.id] = it }
                             }
@@ -128,14 +165,24 @@ object SpotifyJson {
                 }
             }
         }
-        return sections.values.toList()
+        return sections.values.mapNotNull { section ->
+            val tracks = section.tracks.map { tracksById.getValue(it.id) }.filter { it.title.isNotBlank() }
+            section.copy(tracks = tracks).takeIf { tracks.isNotEmpty() || it.playlists.isNotEmpty() }
+        }
     }
 
     private fun <T> page(root: JsonElement?, convert: (JsonElement?) -> T?): SpotifyPage<T> {
         val value = root.obj()
         val entries = if (root?.isJsonArray == true) root.elements() else value?.get("items").elements()
-        return SpotifyPage(entries.mapNotNull(convert), value?.text("next"),
-            (value?.get("total").long() ?: entries.size.toLong()).coerceIn(0, Int.MAX_VALUE.toLong()).toInt())
+        val total = value?.get("total").long()
+            ?: value?.get("totalCount").long()
+            ?: entries.size.toLong()
+        return SpotifyPage(
+            items = entries.mapNotNull(convert),
+            next = value?.text("next"),
+            total = total.coerceIn(0, Int.MAX_VALUE.toLong()).toInt(),
+            rawCount = entries.size,
+        )
     }
 
     private fun image(value: JsonObject?): String? {

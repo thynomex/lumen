@@ -1,5 +1,6 @@
 package com.lumen.audio.ui.widget;
 
+import com.lumen.audio.model.ArtistCredit;
 import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProvider;
@@ -139,7 +140,7 @@ public class LumenWidgetProvider extends AppWidgetProvider {
             if (song != null) {
                 if (layoutId == R.layout.widget_medium || layoutId == R.layout.widget_large) {
                     views.setTextViewText(R.id.widget_song_title, song.title);
-                    views.setTextViewText(R.id.widget_artist_name, song.artist);
+                    views.setTextViewText(R.id.widget_artist_name, ArtistCredit.display(song.artist));
                 }
 
                 int playIcon = isPlaying ? R.drawable.ic_pause : R.drawable.ic_play;

@@ -92,6 +92,9 @@ data class StreamData(
     val isProgressive: Boolean = false
 )
 
+/** Increasing credit specificity for the same video across extraction and catalog responses. */
+enum class PlayerArtistSource { UPLOADER, OWNER, MUSIC, CATALOG }
+
 /** Player response containing streaming data */
 data class PlayerResult(
     val videoId: String,
@@ -102,7 +105,8 @@ data class PlayerResult(
     val streams: List<StreamData>,
     val playbackUrl: String? = null,
     val watchtimeUrl: String? = null,
-    val likesCount: String? = null
+    val likesCount: String? = null,
+    val artistSource: PlayerArtistSource = PlayerArtistSource.MUSIC
 )
 
 /** Home feed section (carousel) */
@@ -144,10 +148,10 @@ data class PlaylistPage(
 
 /** Search filter types */
 enum class SearchFilter(val value: String) {
-    SONGS("EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"),
-    ALBUMS("EgWKAQIYAWoKEAkQChAFEAMQBA%3D%3D"),
-    ARTISTS("EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D"),
-    PLAYLISTS("EgeKAQQoAEABagwQDhAKEAMQBRAJEAQ%3D"),
+    SONGS("EgWKAQIIAWoSEAQQAxAKEAUQEBAJEBUQDhAR"),
+    ALBUMS("EgWKAQIYAWoSEAQQAxAKEAUQEBAJEBUQDhAR"),
+    ARTISTS("EgWKAQIgAWoSEAQQAxAKEAUQEBAJEBUQDhAR"),
+    PLAYLISTS("EgeKAQQoAEABahIQBBADEAoQBRAQEAkQFRAOEBE%3D"),
 }
 
 /** Represents a user profile */

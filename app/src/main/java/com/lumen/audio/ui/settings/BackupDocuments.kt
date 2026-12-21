@@ -1,5 +1,7 @@
 package com.lumen.audio.ui.settings
 
+import android.content.ClipData
+import android.content.Intent
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
@@ -17,9 +19,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.core.content.FileProvider
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
+import java.io.File
+import java.io.Reader
+import java.text.DateFormat
+import java.util.Date
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -49,7 +61,8 @@ internal fun BackupDocuments(localFile: Uri?, clearLocal: () -> Unit, flushSetti
     var result by remember { mutableStateOf<String?>(null) }
     var missing by remember { mutableStateOf(emptyList<SongItem>()) }
     var refresh by remember { mutableIntStateOf(0) }
-    val recent by produceState(emptyList<Pair<String, Uri>>(), refresh) {
+    var dismissed by rememberSaveable { mutableStateOf<String?>(null) }
+    val recent by produceState(emptyList<BackupEntry>(), refresh) {
         value = withContext(Dispatchers.IO) { findPublicBackups(context) }
     }
 
@@ -85,6 +98,24 @@ internal fun BackupDocuments(localFile: Uri?, clearLocal: () -> Unit, flushSetti
     LaunchedEffect(localFile) { if (localFile != null) { inspect(localFile); clearLocal() } }
 
     Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        recent.firstOrNull()?.let { newest ->
+            val key = "${newest.uri}/${newest.timestamp}"
+            if (dismissed != key) {
+                Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Latest available backup", style = MaterialTheme.typography.titleMedium)
+                        Text(newest.name, style = MaterialTheme.typography.bodyMedium)
+                        Text(DateFormat.getDateTimeInstance().format(Date(newest.timestamp)),
+                            style = MaterialTheme.typography.bodySmall)
+                        Text(newest.summary, style = MaterialTheme.typography.bodySmall)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = { dismissed = key }) { Text("Dismiss") }
+                            Button(enabled = !busy, onClick = { inspect(newest.uri) }) { Text("Review backup") }
+                        }
+                    }
+                }
+            }
+        }
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -136,7 +167,7 @@ internal fun BackupDocuments(localFile: Uri?, clearLocal: () -> Unit, flushSetti
                 )
                 if (recent.isEmpty()) {
                     Text(
-                        text = "No local backups found in $backupDirectory",
+                        text = "No accessible backups in Downloads or Documents. Use Import External File to select another backup.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -152,7 +183,11 @@ internal fun BackupDocuments(localFile: Uri?, clearLocal: () -> Unit, flushSetti
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Icon(Icons.Rounded.Description, null, tint = MaterialTheme.colorScheme.primary)
-                            Text(name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Column(Modifier.weight(1f)) {
+                                Text(name, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(recent[idx].directory, style = MaterialTheme.typography.bodySmall)
+                            }
+                            BackupFileActions(name, uri) { refresh++ }
                         }
                     }
                 }
@@ -216,16 +251,192 @@ internal fun BackupDocuments(localFile: Uri?, clearLocal: () -> Unit, flushSetti
         dismissButton = { TextButton(onClick = { missing = emptyList() }) { Text("Skip") } })
 }
 
-private fun findPublicBackups(context: Context): List<Pair<String, Uri>> {
-    if (Build.VERSION.SDK_INT < 29) return emptyList()
-    val downloads = MediaStore.Downloads.EXTERNAL_CONTENT_URI
-    return runCatching {
-        context.contentResolver.query(downloads, arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME),
-            "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
-            arrayOf(backupDirectory, "%.json"), "${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { cursor ->
-            buildList { while (cursor.moveToNext()) add(cursor.getString(1) to ContentUris.withAppendedId(downloads, cursor.getLong(0))) }
-        }.orEmpty()
-    }.getOrDefault(emptyList())
+internal val backupFolders = listOf("Download", "Documents").flatMap { root ->
+    listOf("$root/", "$root/Lumen/", "$root/Lumen/Backups/", "$root/SpatialFlow/", "$root/SpatialFlow/Backups/")
+}
+
+private val appBackupPattern = Regex("""(?:lumen|spatialflow)[_ -]backup(?:[_ -].+)?\.json""", RegexOption.IGNORE_CASE)
+
+internal fun isBackupCandidate(folder: String, name: String): Boolean {
+    if (folder !in backupFolders || '/' in name || '\\' in name) return false
+    if (appBackupPattern.matches(name) || name.equals("backup.json", ignoreCase = true)) return true
+    return folder.endsWith("/Backups/") && name.endsWith(".json", ignoreCase = true)
+}
+
+private data class BackupEntry(
+    val name: String, val uri: Uri, val directory: String, val timestamp: Long, val summary: String
+)
+
+internal data class BackupOverview(val timestamp: Long, val sections: Map<BackupPart, Int>)
+
+/** Index rows without retaining every playlist, history event and setting in memory. */
+internal fun backupOverview(reader: Reader, modified: Long, requireAppMetadata: Boolean): BackupOverview? {
+    var version = 1
+    var timestamp = 0L
+    var appVersion = false
+    val counts = linkedMapOf<BackupPart, Int>()
+    val json = JsonReader(reader)
+    json.beginObject()
+    while (json.hasNext()) {
+        when (val key = json.nextName()) {
+            "version" -> version = json.nextInt()
+            "timestamp" -> timestamp = json.nextLong()
+            "app_version" -> appVersion = json.nextString().isNotBlank()
+            else -> {
+                val section = BackupPart.entries.find { it.key == key }
+                if (section == null) {
+                    json.skipValue()
+                    continue
+                }
+                val settings = section == BackupPart.SETTINGS
+                if (settings) json.beginObject() else json.beginArray()
+                var count = 0
+                while (json.hasNext()) {
+                    if (settings) json.nextName()
+                    json.skipValue()
+                    count++
+                }
+                if (settings) json.endObject() else json.endArray()
+                counts[section] = count
+            }
+        }
+    }
+    json.endObject()
+    if (version !in 1..2 || counts.isEmpty() || json.peek() != JsonToken.END_DOCUMENT) return null
+    if (requireAppMetadata && (!appVersion || timestamp <= 0L)) return null
+    return BackupOverview(timestamp.takeIf { it > 0 } ?: modified, counts)
+}
+
+@Suppress("DEPRECATION")
+private fun publicFolder(folder: String) =
+    File(Environment.getExternalStorageDirectory(), folder)
+
+private fun findPublicBackups(context: Context): List<BackupEntry> {
+    val entries = mutableMapOf<String, BackupEntry>()
+    fun index(folder: String, name: String, uri: Uri, modified: Long) {
+        if (!isBackupCandidate(folder, name) || folder + name in entries) return
+        val info = runCatching {
+            context.contentResolver.openInputStream(uri)?.bufferedReader()?.use {
+                backupOverview(it, modified, !appBackupPattern.matches(name) && !folder.endsWith("/Backups/"))
+            }
+        }.getOrNull() ?: return
+        entries[folder + name] = BackupEntry(name, uri, folder, info.timestamp,
+            info.sections.entries.joinToString("  •  ") { "${it.key.label} (${it.value})" })
+    }
+    if (Build.VERSION.SDK_INT >= 29) {
+        val files = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        runCatching {
+            val columns = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DATE_MODIFIED)
+            val paths = backupFolders.joinToString(",") { "?" }
+            context.contentResolver.query(files, columns,
+                "${columns[2]} IN ($paths) AND ${columns[1]} LIKE ? AND ${MediaStore.MediaColumns.IS_PENDING} = 0",
+                (backupFolders + "%.json").toTypedArray(), null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val folder = cursor.getString(2) ?: continue
+                    val name = cursor.getString(1) ?: continue
+                    index(folder, name, ContentUris.withAppendedId(files, cursor.getLong(0)), cursor.getLong(3) * 1000L)
+                }
+            }
+        }
+    }
+    // Include readable legacy exports which have no MediaStore row. Do not recurse or request broader access.
+    for (folder in backupFolders) {
+        runCatching {
+            val directory = publicFolder(folder)
+            if (directory.canonicalFile != directory.absoluteFile) return@runCatching
+            directory.listFiles { _, name -> isBackupCandidate(folder, name) }?.forEach { file ->
+                if (file.isFile && file.canonicalFile == file.absoluteFile)
+                    index(folder, file.name, Uri.fromFile(file), file.lastModified())
+            }
+        }
+    }
+    return entries.values.sortedByDescending { it.timestamp }
+}
+
+private fun checkedBackupFile(context: Context, name: String, uri: Uri): File? {
+    if (uri.scheme == "content") {
+        require(uri.authority == MediaStore.AUTHORITY && Build.VERSION.SDK_INT >= 29)
+        val columns = arrayOf(MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DISPLAY_NAME)
+        val found = context.contentResolver.query(uri, columns, null, null, null)?.use {
+            it.moveToFirst() && it.getString(1) == name && isBackupCandidate(it.getString(0), name)
+        }
+        require(found == true) { "Backup no longer available" }
+        return null
+    }
+    require(uri.scheme == "file")
+    val file = File(requireNotNull(uri.path))
+    require(file.isFile && file.name == name && file.canonicalFile == file.absoluteFile) { "Backup no longer available" }
+    val privateFolder = File(context.filesDir, "auto_backups")
+    require(file.parentFile == privateFolder && appBackupPattern.matches(name) ||
+        backupFolders.any { folder -> file.parentFile == publicFolder(folder) && isBackupCandidate(folder, name) })
+    return file
+}
+
+@Composable
+internal fun BackupFileActions(name: String, uri: Uri, refresh: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var confirm by remember(uri) { mutableStateOf(false) }
+    var busy by remember(uri) { mutableStateOf(false) }
+    fun act(delete: Boolean) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                val shared = withContext(Dispatchers.IO) {
+                    val file = checkedBackupFile(context, name, uri)
+                    when {
+                        delete -> {
+                            val deleted = file?.delete() ?: (context.contentResolver.delete(uri, null, null) == 1)
+                            check(deleted) { "The system could not delete this backup" }
+                            null
+                        }
+                        file == null -> uri
+                        else -> {
+                            // Legacy public files outside FileProvider's roots need a narrowly granted copy.
+                            val source = if (file.parentFile == File(context.filesDir, "auto_backups")) file else {
+                                val cache = File(context.cacheDir, "shared_backups")
+                                check(cache.isDirectory || cache.mkdirs())
+                                cache.listFiles()?.filter { it.isFile && it.lastModified() < System.currentTimeMillis() - 86_400_000L }
+                                    ?.forEach { it.delete() }
+                                file.copyTo(File(cache, name), overwrite = true)
+                            }
+                            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", source)
+                        }
+                    }
+                }
+                if (shared == null) refresh()
+                else {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/json"
+                        putExtra(Intent.EXTRA_STREAM, shared)
+                        clipData = ClipData.newUri(context.contentResolver, name, shared)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(send, "Share backup"))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                val message = if (delete) "Could not delete this backup. Check file permissions." else "Could not share this backup."
+                android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
+            } finally {
+                busy = false
+            }
+        }
+    }
+    Row {
+        IconButton(enabled = !busy, onClick = { act(false) }) { Icon(Icons.Rounded.Share, "Share $name") }
+        IconButton(enabled = !busy, onClick = { confirm = true }) { Icon(Icons.Rounded.Delete, "Delete $name") }
+    }
+    if (confirm) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text("Delete backup?") },
+        text = { Text("$name will be permanently deleted from this device.") },
+        confirmButton = { TextButton(onClick = { confirm = false; act(true) }) { Text("Delete") } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } }
+    )
 }
 
 private fun writePublicBackup(context: Context, json: String) {

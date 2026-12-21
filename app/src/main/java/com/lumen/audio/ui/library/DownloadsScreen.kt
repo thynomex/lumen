@@ -68,27 +68,53 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.lumen.audio.R
 import com.lumen.audio.data.personalization.ContentFilterStore
+import com.lumen.audio.model.ArtistCredit
 import com.lumen.audio.model.SongItem
 import com.lumen.audio.service.PlaybackQolPreferences
 import com.lumen.audio.util.LegacyDownload
+import com.lumen.audio.util.LocalSongResolver
 import com.lumen.audio.util.SongDownloader
 import com.lumen.audio.viewmodel.PlayerSharedViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
-private fun LegacyDownload.localSong(): SongItem {
-    val source = Uri.parse(uri)
-    val base = filename.substringBeforeLast('.').replace(Regex(" \\[[A-Za-z0-9_-]+]$"), "")
-    return SongItem(
-        source.lastPathSegment?.toLongOrNull() ?: uri.hashCode().toLong(),
-        base.substringBefore(" - "),
-        base.substringAfter(" - ", "Unknown artist"),
-        -1L,
-        source.path?.takeIf { source.scheme == "file" },
-        0,
-        0
-    ).apply { contentUri = source }
+private class DownloadTrack(val file: LegacyDownload, val song: SongItem)
+
+private data class DownloadResolveKey(val uri: String, val bytes: Long, val filename: String)
+
+private object ResolvedDownloadsCache {
+    private val entries = ConcurrentHashMap<DownloadResolveKey, SongItem>()
+    private val resolveDispatcher = Dispatchers.IO.limitedParallelism(4)
+
+    suspend fun resolveAll(context: Context, files: List<LegacyDownload>): List<DownloadTrack> = coroutineScope {
+        val activeKeys = HashSet<DownloadResolveKey>(files.size * 2)
+        val tasks = files.map { file ->
+            val key = DownloadResolveKey(file.uri, file.bytes, file.filename)
+            activeKeys.add(key)
+            val cached = entries[key]
+            if (cached != null) {
+                async(Dispatchers.Unconfined) { DownloadTrack(file, cached) }
+            } else {
+                async(resolveDispatcher) {
+                    ensureActive()
+                    val resolved = LocalSongResolver.resolve(context, Uri.parse(file.uri), file.filename, lumenDownload = true)
+                    entries[key] = resolved
+                    DownloadTrack(file, resolved)
+                }
+            }
+        }
+        val tracks = tasks.awaitAll()
+        if (entries.size > activeKeys.size + 64) {
+            entries.keys.retainAll(activeKeys)
+        }
+        tracks
+    }
 }
 
 @Composable
@@ -97,18 +123,22 @@ internal fun DownloadsScreen(player: PlayerSharedViewModel, onFolder: () -> Unit
     var tab by rememberSaveable { mutableIntStateOf(0) } // 0 = Manager & Format, 1 = Tracks
     var revision by remember { mutableIntStateOf(0) }
     val downloading by SongDownloader.downloadProgress.collectAsStateWithLifecycle()
-    val result by produceState<Result<List<LegacyDownload>>?>(null, revision, downloading.keys.toSet()) {
+    val result by produceState<Result<List<DownloadTrack>>?>(null, revision, downloading.keys.toSet()) {
         value = try {
-            Result.success(withContext(Dispatchers.IO) { SongDownloader.listDownloadedFiles(context) })
+            Result.success(withContext(Dispatchers.IO) {
+                val listed = SongDownloader.listDownloadedFiles(context)
+                ResolvedDownloadsCache.resolveAll(context, listed)
+            })
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             Result.failure(error)
         }
     }
-    val files = result?.getOrNull().orEmpty()
+    val rows = result?.getOrNull().orEmpty()
+    val files = remember(rows) { rows.map { it.file } }
     val totalBytes = remember(files) { files.sumOf { it.bytes } }
-    val tracks = remember(files) { files.map { it.localSong() } }
+    val tracks = remember(rows) { rows.map { it.song } }
     var pendingDelete by remember { mutableStateOf<List<LegacyDownload>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     val remove = rememberMediaDeletion { busy = false; revision++ }
@@ -304,7 +334,7 @@ internal fun DownloadsScreen(player: PlayerSharedViewModel, onFolder: () -> Unit
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "${tracks[index].artist} • ${Formatter.formatFileSize(context, file.bytes)}",
+                                        text = "${ArtistCredit.display(tracks[index].artist)} • ${Formatter.formatFileSize(context, file.bytes)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,

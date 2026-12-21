@@ -1,5 +1,6 @@
 package com.lumen.audio.ui.library
 
+import com.lumen.audio.model.ArtistCredit
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.IndicationNodeFactory
@@ -29,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -73,10 +75,20 @@ private val TOP_ROW_SHAPE = RoundedCornerShape(24.dp, 24.dp, 4.dp, 4.dp)
 private val MIDDLE_ROW_SHAPE = RoundedCornerShape(4.dp)
 private val BOTTOM_ROW_SHAPE = RoundedCornerShape(4.dp, 4.dp, 24.dp, 24.dp)
 
+/** Stable value inputs ensure same-ID metadata edits invalidate retained lazy rows. */
+@Immutable
+internal data class LibrarySongRowMetadata(
+    val title: String,
+    val artist: String,
+    val isExplicit: Boolean,
+    val artworkKey: String
+)
+
 /** Queue gestures never remove a library song, so idle rows need no dismissal anchors or layout. */
 @Composable
 internal fun LibrarySongRow(
     song: SongItem,
+    metadata: LibrarySongRowMetadata,
     rowIndex: Int,
     isPlaying: Boolean,
     isFavorite: Boolean,
@@ -100,9 +112,9 @@ internal fun LibrarySongRow(
     val context = LocalContext.current
     val density = LocalDensity.current
     val artSizePx = with(density) { 54.dp.toPx().roundToInt().coerceAtLeast(1) }
-    // SongItem equality is ID-only. These metadata keys also invalidate a retained row's artwork.
+    // SongItem equality is ID-only, so the caller passes stable metadata values for invalidation.
     val artwork = song.getArtworkModel()
-    val art = remember(context, artwork, artSizePx) {
+    val art = remember(context, metadata.artworkKey, artSizePx) {
         ImageRequest.Builder(context).data(artwork)
             .size(artSizePx)
             .crossfade(false).build()
@@ -208,12 +220,12 @@ internal fun LibrarySongRow(
                 )
             }
             Column(Modifier.weight(1f)) {
-                Text(song.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                Text(metadata.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
                     color = contentColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(song.artist, style = MaterialTheme.typography.bodyMedium,
+                Text(ArtistCredit.display(metadata.artist), style = MaterialTheme.typography.bodyMedium,
                     color = supportingColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (song.isExplicit) com.lumen.audio.ui.components.ExplicitBadge()
+            if (metadata.isExplicit) com.lumen.audio.ui.components.ExplicitBadge()
             if (isFavorite) Icon(Icons.Default.Favorite, "Favorite", Modifier.size(18.dp), tint = accent)
             if (isPlaying) Icon(Icons.Default.PlayArrow, "Now Playing", Modifier.size(22.dp), tint = accent)
             androidx.compose.material3.IconButton(

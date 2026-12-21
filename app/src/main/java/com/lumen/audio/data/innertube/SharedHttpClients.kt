@@ -10,7 +10,7 @@ import java.util.concurrent.TimeUnit
 object SharedHttpClients {
     internal val base: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(32, 5, TimeUnit.MINUTES))
             .dns(Dns.SYSTEM)
             .retryOnConnectionFailure(true)
             .connectTimeout(10, TimeUnit.SECONDS)
@@ -24,6 +24,11 @@ object SharedHttpClients {
 
     val api: OkHttpClient by lazy {
         base.newBuilder().dispatcher(dispatcher(64, 16)).build()
+    }
+
+    /** Background player metadata has its own queue so it cannot delay foreground extraction. */
+    internal val backgroundApi: OkHttpClient by lazy {
+        base.newBuilder().dispatcher(dispatcher(8, 4)).build()
     }
 
     val images: OkHttpClient by lazy {

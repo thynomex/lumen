@@ -60,6 +60,7 @@ internal object TidalDeviceAuth {
         require(data.optLong("userId") > 0) { "TIDAL did not recognize this session" }
         withContext(Dispatchers.IO) { updateLock.withLock {
             AudioProviderAccounts.save(context, "tidal", JSONObject().put("access_token", value.trim())
+                .put("userId", data.optLong("userId"))
                 .put("country", data.optString("countryCode", "US")).put("name", data.optString("username", "TIDAL account")))
         } }
     }
@@ -73,6 +74,30 @@ internal object TidalDeviceAuth {
         val result = session(next, existing)
         AudioProviderAccounts.save(context, "tidal", result)
         result
+    }
+
+    /** Membership is consulted only when the user opens their connected account. */
+    suspend fun membership(context: Context): String? = withContext(Dispatchers.IO) {
+        val account = current(context) ?: return@withContext null
+        val id = account.optLong("userId").takeIf { it > 0 } ?: return@withContext null
+        val country = account.optString("country").takeIf { it.matches(Regex("[A-Za-z]{2}")) } ?: "US"
+        val request = Request.Builder()
+            .url("https://api.tidal.com/v1/users/$id/subscription?countryCode=$country")
+            .header("Authorization", "Bearer " + account.getString("access_token")).build()
+        membershipLabel(JSONObject(SharedHttpClients.api.newCall(request).awaitResponseText()))
+    }
+
+    internal fun membershipLabel(data: JSONObject): String? {
+        val tier = data.optJSONObject("subscription")?.optString("type")?.uppercase().orEmpty()
+        val quality = data.optString("highestSoundQuality").uppercase()
+        return when {
+            data.has("premiumAccess") && !data.optBoolean("premiumAccess") -> "Free"
+            "FREE" in tier -> "Free"
+            "HI_RES" in quality -> "Hi-Res"
+            "LOSSLESS" in quality || "HIFI" in tier -> "HiFi"
+            data.optBoolean("premiumAccess") -> "Premium"
+            else -> tier.replace('_', ' ').ifBlank { null }
+        }
     }
 
     suspend fun disconnect(context: Context) = withContext(Dispatchers.IO) {
@@ -89,6 +114,8 @@ internal object TidalDeviceAuth {
         return JSONObject().put("access_token", access)
             .put("refresh_token", token.optString("refresh_token", previous?.optString("refresh_token").orEmpty()))
             .put("expires_at", System.currentTimeMillis() + token.optLong("expires_in", 3600) * 1000)
+            .put("userId", user?.optLong("userId")?.takeIf { it > 0 }
+                ?: user?.optLong("id")?.takeIf { it > 0 } ?: previous?.optLong("userId"))
             .put("country", user?.optString("countryCode")?.ifBlank { null } ?: previous?.optString("country") ?: "US")
             .put("name", user?.optString("username")?.ifBlank { null } ?: previous?.optString("name") ?: "TIDAL account")
     }

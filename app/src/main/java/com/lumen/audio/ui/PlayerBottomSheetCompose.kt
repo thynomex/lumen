@@ -1,5 +1,6 @@
 package com.lumen.audio.ui
 
+import com.lumen.audio.model.ArtistCredit
 import kotlinx.coroutines.flow.collectLatest
 
 import android.annotation.SuppressLint
@@ -99,7 +100,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -121,6 +121,9 @@ import com.lumen.audio.model.SongItem
 import com.lumen.audio.ui.player.ArtworkPager
 import com.lumen.audio.ui.player.FullPlayerScreen
 import com.lumen.audio.ui.player.isFullPlayerLayerVisible
+import com.lumen.audio.ui.player.rememberPlayerLayout
+import com.lumen.audio.ui.player.PlayerLayout
+import com.lumen.audio.ui.player.playerContentAlpha
 import com.lumen.audio.ui.player.isMiniPlayerLayerVisible
 import com.lumen.audio.ui.player.PlayerUiState
 import com.lumen.audio.viewmodel.PlayerSharedViewModel
@@ -225,7 +228,9 @@ fun rememberSheetVisualState(
     val containerHeightPx = remember(containerHeight, density) { with(density) { containerHeight.toPx() } }
     
     // Dynamic height provider (Layout-phase)
-    val playerContentAreaHeightPxProvider: () -> Float = remember(showPlayerContentArea, playerContentExpansionFraction) {
+    val playerContentAreaHeightPxProvider: () -> Float = remember(
+        showPlayerContentArea, playerContentExpansionFraction, miniHeightPx, containerHeightPx
+    ) {
         {
             if (showPlayerContentArea) {
                 androidx.compose.ui.util.lerp(miniHeightPx, containerHeightPx, playerContentExpansionFraction.value)
@@ -236,7 +241,7 @@ fun rememberSheetVisualState(
     }
 
     val predictiveBackCollapseProgressState = rememberUpdatedState(predictiveBackCollapseProgress)
-    val visualSheetTranslationYProvider: () -> Float = remember(currentSheetTranslationY) {
+    val visualSheetTranslationYProvider: () -> Float = remember(currentSheetTranslationY, sheetCollapsedTargetYProvider) {
         {
             val progress = predictiveBackCollapseProgressState.value
             val collapsedY = sheetCollapsedTargetYProvider()
@@ -314,12 +319,13 @@ fun rememberSheetVisualState(
 // 4. STEP 4: STACKING & CROSS-FADING
 // ==========================================
 @Composable
-fun BoxScope.UnifiedPlayerMiniAndFullLayers(
+internal fun BoxScope.UnifiedPlayerMiniAndFullLayers(
     activity: MainActivity,
     viewModel: PlayerSharedViewModel,
     uiState: PlayerUiState,
     songList: List<SongItem>,
     baseAccentColor: Color,
+    playerLayout: PlayerLayout,
     context: Context,
     playerContentExpansionFraction: Animatable<Float, AnimationVector1D>,
     containerHeight: Dp,
@@ -380,22 +386,13 @@ fun BoxScope.UnifiedPlayerMiniAndFullLayers(
                 .requiredHeight(containerHeight)
                 .graphicsLayer {
                     val fraction = playerContentExpansionFraction.value
-                    // Fades in smoothly past 50% expansion
-                    alpha = ((fraction - 0.5f) * 2f).coerceIn(0f, 1f)
-                    val scale = androidx.compose.ui.util.lerp(0.972f, 1f, fraction)
-                    scaleX = scale
-                    scaleY = scale
-
-                    // Shift offscreen when collapsed to protect touch targets without causing layout invalidation
-                    translationY = if (fraction <= 0.01f) {
-                        10000f
-                    } else {
-                        androidx.compose.ui.util.lerp(100f, 0f, fraction)
-                    }
+                    alpha = playerContentAlpha(fraction)
+                    translationY = 48.dp.toPx() * (1f - alpha)
                 }
                 .zIndex(fullPlayerZIndex)
         ) {
             FullPlayerScreen(
+                layout = playerLayout,
                 activity = activity,
                 viewModel = viewModel,
                 uiState = uiState,
@@ -744,7 +741,7 @@ fun PlayerBottomSheetCompose(
     val song by viewModel.currentSongSnapshot.collectAsStateWithLifecycle()
     val expanded by viewModel.isPlayerExpanded.collectAsStateWithLifecycle()
     val playing by viewModel.isPlaying.collectAsStateWithLifecycle()
-    com.lumen.audio.ui.canvas.ProvidePlayerCanvas(song.value, expanded && playing) {
+    com.lumen.audio.ui.canvas.ProvidePlayerCanvas(song.value, expanded, playing = playing) {
         PlayerSheetContent(activity, viewModel, modifier)
     }
 }
@@ -846,7 +843,7 @@ private fun PlayerSheetContent(
         }
         val lyricsArtworkProgress = animateFloatAsState(
             targetValue = if (isLyricsModeEnabled) 1f else 0f,
-            animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
+            animationSpec = spring(dampingRatio = 0.82f, stiffness = 140f),
             label = "LyricsArtworkSharedElement"
         )
  
@@ -994,6 +991,10 @@ private fun PlayerSheetContent(
                 screenHeightPx - miniPlayerHeightPx - expectedBottomNavHeight - expectedBottomGapPx
             }
             val destFraction = if (targetExpanded) 1f else 0f
+            val motion = spring<Float>(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = if (targetExpanded) 380f else Spring.StiffnessMediumLow
+            )
             
             val collapsedY = screenHeightPx - miniPlayerHeightPx - expectedBottomNavHeight - expectedBottomGapPx
             val totalDistance = collapsedY
@@ -1005,14 +1006,14 @@ private fun PlayerSheetContent(
                 launch {
                     currentSheetTranslationY.animateTo(
                         targetValue = destY,
-                        animationSpec = spring(dampingRatio = 0.85f, stiffness = 400f),
+                        animationSpec = motion,
                         initialVelocity = initialVelocity
                     )
                 }
                 launch {
                     playerContentExpansionFraction.animateTo(
                         targetValue = destFraction,
-                        animationSpec = spring(dampingRatio = 0.85f, stiffness = 400f),
+                        animationSpec = motion,
                         initialVelocity = initialFractionVelocity
                     )
                 }
@@ -1149,7 +1150,10 @@ private fun PlayerSheetContent(
             }
         }
 
+        val layout = rememberPlayerLayout(maxWidth, maxHeight)
+        val twoPane = layout.twoPane
         val artworkScrollEnabled by remember(
+            twoPane,
             playerContentExpansionFraction,
             isLyricsModeEnabled,
             isQueueExpanded,
@@ -1158,7 +1162,7 @@ private fun PlayerSheetContent(
             derivedStateOf {
                 appearance.artworkSwipeGesturesEnabled &&
                     playerContentExpansionFraction.value > 0.95f &&
-                    !isLyricsModeEnabled &&
+                    (twoPane || !isLyricsModeEnabled) &&
                     !isQueueExpanded
             }
         }
@@ -1220,7 +1224,8 @@ private fun PlayerSheetContent(
                                         val appHazeState = LocalAppHazeState.current
                                         val appBackdrop = LocalAppBackdrop.current
                                         val prefs = remember(context) { context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE) }
-                                        val glassQualityPref by prefs.observeKey("glass_quality", "balanced")
+                                        val legacyStyle by prefs.observeKey("mini_player_theme", "blur")
+                                        val glassQualityPref by prefs.observeKey("glass_quality", com.lumen.audio.ui.player.PlayerAppearancePrefs.legacyGlassQuality(legacyStyle))
                                         val isSolidState = glassQualityPref == "off"
                                         val isLiquidGlass = glassQualityPref == "liquid"
                                         val tintBase = if (appearance.miniPlayerTheme == MiniPlayerTheme.DYNAMIC) dynamicBgColor else MaterialTheme.colorScheme.surfaceContainerHigh
@@ -1334,6 +1339,7 @@ private fun PlayerSheetContent(
                             )
 
                             UnifiedPlayerMiniAndFullLayers(
+                                playerLayout = layout,
                                 miniNotification = miniNotification.takeIf { collapsed },
                                 onDismissNotification = { miniNotification = null },
                                 activity = activity,
@@ -1353,20 +1359,14 @@ private fun PlayerSheetContent(
 
                     // Integrated shared artwork layer. In lyrics mode the same ArtworkPager
                     // moves into the app bar as a compact thumbnail instead of being hidden.
-                    val screenWidth = LocalConfiguration.current.screenWidthDp
-                    val screenHeight = LocalConfiguration.current.screenHeightDp
-                    val albumArtSizeDp = com.lumen.audio.ui.player.computeFullPlayerAlbumArtSize(
-                        screenWidth = screenWidth.dp,
-                        screenHeight = screenHeight.dp
-                    )
-                    val statusBarTopPx = WindowInsets.statusBars.union(WindowInsets.displayCutout).getTop(density).toFloat()
+                    val albumArtSizeDp = layout.artSize
 
                     Box(
                         modifier = Modifier
                             .size(albumArtSizeDp)
                             .graphicsLayer {
                                 val t = playerContentExpansionFraction.value
-                                val lyricsT = lyricsArtworkProgress.value
+                                val lyricsT = if (twoPane) 0f else lyricsArtworkProgress.value
 
                                 val miniSizePx = 48.dp.toPx()
                                 val fullSizePx = albumArtSizeDp.toPx()
@@ -1377,38 +1377,40 @@ private fun PlayerSheetContent(
 
                                 // Position relative to the Surface top-left
                                 val xStartPx = startPaddingPx + 16.dp.toPx()
-                                val xEndPx = (with(density) { screenWidth.dp.toPx() } - fullSizePx) / 2f
-
+                                val xEndPx = (screenWidthPx * (if (twoPane) 0.5f else 1f) - fullSizePx) / 2f
                                 val yStartPx = 16.dp.toPx()
-                                val topOffsetDp = com.lumen.audio.ui.player.computeFullPlayerTopOffset(
-                                    screenHeight = containerHeight,
-                                    albumArtSize = albumArtSizeDp,
-                                    statusBarTop = with(density) { statusBarTopPx.toDp() }
-                                )
-                                val yEndPx = with(density) { topOffsetDp.toPx() }
+                                val yEndPx = layout.artTop.toPx()
 
                                 val normalX = androidx.compose.ui.util.lerp(xStartPx, xEndPx, t)
                                 val normalY = androidx.compose.ui.util.lerp(yStartPx, yEndPx, t)
-                                val normalCornerRadius = androidx.compose.ui.util.lerp(fullSizePx / 2f, 16.dp.toPx(), t)
-                                val normalShadow = androidx.compose.ui.util.lerp(0f, 16.dp.toPx(), t)
+                                val normalCornerRadius = androidx.compose.ui.util.lerp(fullSizePx / 2f, 12.dp.toPx(), t)
+                                val normalShadow = 6.dp.toPx() * t
 
-                                val appBarThumbSizePx = 44.dp.toPx()
+                                val appBarThumbSizePx = 48.dp.toPx()
                                 val appBarScale = appBarThumbSizePx / fullSizePx
-                                val appBarX = 22.dp.toPx()
-                                val appBarY = statusBarTopPx + 18.dp.toPx()
+                                val appBarX = 20.dp.toPx()
+                                val appBarY = layout.safeTop.toPx() + 28.dp.toPx()
 
                                 val dismissOffsetPx = (offsetAnimatable.value + if (skipDragging) skipDragOffset else skipOffset.value) * (1f - t)
 
-                                scaleX = androidx.compose.ui.util.lerp(normalScale, appBarScale, lyricsT)
-                                scaleY = androidx.compose.ui.util.lerp(normalScale, appBarScale, lyricsT)
-                                translationX = androidx.compose.ui.util.lerp(normalX, appBarX, lyricsT) + dismissOffsetPx
-                                translationY = androidx.compose.ui.util.lerp(normalY, appBarY, lyricsT)
+                                // Preserve the spring overshoot in position, but finish the tilt at the thumbnail.
+                                val progress = lyricsT.coerceIn(0f, 1f)
+                                val pull = Math.pow(progress.toDouble(), 1.25).toFloat()
+                                val scale = androidx.compose.ui.util.lerp(normalScale, appBarScale, pull)
+                                val tension = kotlin.math.sin(progress * kotlin.math.PI.toFloat())
+                                val arc = 4f * progress * (1f - progress)
+                                scaleX = scale * (1f - 0.02f * tension)
+                                scaleY = scale * (1f + 0.015f * tension)
+                                rotationZ = -1.8f * tension
+                                translationX = androidx.compose.ui.util.lerp(normalX, appBarX, lyricsT) + 18.dp.toPx() * arc + dismissOffsetPx
+                                translationY = androidx.compose.ui.util.lerp(normalY, appBarY, lyricsT) - 9.dp.toPx() * arc
                                 transformOrigin = TransformOrigin(0f, 0f)
 
-                                val cornerRadius = androidx.compose.ui.util.lerp(normalCornerRadius, 10.dp.toPx(), lyricsT)
+                                val cornerRadius = androidx.compose.ui.util.lerp(normalCornerRadius, 10.dp.toPx() / appBarScale, progress)
                                 shape = RoundedCornerShape(cornerRadius)
-                                clip = true
-                                shadowElevation = androidx.compose.ui.util.lerp(normalShadow, 6.dp.toPx(), lyricsT)
+                                val expanded = t >= 0.95f && lyricsT == 0f
+                                clip = !expanded
+                                shadowElevation = if (expanded) 0f else androidx.compose.ui.util.lerp(normalShadow, 6.dp.toPx(), lyricsT)
                                 alpha = if (miniNotification != null && collapsed) 0f else artworkAlpha.value
                             }
                             .zIndex(if (isQueueExpanded) 1f else if (isLyricsModeEnabled || lyricsArtworkVisible) 6f else 3f)
@@ -1551,12 +1553,11 @@ private fun MiniPlayerContentInternal(
     modifier: Modifier = Modifier
 ) {
 
-    val isDark = isSystemInDarkTheme()
-    val contentColor = if (isDark) Color.White else Color(0xFF1C1B1F)
-    val contentSecondary = if (isDark) Color.White.copy(alpha = 0.6f) else Color(0xFF1C1B1F).copy(alpha = 0.6f)
+    val contentColor = MaterialTheme.colorScheme.onSurface
+    val contentSecondary = MaterialTheme.colorScheme.onSurfaceVariant
     val appearance = rememberPlayerAppearanceState(LocalContext.current)
     val minimal = appearance.miniPlayerTheme == MiniPlayerTheme.MINIMAL && !appearance.useGlassMiniPlayer
-    val playBgColor = if (minimal) Color.Transparent else if (isDark) Color(0x1AFFFFFF) else Color(0x0D000000)
+    val playBgColor = if (minimal) Color.Transparent else contentColor.copy(alpha = 0.08f)
 
     Row(
         modifier = modifier
@@ -1572,22 +1573,13 @@ private fun MiniPlayerContentInternal(
             modifier = Modifier.size(60.dp),
             contentAlignment = Alignment.Center
         ) {
-            val currentPosition by viewModel.currentPosition.collectAsStateWithLifecycle()
+            val currentPosition = viewModel.currentPosition.collectAsStateWithLifecycle()
             val duration by viewModel.duration.collectAsStateWithLifecycle()
 
-            val targetProgress = if (duration > 0) (currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
-            val progressAnimatable = remember { Animatable(targetProgress) }
-            LaunchedEffect(targetProgress) {
-                progressAnimatable.animateTo(
-                    targetValue = targetProgress,
-                    animationSpec = tween(durationMillis = 350, easing = LinearEasing)
-                )
-            }
-
-            val amplitudeAnimatable = remember { Animatable(if (isPlaying) 1f else 0.65f) }
+            val amplitudeAnimatable = remember { Animatable(if (isPlaying) 1f else 0f) }
             LaunchedEffect(isPlaying) {
                 amplitudeAnimatable.animateTo(
-                    targetValue = if (isPlaying) 1f else 0.65f,
+                    targetValue = if (isPlaying) 1f else 0f,
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioMediumBouncy,
                         stiffness = Spring.StiffnessLow
@@ -1615,11 +1607,15 @@ private fun MiniPlayerContentInternal(
                 )
             } else {
                 CircularWavyProgressIndicator(
-                    progress = { progressAnimatable.value },
+                    // The indicator samples this lambda during its draw pass. Avoid
+                    // launching a new 350 ms animation on every 250 ms position tick.
+                    progress = {
+                        if (duration > 0) (currentPosition.value.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
+                    },
                     modifier = Modifier.size(58.dp),
                     color = accentColor,
                     trackColor = accentColor.copy(alpha = 0.25f),
-                    waveSpeed = WavyProgressIndicatorDefaults.CircularWavelength * 0.4f,
+                    waveSpeed = if (isPlaying) WavyProgressIndicatorDefaults.CircularWavelength * 0.4f else 0.dp,
                     amplitude = { amplitudeAnimatable.value },
                     stroke = indicatorStroke,
                     trackStroke = indicatorStroke
@@ -1637,7 +1633,7 @@ private fun MiniPlayerContentInternal(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = currentSong.title,
-                style = MaterialTheme.typography.bodyMedium.copy(
+                style = MaterialTheme.typography.titleMedium.copy(
                     fontWeight = FontWeight.Bold,
                     color = contentColor
                 ),
@@ -1646,8 +1642,8 @@ private fun MiniPlayerContentInternal(
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = currentSong.artist,
-                style = MaterialTheme.typography.bodySmall.copy(
+                text = ArtistCredit.display(currentSong.artist),
+                style = MaterialTheme.typography.bodyMedium.copy(
                     color = contentSecondary
                 ),
                 maxLines = 1,
@@ -1674,15 +1670,30 @@ private fun MiniPlayerContentInternal(
                     .size(42.dp)
                     .background(playBgColor, CircleShape)
             ) {
-                Icon(
-                    painter = painterResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play),
-                    contentDescription = "Play/Pause",
-                    tint = contentColor,
-                    modifier = Modifier.size(20.dp)
-                )
+                if (isProcessing) {
+                    val density = LocalDensity.current
+                    val stroke = remember(density) {
+                        androidx.compose.ui.graphics.drawscope.Stroke(
+                            width = with(density) { 3.8.dp.toPx() },
+                            cap = androidx.compose.ui.graphics.StrokeCap.Round
+                        )
+                    }
+                    CircularWavyProgressIndicator(
+                        modifier = Modifier.size(24.dp),
+                        color = contentColor, trackColor = contentColor.copy(alpha = 0.30f),
+                        stroke = stroke, trackStroke = stroke
+                    )
+                } else {
+                    Icon(
+                        painter = painterResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play),
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = contentColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
 
-            IconButton(onClick = { viewModel.playNextSong() }) {
+            IconButton(onClick = { viewModel.playNextSong(force = true) }) {
                 Icon(
                     painter = painterResource(R.drawable.ic_skip_next),
                     contentDescription = "Next",

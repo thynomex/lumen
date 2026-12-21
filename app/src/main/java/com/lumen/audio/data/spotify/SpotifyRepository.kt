@@ -24,7 +24,8 @@ class SpotifyRepository(
     private val clock: () -> Long = System::currentTimeMillis,
 ) : SpotifyRepositorySource {
     private val gson = Gson()
-    private val inFlight = ConcurrentHashMap<String, Deferred<Result<SpotifyCacheEntry>>>()
+    private data class RefreshResult(val entry: SpotifyCacheEntry, val decodedValue: Any?)
+    private val inFlight = ConcurrentHashMap<String, Deferred<Result<RefreshResult>>>()
     private val writeMutex = Mutex()
     private val decoded = ConcurrentHashMap<String, Pair<SpotifyCacheEntry, Any>>()
 
@@ -86,17 +87,25 @@ class SpotifyRepository(
             val stale = entry
             val deferred = singleFlight(key) {
                 val response = fetch(stale?.etag)
+                val freshValue = if (response.notModified) cachedValue else response.value
                 val payload = if (response.notModified) stale?.payload
                     ?: throw SpotifyException("Spotify returned an empty cache validation.") else response.value?.let(gson::toJsonTree)
                     ?: throw SpotifyException("Spotify returned no library data.")
-                writeMutex.withLock {
+                val saved = writeMutex.withLock {
                     ensureAccount(account)
                     cache.write(key, payload, response.etag ?: if (response.notModified) stale?.etag else null)
                 }
+                if (freshValue != null) {
+                    if (decoded.size >= 32) decoded.keys.firstOrNull()?.let(decoded::remove)
+                    decoded[key] = saved to freshValue
+                }
+                RefreshResult(saved, freshValue)
             }
-            val updated = deferred.await().getOrThrow()
+            val refreshed = deferred.await().getOrThrow()
             ensureAccount(account)
-            emit(SpotifyResource(decode(key, updated, parse)))
+            @Suppress("UNCHECKED_CAST")
+            val emitted = (refreshed.decodedValue as? T) ?: decode(key, refreshed.entry, parse)
+            emit(SpotifyResource(emitted))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -114,7 +123,7 @@ class SpotifyRepository(
         return value
     }
 
-    private fun singleFlight(key: String, block: suspend () -> SpotifyCacheEntry): Deferred<Result<SpotifyCacheEntry>> {
+    private fun singleFlight(key: String, block: suspend () -> RefreshResult): Deferred<Result<RefreshResult>> {
         while (true) {
             inFlight[key]?.let { return it }
             val candidate = scope.async(start = CoroutineStart.LAZY) { spotifyResult(block) }

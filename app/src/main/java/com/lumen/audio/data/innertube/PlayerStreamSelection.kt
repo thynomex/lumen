@@ -9,7 +9,10 @@ internal object PlayerStreamSelection {
         quality: StreamQuality,
         primary: suspend () -> PlayerResult?,
         fallback: suspend () -> PlayerResult?
-    ): PlayerResult? = select(attempt(primary), quality) ?: select(attempt(fallback), quality)
+    ): PlayerResult? {
+        val first = attempt(primary)
+        return select(first, quality) ?: select(attempt(fallback), quality)?.withMetadataFrom(first)
+    }
 
     /** Only complete, identified audio can skip the more expensive NewPipe extraction. */
     suspend fun nativeFirst(
@@ -22,7 +25,7 @@ internal object PlayerStreamSelection {
         val direct = withTimeoutOrNull(nativeTimeoutMs) { attempt(native) }?.takeIf { it.videoId == videoId }
         val eligible = direct?.streams?.filter { isNativeEligible(videoId, it) }.orEmpty()
         select(direct?.copy(streams = eligible), quality)?.let { return it }
-        return select(attempt(newPipe)?.takeIf { it.videoId == videoId }, quality)
+        return select(attempt(newPipe)?.takeIf { it.videoId == videoId }, quality)?.withMetadataFrom(direct)
     }
 
     private suspend fun attempt(load: suspend () -> PlayerResult?): PlayerResult? = try {

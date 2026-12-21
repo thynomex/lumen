@@ -1,6 +1,7 @@
 package com.lumen.audio.ui.recap
 
 import androidx.compose.runtime.Immutable
+import com.lumen.audio.model.ArtistCredit
 import com.lumen.audio.data.db.HistoryArtistCount
 import com.lumen.audio.data.db.HistorySongCount
 import com.lumen.audio.data.db.HistoryTotals
@@ -65,7 +66,8 @@ data class RecapStorySlide(
     val peakHour: Int?,
     val diversityRatio: Double,
     val personality: ListeningPersonality,
-    val listeningStreakDays: Int = 0
+    val listeningStreakDays: Int = 0,
+    val playlistTracks: List<RecapTrack> = topTracks
 ) {
     val artworkUrl: String? get() = if (kind == RecapSlideKind.ARTISTS) topArtists.firstOrNull()?.let { it.portraitUrl ?: it.artworkUrl }
         else topTracks.firstOrNull()?.artworkUrl
@@ -77,15 +79,17 @@ object RecapStoryModel {
         val minutes = aggregates.totals.durationMs.coerceAtLeast(0) / 60_000
         val diversity = if (plays > 0) (aggregates.distinctTrackCount.toDouble() / plays).coerceIn(0.0, 1.0) else 0.0
         val hour = aggregates.peakHour?.takeIf { it in 0..23 }
-        val tracks = Collections.unmodifiableList(aggregates.topTracks.take(5).map { row ->
-            RecapTrack(row.songId, row.title, row.artist, row.thumbnailUrl, row.count.coerceAtLeast(0),
+        val rankedTracks = Collections.unmodifiableList(aggregates.topTracks.take(10).map { row ->
+            RecapTrack(row.songId, row.title, ArtistCredit.display(row.artist), row.thumbnailUrl, row.count.coerceAtLeast(0),
                 aggregates.trackDurationMs[row.songId]?.coerceAtLeast(0)?.div(60_000) ?: 0)
         })
-        val artists = Collections.unmodifiableList(aggregates.topArtists.take(5).map { row -> RecapArtist(row.artist, row.count.coerceAtLeast(0), row.thumbnailUrl) })
+        val tracks = rankedTracks.subList(0, minOf(5, rankedTracks.size))
+        val artists = Collections.unmodifiableList(aggregates.topArtists.take(5).map { row -> RecapArtist(ArtistCredit.display(row.artist), row.count.coerceAtLeast(0), row.thumbnailUrl) })
         val personality = classify(plays, hour, diversity)
         val streak = aggregates.listeningStreakDays.coerceAtLeast(0)
         return Collections.unmodifiableList(RecapSlideKind.entries.map { kind ->
-            RecapStorySlide(kind, period, minutes, plays, tracks, artists, hour, diversity, personality, streak)
+            RecapStorySlide(kind, period, minutes, plays, tracks, artists, hour, diversity, personality, streak,
+                playlistTracks = if (kind == RecapSlideKind.SUMMARY) rankedTracks else tracks)
         })
     }
 

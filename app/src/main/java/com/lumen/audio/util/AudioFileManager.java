@@ -116,7 +116,7 @@ public class AudioFileManager {
             fileName = fileName + ".m4a";
         }
 
-        String cleanName = fileName.replaceAll("[^a-zA-Z0-9._\\s()\\[\\]-]", "_");
+        String cleanName = DownloadFileNames.storageName(fileName);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             // Android 10+ - Create temp file in cache for FFmpeg processing
@@ -151,6 +151,10 @@ public class AudioFileManager {
     }
 
     public static Uri publishFile(Context context, File file, String folder) throws IOException {
+        return publishFile(context, file, folder, null);
+    }
+
+    public static Uri publishFile(Context context, File file, String folder, LocalTrackMetadata metadata) throws IOException {
         if (file.getName().toLowerCase(Locale.ROOT).endsWith(".webm")) {
             throw new IOException("WebM audio must be remuxed to Ogg before publishing");
         }
@@ -158,7 +162,7 @@ public class AudioFileManager {
             throw new IOException("MP4 video must be remuxed to audio-only M4A before publishing");
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            return copyToMediaStore(context, file, folder);
+            return copyToMediaStore(context, file, folder, metadata);
         } else {
             if (!file.isFile() || file.length() == 0) throw new IOException("Audio file is empty");
             Uri uri = Uri.fromFile(file);
@@ -168,30 +172,16 @@ public class AudioFileManager {
         }
     }
 
-    private static Uri copyToMediaStore(Context context, File sourceFile, String folder) throws IOException {
+    private static Uri copyToMediaStore(Context context, File sourceFile, String folder, LocalTrackMetadata supplied) throws IOException {
         if (!sourceFile.isFile() || sourceFile.length() == 0) {
             throw new IOException("Audio file is empty: " + sourceFile.getName());
         }
 
-        // Get clean metadata from filename
-        String nameWithoutExtension = sourceFile.getName();
-        int extensionIndex = nameWithoutExtension.lastIndexOf('.');
-        if (extensionIndex > 0) nameWithoutExtension = nameWithoutExtension.substring(0, extensionIndex);
-        nameWithoutExtension = nameWithoutExtension.replaceFirst(" \\[[^\\]]+\\]$", "");
-
-        // Split by " - " to get Title and Artist
-        String title = nameWithoutExtension;
-        String artist = "Unknown Artist";
-        if (nameWithoutExtension.contains(" - ")) {
-            String[] parts = nameWithoutExtension.split(" - ", 2);
-            title = parts[0].trim();
-            artist = parts[1].trim();
-        }
-
+        LocalTrackMetadata metadata = LocalSongResolver.publicationMetadata(context, sourceFile, supplied);
         ContentValues values = new ContentValues();
         values.put(MediaStore.Audio.Media.DISPLAY_NAME, sourceFile.getName());
-        values.put(MediaStore.Audio.Media.TITLE, title);
-        values.put(MediaStore.Audio.Media.ARTIST, artist);
+        if (metadata.getTitle() != null) values.put(MediaStore.Audio.Media.TITLE, metadata.getTitle());
+        if (metadata.getArtist() != null) values.put(MediaStore.Audio.Media.ARTIST, metadata.getArtist());
         values.put(MediaStore.Audio.Media.IS_MUSIC, 1);
         
         String extension = sourceFile.getName().substring(sourceFile.getName().lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);

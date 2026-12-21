@@ -7,14 +7,16 @@ internal data class PlayerWebMetadata(
     val playbackUrl: String?,
     val watchtimeUrl: String?,
     val loudnessDb: Float?,
-    val startSeconds: Long
+    val startSeconds: Long,
+    val track: PlayerResult? = null
 ) {
     companion object {
         fun parse(response: JsonObject) = PlayerWebMetadata(
             playbackUrl = response.path("playbackTracking.videostatsPlaybackUrl.baseUrl")?.takeUnless { it.isJsonNull }?.asString,
             watchtimeUrl = response.path("playbackTracking.videostatsWatchtimeUrl.baseUrl")?.takeUnless { it.isJsonNull }?.asString,
             loudnessDb = response.path("playerConfig.audioConfig.loudnessDb")?.takeUnless { it.isJsonNull }?.asFloat,
-            startSeconds = response.path("playerConfig.playbackStartConfig.startSeconds")?.takeUnless { it.isJsonNull }?.asLong ?: 0L
+            startSeconds = response.path("playerConfig.playbackStartConfig.startSeconds")?.takeUnless { it.isJsonNull }?.asLong ?: 0L,
+            track = InnerTubeParser.parsePlayerMetadata(response)
         )
     }
 }

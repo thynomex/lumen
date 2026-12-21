@@ -1,5 +1,15 @@
 package com.lumen.audio.viewmodel
 
+import com.lumen.audio.model.ArtistCredit
+import com.lumen.audio.data.innertube.communityRadio
+import com.lumen.audio.data.innertube.loadPlaylistPages
+import com.lumen.audio.data.innertube.toPlayableSong
+import com.lumen.audio.data.innertube.resolveArtist
+import com.lumen.audio.data.innertube.resolveAlbum
+import com.lumen.audio.data.innertube.saveCommunityItem
+import com.lumen.audio.ui.SnackbarController
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import android.app.Application
 import android.util.Log
 import androidx.compose.runtime.Stable
@@ -9,6 +19,7 @@ import androidx.lifecycle.viewModelScope
 import com.lumen.audio.data.innertube.AccountManager
 import com.lumen.audio.data.innertube.AlbumPage
 import com.lumen.audio.data.innertube.ArtistPage
+import com.lumen.audio.data.innertube.GenrePages
 import com.lumen.audio.data.innertube.HomeSection
 import com.lumen.audio.data.innertube.InnerTubeClient
 import com.lumen.audio.data.innertube.OnlineSong
@@ -18,6 +29,7 @@ import com.lumen.audio.data.innertube.SearchItem
 import com.lumen.audio.data.innertube.SearchResult
 import com.lumen.audio.data.innertube.YouTubeMusic
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -28,6 +40,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -103,12 +117,15 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
 
     // ========== Search History ==========
 
-    private val prefs = application.getSharedPreferences("explore_prefs", 0)
+    private val prefs by lazy { application.getSharedPreferences("explore_prefs", 0) }
+    private val settings by lazy { application.getSharedPreferences("AppSettings", 0) }
+    private val historyPaused get() = settings.getBoolean("pause_history", false)
     private val SEARCH_HISTORY_KEY = "search_history"
     private val MAX_HISTORY = 20
 
     private var searchSessionRevision = AccountManager.sessionRevision.value
     private var searchController = createSearchController()
+    internal val genrePages = GenrePages(viewModelScope)
 
     private fun createSearchController() = SearchController(
         scope = viewModelScope,
@@ -121,7 +138,13 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
                 YouTubeMusic.searchSuggestions(query)
         },
         account = { InnerTubeClient.cookie },
-        store = FileSearchResultStore(java.io.File(getApplication<Application>().cacheDir, FileSearchResultStore.DIRECTORY_NAME)),
+        store = object : SearchResultStore {
+            private val cache = FileSearchResultStore(java.io.File(getApplication<Application>().cacheDir, FileSearchResultStore.DIRECTORY_NAME))
+            override suspend fun read(key: SearchCacheKey) = cache.read(key)
+            override suspend fun write(key: SearchCacheKey, entry: StoredSearchResult) {
+                if (!historyPaused) cache.write(key, entry)
+            }
+        },
         excludedSongIds = { _uiState.value.notInterestedIds },
         onStateChanged = { search ->
             _uiState.update {
@@ -152,17 +175,20 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
                     // logout/login returns to the same cookie before this collector resumes.
                     searchController.clearSession()
                     searchController = createSearchController()
+                    genrePages.clear()
                 }
             }
         }
-        loadSearchHistory()
-        val speedDialSongs = getPinnedSpeedDialSongs()
-        val notInterested = prefs.getStringSet("not_interested_ids", null)?.toSet() ?: emptySet()
-        _uiState.update { 
-            it.copy(
-                pinnedSpeedDialIds = speedDialSongs.map { s -> s.videoId }.toSet(),
-                notInterestedIds = notInterested
-            )
+        viewModelScope.launch(Dispatchers.IO) {
+            loadSearchHistory()
+            val speedDialSongs = getPinnedSpeedDialSongs()
+            val notInterested = prefs.getStringSet("not_interested_ids", null)?.toSet() ?: emptySet()
+            _uiState.update {
+                it.copy(
+                    pinnedSpeedDialIds = speedDialSongs.map { s -> s.videoId }.toSet(),
+                    notInterestedIds = notInterested
+                )
+            }
         }
     }
 
@@ -188,7 +214,7 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun addToSearchHistory(query: String) {
-        if (query.isBlank()) return
+        if (historyPaused || query.isBlank()) return
         val current = _uiState.value.searchHistory.toMutableList()
         current.remove(query) // Remove duplicate
         current.add(0, query) // Add to top
@@ -225,6 +251,14 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
     private val _searchFocusSignal = MutableStateFlow(0)
     val searchFocusSignal: StateFlow<Int> = _searchFocusSignal.asStateFlow()
 
+    private val scrolledDown = MutableStateFlow(false)
+    val isExploreScrolledDown = scrolledDown.asStateFlow()
+    private val scrollRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    internal val scrollToTop = scrollRequests.asSharedFlow()
+
+    internal fun setScrolledDown(value: Boolean) { scrolledDown.value = value }
+    fun requestScrollToTop() { scrollRequests.tryEmit(Unit) }
+
     fun requestOpenSearch() {
         _searchFocusSignal.value = _searchFocusSignal.value + 1
     }
@@ -251,7 +285,7 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
     private suspend fun getPersonalizedSections(): List<HomeSection> {
         val historyString = prefs.getString("recent_artists_list", "") ?: ""
         if (historyString.isBlank()) return emptyList()
-        val artists = historyString.split("|").map { it.trim() }.filter { it.isNotBlank() }
+        val artists = historyString.split("|").mapNotNull(ArtistCredit::known)
         
         val sections = mutableListOf<HomeSection>()
         val allMixedSongs = mutableListOf<SearchItem>()
@@ -468,19 +502,19 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
         }
 
         // Track played artist for home feed personalization
-        if (song.artist.isNotBlank() && !song.artist.equals("<unknown>", ignoreCase = true)) {
+        if (!historyPaused) ArtistCredit.known(song.artist)?.let { artist ->
             val historyString = prefs.getString("recent_artists_list", "") ?: ""
             val currentList = if (historyString.isBlank()) {
                 mutableListOf()
             } else {
-                historyString.split("|").map { it.trim() }.filter { it.isNotBlank() }.toMutableList()
+                historyString.split("|").mapNotNull(ArtistCredit::known).toMutableList()
             }
-            currentList.remove(song.artist.trim())
-            currentList.add(0, song.artist.trim())
+            currentList.remove(artist)
+            currentList.add(0, artist)
             val trimmedList = currentList.take(3)
             prefs.edit {
                 putString("recent_artists_list", trimmedList.joinToString("|"))
-                    .putString("last_played_artist", song.artist) // Backwards compatibility
+                    .putString("last_played_artist", artist) // Backwards compatibility
             }
         }
 
@@ -531,6 +565,43 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
 
     // ========== Detail Pages ==========
 
+    private var lookup: Job? = null
+
+    fun loadArtistByName(artistName: String) {
+        val name = ArtistCredit.known(artistName) ?: return
+        resolveDetail("artist") {
+            val artist = resolveArtist(name)
+            return@resolveDetail { loadArtist(artist.browseId, artist.thumbnailUrl) }
+        }
+    }
+
+    fun loadAlbumForSong(songTitle: String, artistName: String?, albumName: String? = null, videoId: String? = null) {
+        resolveDetail("album") {
+            val id = resolveAlbum(songTitle, artistName, albumName, videoId)
+            return@resolveDetail { loadAlbum(id) }
+        }
+    }
+
+    private fun resolveDetail(type: String, resolve: suspend () -> (() -> Unit)) {
+        if (settings.getBoolean("offline_only_mode", false)) return
+        lookup?.cancel()
+        lookup = viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingDetail = true) }
+            val open = try {
+                resolve()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                SnackbarController.showMessage("Couldn’t find this $type")
+                return@launch
+            } finally {
+                _uiState.update { it.copy(isLoadingDetail = false) }
+            }
+            ensureActive()
+            open()
+        }
+    }
+
     fun loadAlbum(browseId: String) {
         _uiState.update { it.copy(isLoadingDetail = true) }
         viewModelScope.launch {
@@ -573,11 +644,17 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private var playlistRequest: Job? = null
+    private var playlistPager: Job? = null
+
     fun loadPlaylist(playlistId: String, replaceCurrent: Boolean = false) {
+        playlistRequest?.cancel()
+        playlistPager?.cancel()
         _uiState.update { it.copy(isLoadingDetail = true) }
-        viewModelScope.launch {
+        playlistRequest = viewModelScope.launch {
             try {
                 val result = YouTubeMusic.playlist(playlistId)
+                ensureActive()
                 result.onSuccess { res ->
                     _uiState.update {
                         it.copy(
@@ -585,6 +662,7 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
                             detailStack = if (replaceCurrent && it.detailStack.lastOrNull() == DetailType.PLAYLIST) it.detailStack else it.detailStack + DetailType.PLAYLIST
                         )
                     }
+                    if (res.continuation != null) loadMorePlaylist()
                 }
                 result.onFailure { _uiState.update { it.copy(error = "Failed to load playlist") } }
             } finally {
@@ -593,22 +671,56 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private var loadingPlaylistToken: String? = null
     fun loadMorePlaylist() {
         val page = _uiState.value.playlistDetail ?: return
-        val token = page.continuation ?: return
-        if (token == loadingPlaylistToken) return
-        loadingPlaylistToken = token
-        viewModelScope.launch {
+        if (page.continuation == null || playlistPager?.isActive == true) return
+        playlistPager = viewModelScope.launch {
+            _uiState.update { it.copy(isPagingPlaylist = true) }
             try {
-                val (songs, next) = YouTubeMusic.playlistContinuation(token)
-                _uiState.update { state ->
-                    if (state.playlistDetail != page) state
-                    else state.copy(playlistDetail = page.copy(songs = page.songs + songs, continuation = next?.takeUnless { it == token }))
+                loadPlaylistPages(page, { token ->
+                    if (settings.getBoolean("offline_only_mode", false)) throw CancellationException("Offline")
+                    YouTubeMusic.playlistContinuation(token)
+                }) { updated ->
+                    ensureActive()
+                    _uiState.update { state ->
+                        if (state.playlistDetail?.playlist?.playlistId != page.playlist.playlistId) state
+                        else state.copy(playlistDetail = updated)
+                    }
                 }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (error: Exception) { com.lumen.audio.ui.SnackbarController.showMessage("Couldn't load more tracks") }
-            finally { if (loadingPlaylistToken == token) loadingPlaylistToken = null }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                SnackbarController.showMessage("Couldn’t load all tracks. Retry at the end of the playlist.")
+            } finally {
+                _uiState.update { it.copy(isPagingPlaylist = false) }
+            }
+        }
+    }
+
+    /** Start immediately. A later page must never append to a replacement queue. */
+    fun playPlaylist(page: PlaylistPage, index: Int, shuffle: Boolean, player: PlayerSharedViewModel) {
+        val queue = if (shuffle) page.songs.shuffled() else page.songs
+        val selected = queue.getOrNull(index) ?: return
+        _uiState.update { it.copy(onlineQueue = queue, currentOnlineIndex = index) }
+        playOnlineSong(selected)
+        player.playQueue(queue.map { it.toPlayableSong() }, index)
+        if (page.continuation == null) return
+        val revision = player.queueRevision
+        if (playlistPager?.isActive != true) loadMorePlaylist()
+        viewModelScope.launch {
+            var count = page.songs.size
+            _uiState.map { it.playlistDetail to it.isPagingPlaylist }
+                .distinctUntilChanged()
+                .first { (loaded, paging) ->
+                    if (loaded?.playlist?.playlistId != page.playlist.playlistId || revision != player.queueRevision) return@first true
+                    val more = loaded.songs.drop(count).let { if (shuffle) it.shuffled() else it }
+                    if (more.isNotEmpty()) {
+                        if (!player.appendToQueueIfCurrent(revision, more.map { it.toPlayableSong() })) return@first true
+                        count = loaded.songs.size
+                        _uiState.update { it.copy(onlineQueue = it.onlineQueue + more) }
+                    }
+                    !paging
+                }
         }
     }
 
@@ -633,6 +745,15 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
         }
     }
     fun popDetailStack() {
+        if (playlistRequest?.isActive == true) {
+            playlistRequest?.cancel()
+            return
+        }
+        if (lookup?.isActive == true) {
+            lookup?.cancel()
+            return
+        }
+        if (_uiState.value.detailStack.lastOrNull() == DetailType.PLAYLIST) playlistPager?.cancel()
         _uiState.update { state ->
             if (state.detailStack.isEmpty()) return@update state
             val nextStack = state.detailStack.dropLast(1)
@@ -647,6 +768,9 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun resetToHome() {
+        lookup?.cancel()
+        playlistRequest?.cancel()
+        playlistPager?.cancel()
         clearSearch()
         _uiState.update { state ->
             state.copy(
@@ -664,15 +788,36 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
     }
     // ========== Start Radio ==========
 
-    fun startRadio(videoId: String) {
+    fun saveItemToLibrary(item: SearchItem) {
+        viewModelScope.launch {
+            try {
+                val message = saveCommunityItem(getApplication(), item)
+                _subscriptionChanged.value = true
+                SnackbarController.showMessage(message)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                SnackbarController.showMessage("Couldn’t save this item")
+            }
+        }
+    }
+
+    fun startRadioForItem(item: SearchItem) {
+        val seed = communityRadio(item)
+        startRadio(seed.first, seed.second)
+    }
+
+    fun startRadio(videoId: String) = startRadio(videoId, "RDAMVM$videoId")
+
+    private fun startRadio(videoId: String?, playlistId: String) {
         _uiState.update { it.copy(isLoadingStream = true) }
         viewModelScope.launch {
             try {
-                val result = YouTubeMusic.startRadio(videoId)
+                val result = YouTubeMusic.startRadio(videoId, playlistId)
                 result.onSuccess { radioSongs ->
                     if (radioSongs.isNotEmpty()) {
                         playOnlineSongWithQueue(radioSongs.first(), radioSongs, 0)
-                    }
+                    } else SnackbarController.showMessage("No station available for this item")
                 }
                 result.onFailure { 
                     _uiState.update { it.copy(error = "Failed to start radio") }
@@ -800,25 +945,36 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
 
     // ========== Speed Dial & Not Interested ==========
 
-    private val gson = com.google.gson.Gson()
+    private val gson by lazy { com.google.gson.Gson() }
+    @Volatile private var cachedSpeedDialSongs: List<OnlineSong>? = null
 
     fun getPinnedSpeedDialSongs(): List<OnlineSong> {
-        val json = prefs.getString("speed_dial_songs_json", null) ?: return emptyList()
-        return try {
+        cachedSpeedDialSongs?.let { return it }
+        val json = prefs.getString("speed_dial_songs_json", null) ?: run {
+            cachedSpeedDialSongs = emptyList()
+            return emptyList()
+        }
+        val parsed = try {
             val type = object : com.google.gson.reflect.TypeToken<List<OnlineSong>>() {}.type
-            gson.fromJson(json, type) ?: emptyList()
+            gson.fromJson<List<OnlineSong>>(json, type) ?: emptyList()
         } catch (_: Exception) {
             emptyList()
         }
+        cachedSpeedDialSongs = parsed
+        return parsed
     }
 
     private fun savePinnedSpeedDialSongs(songs: List<OnlineSong>) {
-        prefs.edit { putString("speed_dial_songs_json", gson.toJson(songs)) }
+        val snapshot = songs.toList()
+        cachedSpeedDialSongs = snapshot
         _uiState.update { state ->
             state.copy(
-                pinnedSpeedDialIds = songs.map { it.videoId }.toSet(),
-                homeSections = updateHomeSections(state.homeSections, songs, state.notInterestedIds, state.pinnedSpeedDialIds)
+                pinnedSpeedDialIds = snapshot.map { it.videoId }.toSet(),
+                homeSections = updateHomeSections(state.homeSections, snapshot, state.notInterestedIds, state.pinnedSpeedDialIds)
             )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            prefs.edit { putString("speed_dial_songs_json", gson.toJson(snapshot)) }
         }
     }
 
@@ -910,6 +1066,7 @@ data class ExploreUiState(
     val playlistDetail: PlaylistPage? = null,
     val sectionDetail: HomeSection? = null,
     val isLoadingDetail: Boolean = false,
+    val isPagingPlaylist: Boolean = false,
     val isRefreshing: Boolean = false,
     val searchHistory: List<String> = emptyList(),
     val homeMoods: List<String> = emptyList(),

@@ -161,19 +161,44 @@ class LyricsQolTest {
         assertTrue(provider.search(track)!!.isSynced)
         assertEquals(listOf("lyricsplus.prjktla.workers.dev", "lyricsplus.atomix.one", "lyricsplus.binimum.org", "lyricsplus.prjktla.my.id"), hosts)
     }
-    @Test fun mirrorsDoNotRetryNotFoundRateLimitOrMalformedSuccess() {
-        listOf(400, 401, 404, 429, 200, 302).forEach { status ->
+    @Test fun mirrorsDoNotRetryRejectedRequestsRateLimitsOrRedirects() {
+        listOf(400, 401, 403, 429, 302).forEach { status ->
             var calls = 0
             assertNull(YouLyPlusProvider { calls++; YouLyPlusProvider.MirrorResponse(status, "{}") }.search(track))
             assertEquals(1, calls)
         }
     }
+    @Test fun ttmlMissesAndMalformedBodiesFallThroughToV2Syllables() {
+        val urls = mutableListOf<okhttp3.HttpUrl>()
+        val lyrics = YouLyPlusProvider { url ->
+            urls += url
+            when (url.encodedPath) {
+                "/v1/ttml/get" -> YouLyPlusProvider.MirrorResponse(if (urls.size == 1) 404 else 200, "{}")
+                "/v2/lyrics/get" -> YouLyPlusProvider.MirrorResponse(200,
+                    """{"type":"Word","lyrics":[{"time":1200,"duration":800,"syllabus":[{"time":1200,"duration":300,"text":"Hi "},{"time":1500,"duration":500,"text":"there"}]}]}""")
+                else -> error("unexpected route")
+            }
+        }.search(track)!!
+        assertEquals(6, urls.take(6).map { it.host }.distinct().size)
+        assertEquals("/v2/lyrics/get", urls.last().encodedPath)
+        val line = lyrics.parsedLines!!.single()
+        assertEquals(1200L, line.startTimeMs)
+        assertEquals(listOf(1200L, 1500L), line.words.map { it.absoluteStartTimeMs })
+    }
+
+    @Test fun v1LyricsRemainsAvailableWhenNewRoutesMiss() {
+        val provider = YouLyPlusProvider { url ->
+            if (url.encodedPath == "/v1/lyrics/get") YouLyPlusProvider.MirrorResponse(200, "[00:01.00]Hi")
+            else YouLyPlusProvider.MirrorResponse(404, null)
+        }
+        assertTrue(provider.search(track)!!.isSynced)
+    }
     @Test fun mirrorsStopAfterAllFailAndHonorInterruption() {
         var calls = 0
         val provider = YouLyPlusProvider { calls++; throw IOException("down") }
-        assertNull(provider.search(track)); assertEquals(4, calls)
+        assertNull(provider.search(track)); assertEquals(6, calls)
         Thread.currentThread().interrupt()
-        try { assertNull(provider.search(track)); assertEquals(4, calls) } finally { Thread.interrupted() }
+        try { assertNull(provider.search(track)); assertEquals(6, calls) } finally { Thread.interrupted() }
     }
     @Test fun perScriptKanaAndHangulGatesWorkIndependently() {
         val state = LyricsQolState(romanizationEnabled = true)
@@ -209,10 +234,43 @@ class LyricsQolTest {
         assertEquals(listOf("Repeat", "Second", "Repeat"), LyricShareCardRenderer.selectedLines(listOf(" Repeat ", "Second", "Repeat"), setOf(2, 0, 1)))
         assertEquals(listOf("First Second"), LyricShareCardRenderer.selectedLines(listOf("First\nSecond"), setOf(0)))
     }
-    @Test fun shareSelectionAcceptsOneToFiveLines() {
-        val lines = (0..5).map { "Line $it" }
-        (1..5).forEach { count -> assertEquals(count, LyricShareCardRenderer.selectedLines(lines, (0 until count).toSet()).size) }
+    @Test fun shareSelectionEnforcesBothLimits() {
+        val lines = (0..12).map { "Line $it" }
+        (1..12).forEach { count -> assertEquals(count, LyricShareCardRenderer.selectedLines(lines, (0 until count).toSet()).size) }
+        assertFalse(LyricShareCardRenderer.canSelect(lines, (0..12).toSet()))
+        assertTrue(LyricShareCardRenderer.canSelect(listOf("x".repeat(450)), setOf(0)))
+        assertFalse(LyricShareCardRenderer.canSelect(listOf("x".repeat(450), "y"), setOf(0, 1)))
     }
+
+    @Test fun sidecarsRequireLocalAudioUseBaseNameAndRespectPriority() {
+        val audio = temporary.newFile("one.two.mp3")
+        temporary.newFile("one.txt").writeText("Other song")
+        assertNull(CustomLyricsStorage.findSidecarLyrics(audio.path))
+        temporary.newFile("one.two.txt").writeText("\uFEFFPlain\nlyrics")
+        val preferred = temporary.newFile("one.two.lrc")
+        preferred.writeText("[00:01.00]Preferred")
+        assertEquals("Preferred", CustomLyricsStorage.findSidecarLyrics(audio.path)?.parsedLines?.single()?.content)
+        preferred.writeText("   ")
+        assertEquals("Plain\nlyrics", CustomLyricsStorage.findSidecarLyrics(audio.path)?.plainLyrics)
+        assertNull(CustomLyricsStorage.findSidecarLyrics("content://media/one.two.mp3"))
+        assertNull(CustomLyricsStorage.findSidecarLyrics(audio.path + ".missing"))
+    }
+
+    @Test fun exportPlainTextWithMinuteAndSecondStamps() {
+        val parsed = LrcParser.ParsedLyrics(listOf(
+            LyricLine(1999, "Intro"), LyricLine(10000, "", isInterlude = true), LyricLine(121000, "End")
+        ), true)
+        assertEquals("[00:01] Intro\n[02:01] End", LyricsFileFormat.TXT_TIMED.encode("", parsed))
+        assertEquals("Intro\nEnd", LyricsFileFormat.TXT.encode("", parsed))
+        assertEquals("txt", LyricsFileFormat.TXT_TIMED.extension)
+    }
+
+    @Test fun exportFormatChoicesIncludeTimedTextForSyncedLyricsAndSafeFormatsForPlainText() {
+        assertTrue(LyricsFileFormat.TXT_TIMED in LyricsFileFormat.exportOptions(isSynced = true))
+        assertTrue(LyricsFileFormat.TTML in LyricsFileFormat.exportOptions(isSynced = true))
+        assertEquals(listOf(LyricsFileFormat.TXT, LyricsFileFormat.JSON), LyricsFileFormat.exportOptions(isSynced = false))
+    }
+
     @Test fun shareSelectionRejectsEmptyTooManyBlankAndInvalidIndices() {
         listOf(emptySet(), (0..5).toSet(), setOf(-1), setOf(8), setOf(1)).forEach { selected ->
             assertThrows(IllegalArgumentException::class.java) { LyricShareCardRenderer.selectedLines(listOf("Hi", "  ", "3", "4", "5", "6"), selected) }

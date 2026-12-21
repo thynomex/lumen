@@ -45,7 +45,17 @@ class AutoMixFilterProcessor : BaseAudioProcessor() {
 
     fun open() = setCutoffs(OPEN_HZ.toDouble(), OFF_HZ.toDouble())
 
+    /**
+     * Media3 queries isActive() only during sink configure/flush, not mid-track.
+     * Keep the processor active whenever AutoMix is enabled (non-bypassed) so mid-track
+     * cutoff sweeps take effect; parked frames hit the fast pass-through in queueInput().
+     */
     override fun isActive(): Boolean = !isDspBypassed && super.isActive()
+
+    private fun isParked(): Boolean =
+        targetLowPassHz >= OPEN_HZ && targetHighPassHz <= OFF_HZ &&
+            currentLowPassHz >= OPEN_HZ - SETTLED_HZ &&
+            currentHighPassHz <= OFF_HZ + SETTLED_HZ
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.channelCount < 1 ||
@@ -121,7 +131,7 @@ class AutoMixFilterProcessor : BaseAudioProcessor() {
 
         var frame = 0
         while (frame < frameCount) {
-            if (frame % GLIDE_FRAMES == 0) {
+            if (frame and (GLIDE_FRAMES - 1) == 0) {
                 currentLowPassHz += (targetLow - currentLowPassHz) * GLIDE_ALPHA
                 currentHighPassHz += (targetHigh - currentHighPassHz) * GLIDE_ALPHA
                 updateCoefficients()

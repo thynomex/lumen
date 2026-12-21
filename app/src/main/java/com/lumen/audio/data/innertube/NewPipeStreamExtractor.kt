@@ -2,6 +2,7 @@ package com.lumen.audio.data.innertube
 
 import android.content.Context
 import android.util.Log
+import com.lumen.audio.model.ArtistCredit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -118,8 +119,8 @@ object NewPipeStreamExtractor {
     }
 
     internal suspend fun getResolvedStream(key: StreamSelectionKey): ResolvedStream? {
-        val info = fetchStreamInfo(key.videoId) ?: return null
-        return selectedStreamData(info, key)?.let { ResolvedStream.from(key.videoId, it) }
+        val player = getPlayerResult(key) ?: return null
+        return player.streams.firstOrNull()?.let { ResolvedStream.from(key.videoId, it).withMetadataFrom(player) }
     }
 
     private fun selectedStreamData(info: StreamInfo, key: StreamSelectionKey): StreamData? {
@@ -170,14 +171,20 @@ object NewPipeStreamExtractor {
     internal suspend fun getPlayerResult(key: StreamSelectionKey): PlayerResult? {
         val videoId = key.videoId
         val info = fetchStreamInfo(videoId) ?: return null
-        val stream = selectedStreamData(info, key) ?: return null
+        if (info.id != videoId) return null
+        return playerResult(info, selectedStreamData(info, key))
+    }
+
+    internal fun playerResult(info: StreamInfo, stream: StreamData?): PlayerResult {
+        val owner = ArtistCredit.known(info.subChannelName)
         return PlayerResult(
-            videoId = videoId,
-            title = info.name ?: "Unknown",
-            artist = info.uploaderName ?: "Unknown Artist",
+            videoId = info.id,
+            title = info.name.orEmpty(),
+            artist = owner ?: ArtistCredit.known(info.uploaderName).orEmpty(),
+            artistSource = if (owner != null) PlayerArtistSource.OWNER else PlayerArtistSource.UPLOADER,
             thumbnailUrl = info.thumbnails.lastOrNull()?.url?.let(InnerTubeParser::getHighResThumbnailUrl),
-            durationMs = info.duration * 1000,
-            streams = listOf(stream),
+            durationMs = info.duration.coerceIn(0L, Long.MAX_VALUE / 1000L) * 1000L,
+            streams = listOfNotNull(stream),
             likesCount = info.likeCount.takeIf { it > 0 }?.let(::formatLikesCount)
         )
     }

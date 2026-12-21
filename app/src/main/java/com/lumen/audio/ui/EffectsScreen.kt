@@ -16,6 +16,15 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import com.lumen.audio.service.dsp.FiveBandPreset
+import com.lumen.audio.ui.theme.observeKey
+import com.lumen.audio.ui.components.BalanceChannelMeter
+import com.lumen.audio.ui.components.LoudnessRingIndicator
+import com.lumen.audio.ui.components.ReverbRoomVisualizer
+import com.lumen.audio.ui.components.Spatial8DVisualizer
+import com.lumen.audio.ui.components.SpeedDialVisualizer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -532,7 +541,7 @@ fun EffectsScreen(
                                 enabled = isInteractionEnabled,
                                 infoTooltip = "Rotates stereo channels in a 360° circle around your head. Best experienced with headphones."
                             )
-                            EffectSection.REVERB -> ReverbSection(isReverbEnabled, onReverbToggle, reverbPreset, onReverbPresetChange, isInteractionEnabled)
+                            EffectSection.REVERB -> ReverbSection(isReverbEnabled, onReverbToggle, reverbPreset, onReverbPresetChange, isInteractionEnabled, playbackSpeed)
                             EffectSection.BASS -> LabelSliderSection("Bass Boost", "Bass Level", bassLevel, -15f..15f, isBassEnabled, onBassToggle, onBassLevelChange, isInteractionEnabled)
                             EffectSection.EQUALIZER -> EqualizerSection(isEqualizerEnabled, onEqualizerToggle, eqBands, onEqBandChange, isInteractionEnabled)
                             else -> Unit
@@ -555,7 +564,9 @@ fun EffectsScreen(
                         items = SECONDARY_EFFECTS
                     ) { effect ->
                         when (effect) {
-                            EffectSection.LOUDNESS -> LabelSliderSection("Loudness Enhancer", "Gain", loudnessGain, 0f..12f, isLoudnessEnabled, onLoudnessToggle, onLoudnessGainChange, isInteractionEnabled, prefix = "+", suffix = " dB")
+                            EffectSection.LOUDNESS -> LabelSliderSection("Loudness Enhancer", "Gain", loudnessGain, 0f..12f, isLoudnessEnabled, onLoudnessToggle, onLoudnessGainChange, isInteractionEnabled, prefix = "+", suffix = " dB") {
+                                LoudnessRingIndicator(loudnessGain, isInteractionEnabled)
+                            }
                             EffectSection.BALANCE -> BalanceSection(isBalanceEnabled, onBalanceToggle, balancePosition, onBalancePositionChange, isInteractionEnabled)
                             EffectSection.SPEED -> SpeedSection(isSpeedEnabled, onSpeedToggle, playbackSpeed, onPlaybackSpeedChange, isInteractionEnabled, isPitchMatched, onPitchMatchToggle)
                             else -> Unit
@@ -733,6 +744,11 @@ fun SwitchSection(title: String, desc: String, checked: Boolean, onToggle: (Bool
             ExpressiveSwitch(checked = checked, onCheckedChange = onToggle, enabled = enabled)
         }
         Spacer(modifier = Modifier.height(12.dp))
+        if (checked) {
+            val preferences = LocalContext.current.getSharedPreferences(DspPreferences.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            val speed by preferences.observeKey(DspPreferences.PREFIX + "speed", 0.14f)
+            Spatial8DVisualizer(enabled = enabled, speedHz = speed)
+        }
         Text(text = desc, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 
@@ -757,7 +773,7 @@ fun SwitchSection(title: String, desc: String, checked: Boolean, onToggle: (Bool
 }
 
 @Composable
-fun LabelSliderSection(title: String, label: String, value: Float, range: ClosedFloatingPointRange<Float>, checked: Boolean, onToggle: (Boolean) -> Unit, onValueChange: (Float) -> Unit, enabled: Boolean, prefix: String = "", suffix: String = " dB") {
+fun LabelSliderSection(title: String, label: String, value: Float, range: ClosedFloatingPointRange<Float>, checked: Boolean, onToggle: (Boolean) -> Unit, onValueChange: (Float) -> Unit, enabled: Boolean, prefix: String = "", suffix: String = " dB", visualizer: @Composable () -> Unit = {}) {
     SectionContainer {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(text = title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
@@ -775,9 +791,63 @@ fun LabelSliderSection(title: String, label: String, value: Float, range: Closed
                     Text(text = String.format(LocalLocale.current.platformLocale, "%s%d%s", if(value > 0 && prefix == "+") "+" else "", value.toInt(), suffix), style = MaterialTheme.typography.labelLarge, color = if (checked && enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
                 }
                 Spacer(modifier = Modifier.height(12.dp))
+                visualizer()
                 ResponsiveSlider(value = value, onValueChange = onValueChange, valueRange = range, enabled = checked && enabled)
             }
         }
+    }
+}
+
+@Composable
+private fun FiveBandPresets(bands: List<Float>, onBandChange: (Int, Float) -> Unit, enabled: Boolean) {
+    val prefs = LocalContext.current.getSharedPreferences("eq_custom_presets", android.content.Context.MODE_PRIVATE)
+    val encoded by prefs.observeKey("presets", "")
+    val presets = remember(encoded) { FiveBandPreset.decode(encoded) }
+    var name by rememberSaveable { mutableStateOf("") }
+    var save by rememberSaveable { mutableStateOf(false) }
+    var removing by remember { mutableStateOf<FiveBandPreset?>(null) }
+    fun persist(list: List<FiveBandPreset>) {
+        prefs.edit().putString("presets", FiveBandPreset.encode(list)).apply()
+    }
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(enabled = enabled, onClick = { name = ""; save = true }) { Text("Save preset") }
+        (FiveBandPreset.builtIns + presets).forEach { preset ->
+            FilterChip(
+                selected = bands == preset.gains, enabled = enabled,
+                label = { Text(preset.name) },
+                onClick = { preset.gains.forEachIndexed(onBandChange) }
+            )
+            if (preset in presets) {
+                IconButton(onClick = { removing = preset }, enabled = enabled) {
+                    Icon(Icons.Filled.Delete, contentDescription = "Delete ${preset.name}")
+                }
+            }
+        }
+    }
+    if (save) {
+        val valid = FiveBandPreset.validName(name)
+        val replacing = presets.any { it.name.equals(name.trim(), true) }
+        AlertDialog(onDismissRequest = { save = false }, title = { Text("Save five-band preset") },
+            text = {
+                OutlinedTextField(name, { name = it.take(48) }, singleLine = true, label = { Text("Preset name") },
+                    isError = name.isNotBlank() && !valid,
+                    supportingText = {
+                        if (name.isNotBlank() && !valid) Text("Choose a unique name without | or ;")
+                        else if (replacing) Text("This will replace the saved preset.")
+                    })
+            },
+            confirmButton = { TextButton(enabled = valid && bands.size == 5, onClick = {
+                persist(presets.filterNot { it.name.equals(name.trim(), true) } + FiveBandPreset(name.trim(), bands.toList()))
+                save = false
+            }) { Text(if (replacing) "Replace" else "Save") } },
+            dismissButton = { TextButton(onClick = { save = false }) { Text("Cancel") } })
+    }
+    removing?.let { preset ->
+        AlertDialog(onDismissRequest = { removing = null },
+            title = { Text("Delete ${preset.name}?") },
+            confirmButton = { TextButton(onClick = { persist(presets - preset); removing = null }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } })
     }
 }
 
@@ -800,6 +870,7 @@ fun EqualizerSection(enabled: Boolean, onToggle: (Boolean) -> Unit, bands: List<
         ) {
             Column {
                 Spacer(modifier = Modifier.height(16.dp))
+                FiveBandPresets(bands, onBandChange, interactionEnabled)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                     listOf("60Hz", "230Hz", "910Hz", "3.6kHz", "14kHz").forEach { Text(text = it, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f), textAlign = TextAlign.Center) }
                 }
@@ -839,10 +910,16 @@ fun BalanceSection(enabled: Boolean, onToggle: (Boolean) -> Unit, value: Float, 
                     Text(text = when { value.toInt() == 0 -> "Center"; value.toInt() < 0 -> "L${abs(value.toInt())}"; else -> "R${value.toInt()}" }, style = MaterialTheme.typography.labelLarge, color = if (enabled && interactionEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
                 }
                 Spacer(modifier = Modifier.height(16.dp))
+                BalanceChannelMeter(value, interactionEnabled)
                 ResponsiveSlider(value = value, onValueChange = onChange, valueRange = -50f..50f, enabled = enabled && interactionEnabled)
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(text = "Left", style = MaterialTheme.typography.labelSmall); Text(text = "Center", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline); Text(text = "Right", style = MaterialTheme.typography.labelSmall)
+                    Text("Left", style = MaterialTheme.typography.labelSmall)
+                    Text("Center", style = MaterialTheme.typography.labelSmall,
+                        color = if (value == 0f) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable(enabled = interactionEnabled && value != 0f) { onChange(0f) }
+                            .padding(horizontal = 12.dp, vertical = 4.dp))
+                    Text("Right", style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
@@ -865,39 +942,7 @@ fun SpeedSection(enabled: Boolean, onToggle: (Boolean) -> Unit, value: Float, on
         )
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Turntable Vinyl & Tonearm Graphic (matching official 1.8.2)
-        val platterColor = MaterialTheme.colorScheme.surfaceContainerHighest
-        val grooveColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
-        val labelColor = MaterialTheme.colorScheme.primary.copy(alpha = if (enabled) 0.85f else 0.35f)
-        val armColor = MaterialTheme.colorScheme.onSurfaceVariant
-        Box(
-            modifier = Modifier.fillMaxWidth().height(92.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            androidx.compose.foundation.Canvas(modifier = Modifier.size(width = 128.dp, height = 88.dp)) {
-                val discCenter = androidx.compose.ui.geometry.Offset(size.width * 0.42f, size.height * 0.52f)
-                val discRadius = size.height * 0.44f
-                drawCircle(color = platterColor, radius = discRadius, center = discCenter)
-                listOf(0.84f, 0.68f, 0.52f).forEach { factor ->
-                    drawCircle(
-                        color = grooveColor,
-                        radius = discRadius * factor,
-                        center = discCenter,
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5f)
-                    )
-                }
-                drawCircle(color = labelColor, radius = discRadius * 0.30f, center = discCenter)
-                drawCircle(color = platterColor, radius = discRadius * 0.08f, center = discCenter)
-                // Tonearm pivot + arm
-                val pivot = androidx.compose.ui.geometry.Offset(size.width * 0.86f, size.height * 0.24f)
-                val needle = androidx.compose.ui.geometry.Offset(
-                    discCenter.x + discRadius * if (enabled) 0.68f else 0.96f,
-                    discCenter.y + discRadius * if (enabled) 0.28f else 0.44f
-                )
-                drawCircle(color = armColor.copy(alpha = 0.4f), radius = 8f, center = pivot)
-                drawLine(color = armColor, start = pivot, end = needle, strokeWidth = 4.5f, cap = androidx.compose.ui.graphics.StrokeCap.Round)
-            }
-        }
+        SpeedDialVisualizer(value, enabled && interactionEnabled, isPitchMatched)
 
         // Match Pitch Button - Compact and Centered
         Box(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), contentAlignment = Alignment.Center) {
@@ -941,7 +986,8 @@ fun ReverbSection(
     onToggle: (Boolean) -> Unit,
     presetValue: Float,
     onPresetChange: (Float) -> Unit,
-    interactionEnabled: Boolean
+    interactionEnabled: Boolean,
+    playbackSpeed: Float = 1f
 ) {
     SectionContainer {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -957,6 +1003,13 @@ fun ReverbSection(
                 Spacer(modifier = Modifier.height(12.dp))
                 val presets = listOf("None", "Small Room", "Medium Room", "Large Room", "Medium Hall", "Large Hall", "Plate")
                 val index = presetValue.toInt().coerceIn(0, 6)
+                val room = when (index) {
+                    1, 2, 3 -> 1
+                    4, 5 -> 2
+                    6 -> 4
+                    else -> 0
+                }
+                ReverbRoomVisualizer(room, interactionEnabled, playbackSpeed)
 
                 var expanded by remember { mutableStateOf(false) }
 

@@ -216,19 +216,25 @@ class SpotifyViewModel @JvmOverloads constructor(
     fun cachedMatch(track: SpotifyTrack): SongItem? = dependencies.matcher.cachedMatch(track)
     fun prefetchMatches(tracks: List<SpotifyTrack>, limit: Int = 8): Job = dependencies.matcher.prefetchMatches(tracks, limit)
 
-    fun resolveAndPlayTrack(track: SpotifyTrack, queue: List<SpotifyTrack>, onResolved: (List<SongItem>, Int) -> Unit) {
+    fun resolveAndPlayTrack(track: SpotifyTrack, queue: List<SpotifyTrack>,
+        selectedIndex: Int = -1,
+        queueRevision: () -> Long = { 0L },
+        onAppend: ((Long, List<SongItem>) -> Unit)? = null,
+        onResolved: (List<SongItem>, Int) -> Unit
+    ) {
         playJob?.cancel()
         val request = generation
         val playRequest = ++playGeneration
+        val accountRevision = dependencies.auth.sessionRevision
         mutableMatching.value = if (cachedMatch(track) == null) track.id else null
         playJob = workScope.launch {
             try {
                 val selected = dependencies.matcher.resolve(track)
                 if (request != generation || playRequest != playGeneration || authState.value == SpotifyAuthState.Disconnected) return@launch
-                val snapshot = queue.mapNotNull { if (it.id == track.id) selected else cachedMatch(it) }.toMutableList()
-                if (snapshot.none { it.videoId == selected.videoId }) snapshot.add(0, selected)
-                onResolved(snapshot, snapshot.indexOfFirst { it.videoId == selected.videoId }.coerceAtLeast(0))
-                prefetchMatches(queue)
+                mutableMatching.value = null
+                playSpotifySelection(track, selected, queue, selectedIndex, ::cachedMatch, dependencies.matcher::resolve,
+                    queueRevision, { request == generation && playRequest == playGeneration &&
+                        accountRevision == dependencies.auth.sessionRevision }, onResolved, onAppend)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) { if (request == generation && playRequest == playGeneration) mutableError.value = spotifyError(error) }
             finally { if (request == generation && playRequest == playGeneration) mutableMatching.value = null }

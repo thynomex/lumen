@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumen.audio.R
+import com.lumen.audio.model.ArtistCredit
 import com.lumen.audio.model.SongItem
 
 /**
@@ -123,20 +124,20 @@ fun SongStoryCard(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Spacer(modifier = Modifier.height(titleToArtistGap))
-
-                // Artist Name (Proportionally Scaled)
-                Text(
-                    text = song?.artist ?: "Unknown Artist",
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = artistFontSize,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    color = Color.White.copy(alpha = 0.78f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                ArtistCredit.known(song?.artist)?.let { artist ->
+                    Spacer(modifier = Modifier.height(titleToArtistGap))
+                    Text(
+                        text = artist,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = artistFontSize,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = Color.White.copy(alpha = 0.78f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(artistToBadgeGap))
 

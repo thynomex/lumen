@@ -5,6 +5,7 @@ import com.lumen.audio.data.innertube.OnlineSong
 import com.lumen.audio.data.innertube.SearchFilter
 import com.lumen.audio.data.innertube.SearchItem
 import com.lumen.audio.data.innertube.YouTubeMusic
+import com.lumen.audio.model.ArtistCredit
 import com.lumen.audio.model.SongItem
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
@@ -79,9 +80,13 @@ class SpotifyTrackMatcher(
     init { require(capacity > 0 && saveDebounceMs >= 0) }
 
     override fun cachedMatch(track: SpotifyTrack): SongItem? = synchronized(entries) {
+        val artist = ArtistCredit.known(track.artist)
         for (key in cachedKeys(track)) {
             val cached = entries[key] ?: continue
-            if (fresh(cached.entry.savedAtMs)) return@synchronized cached.song
+            val ttl = if (cached.entry.artist.isEmpty()) MISSING_ARTIST_RETRY_MS else CACHE_TTL_MS
+            if (fresh(cached.entry.savedAtMs, ttl) && (artist == null || artist.equals(cached.entry.artist, true))) {
+                return@synchronized cached.song
+            }
             entries.remove(key)
         }
         null
@@ -97,8 +102,10 @@ class SpotifyTrackMatcher(
                     restored?.entrySet()?.toList()?.takeLast(capacity)?.forEach { (key, value) ->
                         try {
                             val entry = gson.fromJson(value, MatchEntry::class.java)
-                            if (entry != null && entry.videoId.isNotBlank() && entry.title.isNotBlank() && entry.artist.isNotBlank() && fresh(entry.savedAtMs)) {
-                                synchronized(entries) { entries[key] = CachedMatch(entry, entry.toSong()) }
+                            val credit = ArtistCredit.known(entry?.artist)
+                            if (entry != null && entry.videoId.isNotBlank() && entry.title.isNotBlank() && credit != null && fresh(entry.savedAtMs)) {
+                                val normalized = entry.copy(artist = credit)
+                                synchronized(entries) { entries[key] = CachedMatch(normalized, normalized.toSong()) }
                             }
                         } catch (_: Exception) { }
                     }
@@ -113,22 +120,26 @@ class SpotifyTrackMatcher(
         cachedMatch(track)?.let { return it }
         warmUp()
         cachedMatch(track)?.let { return it }
-        val key = cachedKeys(track).first()
+        val artist = ArtistCredit.known(track.artist)
+        val key = cachedKeys(track).first() + "|" + artist.orEmpty()
         inFlight[key]?.let { return it.await().getOrThrow() }
         val candidate = scope.async(dispatcher, start = CoroutineStart.LAZY) {
             spotifyResult {
                 semaphore.withPermit {
                     cachedMatch(track)?.let { return@withPermit it }
-                    val candidates = search.search("${track.title} ${track.artist}")
-                    val best = candidates.filter { it.videoId.isNotBlank() }
-                        .map { it to score(track, it) }.maxByOrNull { it.second }
-                        ?.takeIf { it.second >= MIN_SCORE }?.first
+                    val query = listOfNotNull(track.title.trim(), artist).joinToString(" ")
+                    val candidates = search.search(query)
+                    val best = closestMatch(track, candidates)
                         ?: throw SpotifyException("No close YouTube Music match was found for this track.")
-                    val entry = MatchEntry(best.videoId, track.title, track.artist,
+                    val entry = MatchEntry(best.videoId, track.title, (artist ?: candidateArtist(best)).orEmpty(),
                         best.durationMs.takeIf { it > 0 } ?: track.durationMs,
                         best.thumbnailUrl ?: track.imageUrl, clock())
                     val cached = CachedMatch(entry, entry.toSong())
-                    synchronized(entries) { cachedKeys(track).forEach { entries[it] = cached } }
+                    synchronized(entries) {
+                        // A concurrent lookup with a Spotify credit may have already identified this track.
+                        if (artist == null) cachedMatch(track)?.let { return@withPermit it }
+                        cachedKeys(track).forEach { entries[it] = cached }
+                    }
                     mutableCacheRevision.update { it + 1 }
                     scheduleSave()
                     cached.song
@@ -160,7 +171,7 @@ class SpotifyTrackMatcher(
     suspend fun flush() = withContext(dispatcher) {
         persistenceMutex.withLock {
             val snapshot = synchronized(entries) {
-                entries.filterValues { fresh(it.entry.savedAtMs) }.mapValues { it.value.entry }
+                entries.filterValues { it.entry.artist.isNotEmpty() && fresh(it.entry.savedAtMs) }.mapValues { it.value.entry }
             }
             SpotifyAtomicFiles.write(file, gson.toJson(MatchFile(snapshot)).toByteArray(Charsets.UTF_8))
         }
@@ -187,7 +198,7 @@ class SpotifyTrackMatcher(
         }
     }
 
-    private fun fresh(savedAt: Long): Boolean = clock() >= savedAt && clock() - savedAt < CACHE_TTL_MS
+    private fun fresh(savedAt: Long, ttl: Long = CACHE_TTL_MS): Boolean = clock() - savedAt in 0 until ttl
 
     private fun cachedKeys(track: SpotifyTrack): List<String> = synchronized(preparedKeys) {
         preparedKeys.getOrPut(track) { keys(track) }
@@ -215,21 +226,41 @@ class SpotifyTrackMatcher(
 
     companion object {
         const val CACHE_TTL_MS = 30L * 24 * 60 * 60 * 1000
+        // Allow an immediate replay while giving an incomplete session-only match a chance to recover.
+        internal const val MISSING_ARTIST_RETRY_MS = 5 * 60_000L
         const val MIN_SCORE = 80
         private val punctuation = Regex("[^\\p{L}\\p{N}]+")
         private val accents = Regex("\\p{M}+")
         private val decorations = Regex("\\b(official|audio|video|lyrics|lyric|hd|hq|visualizer)\\b")
-        private val topicSuffix = Regex("(?i)\\s*-?\\s*topic$")
+        private val topicSuffix = Regex("(?i)\\s+[-–—]\\s*topic$")
         private val variants = listOf("live", "remix", "acoustic", "cover", "karaoke", "instrumental", "nightcore", "sped up", "slowed")
 
         fun normalize(value: String): String = punctuation.replace(
             accents.replace(Normalizer.normalize(value, Normalizer.Form.NFKD), "").lowercase(Locale.ROOT), " ").trim()
 
-        fun signature(track: SpotifyTrack): String = "${normalize(track.title)}|${normalize(track.artist)}|${track.durationMs.coerceAtLeast(0) / 5000}"
+        fun signature(track: SpotifyTrack): String {
+            val artist = ArtistCredit.known(track.artist) ?: return "spotify:${track.id}"
+            return "${normalize(track.title)}|${normalize(artist)}|${track.durationMs.coerceAtLeast(0) / 5000}"
+        }
 
         fun keys(track: SpotifyTrack): List<String> = buildList {
             track.isrc?.let { normalize(it).replace(" ", "") }?.takeIf(String::isNotBlank)?.let { add("isrc:$it") }
-            add(signature(track))
+            add("spotify:${track.id}")
+            if (ArtistCredit.known(track.artist) != null) add(signature(track))
+        }
+
+        private fun candidateArtist(candidate: OnlineSong): String? =
+            ArtistCredit.known(topicSuffix.replace(candidate.artist.trim(), ""))
+
+        private fun closestMatch(track: SpotifyTrack, candidates: List<OnlineSong>): OnlineSong? {
+            val scored = candidates.filter { it.videoId.isNotBlank() }.map { it to score(track, it) }
+            val bestScore = scored.maxOfOrNull { it.second }?.takeIf { it >= MIN_SCORE } ?: return null
+            val tied = scored.filter { it.second == bestScore }.map { it.first }
+            val credited = tied.filter { candidateArtist(it) != null }
+            if (ArtistCredit.known(track.artist) == null && credited.distinctBy { it.videoId }.size > 1) {
+                if (credited.mapNotNull(::candidateArtist).distinctBy(::normalize).size > 1) return null
+            }
+            return credited.firstOrNull() ?: tied.first()
         }
 
         fun score(track: SpotifyTrack, candidate: OnlineSong): Int {
@@ -239,12 +270,14 @@ class SpotifyTrackMatcher(
             val targetTitle = normalize(decorations.replace(requestedTitle, ""))
             val titleSimilarity = similarity(targetTitle, cleanTitle)
             var score = if (targetTitle == cleanTitle) 60 else (titleSimilarity * 50).toInt()
-            val artist = normalize(topicSuffix.replace(candidate.artist, ""))
-            val targetArtist = normalize(track.artist)
-            score += when {
-                targetArtist == artist -> 50
-                similarity(targetArtist, artist) >= 0.6 -> 30
-                else -> -45
+            val artist = candidateArtist(candidate)?.let(::normalize)
+            val targetArtist = ArtistCredit.known(track.artist)?.let(::normalize)
+            if (artist != null && targetArtist != null) {
+                score += when {
+                    targetArtist == artist -> 50
+                    similarity(targetArtist, artist) >= 0.6 -> 30
+                    else -> -45
+                }
             }
             for (variant in variants) {
                 val expected = " $requestedTitle ".contains(" $variant ")
@@ -254,7 +287,7 @@ class SpotifyTrackMatcher(
                 if (expected && actual) score += 15
             }
             if (candidateTitle.contains("music video") || candidateTitle.contains("official video")) score -= 16
-            if (candidateTitle.contains("audio") || topicSuffix.containsMatchIn(candidate.artist)) score += 12
+            if (candidateTitle.contains("audio") || (artist != null && topicSuffix.containsMatchIn(candidate.artist))) score += 12
             val duration = candidate.durationMs.takeIf { it > 0 } ?: parseDuration(candidate.duration)
             if (track.durationMs > 0 && duration > 0) {
                 val delta = abs(track.durationMs - duration)

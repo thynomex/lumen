@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import java.util.concurrent.atomic.AtomicReference
 import dev.chrisbanes.haze.HazeDefaults
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
@@ -46,16 +47,21 @@ val LocalPlayerHazeState = compositionLocalOf<HazeState?> { null }
 /** Simple device RAM tier determined once per session. */
 enum class DeviceTier { HIGH, MID, LOW }
 
+private val cachedDeviceTier = AtomicReference<DeviceTier?>(null)
+
 private fun Context.getDeviceTier(): DeviceTier {
+    cachedDeviceTier.get()?.let { return it }
     val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return DeviceTier.MID
     val info = ActivityManager.MemoryInfo()
     am.getMemoryInfo(info)
     val totalRamMb = info.totalMem / (1024L * 1024L)
-    return when {
+    val tier = when {
         totalRamMb >= 6000 -> DeviceTier.HIGH
         totalRamMb >= 3500 -> DeviceTier.MID
         else               -> DeviceTier.LOW
     }
+    cachedDeviceTier.compareAndSet(null, tier)
+    return cachedDeviceTier.get() ?: tier
 }
 
 /**
@@ -143,6 +149,7 @@ fun Modifier.spatialHazeEffect(
     shape: Shape? = null,
     enabled: Boolean = true
 ): Modifier {
+    if (!enabled || state == null) return this
     val adaptiveRadius = rememberAdaptiveBlurRadius()
     val effectiveTint = tint ?: backgroundColor.copy(alpha = 0.65f)
     val finalStyle = style ?: rememberSpatialHazeStyle(
@@ -150,7 +157,6 @@ fun Modifier.spatialHazeEffect(
         blurRadius = adaptiveRadius,
         tint = effectiveTint
     )
-    if (!enabled || state == null) return this
     val withShape = if (shape != null) this.clip(shape) else this
     return withShape.hazeEffect(state = state, style = finalStyle)
 }

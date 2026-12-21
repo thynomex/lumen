@@ -6,6 +6,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlayerLyricsStateControllerTest {
+    @Test fun metadataRepairsReachOnlyTheSelectedRequestAndKeepTheFullCredit() {
+        val repaired = mutableListOf<Triple<SongItem, String?, String?>>()
+        val controller = PlayerLyricsStateController("LyricsTest", onMetadataRepaired = { original, title, artist ->
+            repaired.add(Triple(original, title, artist))
+        })
+        val first = song(1)
+        controller.clearForSongChange(first)
+        val stale = controller.createCallback(1, true, "Instrumental", false)
+        val selected = song(1)
+        controller.clearForSongChange(selected)
+        val active = controller.createCallback(1, true, "Instrumental", false)
+        stale.onMetadataRepaired("Wrong title", "Wrong artist")
+        active.onMetadataRepaired("Song (Live)", "Artist feat. Guest")
+        assertEquals(1, repaired.size)
+        assertSame(selected, repaired.single().first)
+        assertEquals("Song (Live)", repaired.single().second)
+        assertEquals("Artist feat. Guest", repaired.single().third)
+    }
+
     @Test fun winnerFailuresAndTheCacheFoundCallbackReuseOneParsedList() {
         val controller = PlayerLyricsStateController("LyricsTest")
         controller.clearForSongChange(song(1))

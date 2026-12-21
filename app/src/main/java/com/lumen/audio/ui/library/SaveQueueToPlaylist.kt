@@ -1,6 +1,10 @@
 package com.lumen.audio.ui.library
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.material3.FilterChip
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
@@ -37,15 +41,26 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun SaveQueueToPlaylist(queue: List<SongItem>, compactPill: Boolean = false) {
+internal fun SaveQueueToPlaylist(queue: List<SongItem>, compactPill: Boolean = false, currentIndex: Int = 0) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var snapshot by remember { mutableStateOf<List<SongItem>?>(null) }
     var name by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
+    var start by remember { mutableStateOf(0) }
+    var fromCurrent by remember { mutableStateOf(false) }
+    var targetId by remember { mutableStateOf<Long?>(null) }
+    fun openPicker() {
+        if (queue.isEmpty()) return
+        start = currentIndex.coerceIn(queue.indices)
+        name = ""
+        targetId = null
+        fromCurrent = false
+        snapshot = queue.toList()
+    }
     if (compactPill) {
         Surface(
-            onClick = { if (queue.isNotEmpty()) { name = ""; snapshot = queue.toList() } },
+            onClick = ::openPicker,
             enabled = queue.isNotEmpty(),
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)
@@ -64,23 +79,37 @@ internal fun SaveQueueToPlaylist(queue: List<SongItem>, compactPill: Boolean = f
             }
         }
     } else {
-        TextButton(enabled = queue.isNotEmpty(), onClick = { name = ""; snapshot = queue.toList() }) { Text("Save playlist") }
+        TextButton(enabled = queue.isNotEmpty(), onClick = ::openPicker) { Text("Save playlist") }
     }
-    val songs = snapshot ?: return
+    val all = snapshot ?: return
+    val songs = remember(all, start, fromCurrent) { if (fromCurrent) all.drop(start) else all }
+    val dao = remember(context) { MusicDatabase.getDatabase(context).playlistDao() }
+    val lists by remember(dao) { dao.getAllPlaylists() }.collectAsStateWithLifecycle(emptyList())
+    val existing = targetId
     AlertDialog(onDismissRequest = { if (!saving) snapshot = null }, title = { Text("Save queue as playlist") },
         text = {
-            Column {
-                OutlinedTextField(name, { name = it }, singleLine = true, enabled = !saving, label = { Text("Playlist name") })
-                AddToYouTubePlaylist(songs, initialName = name, onSaved = { snapshot = null })
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(!fromCurrent, { fromCurrent = false }, { Text("All queue") }, enabled = !saving)
+                    FilterChip(fromCurrent, { fromCurrent = true }, { Text("From current") }, enabled = !saving)
+                }
+                Text("${songs.size} tracks", style = MaterialTheme.typography.labelMedium)
+                FilterChip(existing == null, { targetId = null }, { Text("New local playlist") }, enabled = !saving)
+                if (existing == null) OutlinedTextField(name, { name = it }, singleLine = true, enabled = !saving, label = { Text("Playlist name") })
+                if (!saving) AddToYouTubePlaylist(songs, initialName = name, onSaved = { snapshot = null })
+                lists.forEach { list ->
+                    FilterChip(list.id == existing, { targetId = list.id }, { Text(list.title) }, enabled = !saving)
+                }
             }
         },
-        confirmButton = { TextButton(enabled = !saving && name.isNotBlank(), onClick = {
+        confirmButton = { TextButton(enabled = !saving && (existing != null || name.isNotBlank()), onClick = {
             saving = true
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) {
-                        val playlist = PlaylistEntity(title = name.trim(), thumbnailUrl = songs.firstOrNull()?.thumbnailUrl)
-                        MusicDatabase.getDatabase(context).playlistDao().createPlaylistWithSongs(playlist, songs.map { it.toPlaylistSongEntity(0) })
+                        val rows = songs.map { it.toPlaylistSongEntity(0) }
+                        if (existing != null) dao.appendSongs(existing, rows)
+                        else dao.createPlaylistWithSongs(PlaylistEntity(title = name.trim(), thumbnailUrl = songs.firstOrNull()?.thumbnailUrl), rows)
                     }
                     SnackbarController.showMessage("Playlist saved")
                     snapshot = null
@@ -88,7 +117,7 @@ internal fun SaveQueueToPlaylist(queue: List<SongItem>, compactPill: Boolean = f
                 catch (error: Exception) { SnackbarController.showMessage("Couldn't save playlist") }
                 finally { saving = false }
             }
-        }) { Text("Save to device") } },
+        }) { Text(if (existing == null) "Save to device" else "Add tracks") } },
         dismissButton = { TextButton(enabled = !saving, onClick = { snapshot = null }) { Text("Cancel") } }
     )
 }

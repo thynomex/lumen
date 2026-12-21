@@ -87,10 +87,10 @@ fun SongShareBottomSheet(
 
     val cardLayer = rememberGraphicsLayer()
     var isExportingImage by remember { mutableStateOf(false) }
-    var shareUrl by remember { mutableStateOf<String?>(null) }
+    var shareUrl by remember(song?.id, song?.videoId, song?.title, song?.artist) { mutableStateOf<String?>(null) }
 
     // Pre-resolve Lumen share URL
-    LaunchedEffect(song) {
+    LaunchedEffect(song?.id, song?.videoId, song?.title, song?.artist) {
         if (song != null) {
             shareUrl = SongShareHelper.getOrGenerateShareUrl(context, song)
         }

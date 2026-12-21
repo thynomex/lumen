@@ -6,6 +6,10 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -84,11 +88,30 @@ object InnerTubeClient {
         return JsonObject().apply { add("client", client) }
     }
 
+    /**
+     * ANDROID_MUSIC client — used for YouTube Music search because WEB_REMIX search
+     * heavily degrades popularity ranking on unauthenticated/web sessions.
+     */
+    private fun androidMusicContext(): JsonObject {
+        val client = JsonObject().apply {
+            addProperty("clientName", "ANDROID_MUSIC")
+            addProperty("clientVersion", ANDROID_MUSIC_VERSION)
+            addProperty("androidSdkVersion", 34)
+            addProperty("osName", "Android")
+            addProperty("osVersion", "14")
+            addProperty("hl", Locale.getDefault().language)
+            addProperty("gl", Locale.getDefault().country.ifEmpty { "US" })
+        }
+        return JsonObject().apply { add("client", client) }
+    }
+
     // ========== User Agents ==========
 
     // Optimized with Zion's explicit compatibility strings
     private const val WEB_REMIX_UA = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
     private const val ANDROID_UA = "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip"
+    private const val ANDROID_MUSIC_VERSION = "7.29.52"
+    private const val ANDROID_MUSIC_UA = "com.google.android.apps.youtube.music/$ANDROID_MUSIC_VERSION (Linux; U; Android 14) gzip"
     private const val IOS_UA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
 
     // Restored standard public API key to authorize logged-in requests and bypass Gateway 400 failures
@@ -98,9 +121,11 @@ object InnerTubeClient {
 
     @Volatile var cookie: String? = null
         set(value) {
+            val previous = field
+            if (previous == value) return
             field = value
             visitorData = null // Auto-reset visitor data when cookie changes to prevent session conflicts
-            YouTubeMusic.clearStreamCache()
+            if (previous != null) YouTubeMusic.clearStreamCache()
         }
     var visitorData: String? = null
 
@@ -137,6 +162,11 @@ object InnerTubeClient {
                 headers["X-YouTube-Client-Name"] = "3"
                 headers["X-YouTube-Client-Version"] = "20.10.38"
             }
+            ClientType.ANDROID_MUSIC -> {
+                headers["User-Agent"] = ANDROID_MUSIC_UA
+                headers["X-YouTube-Client-Name"] = "21"
+                headers["X-YouTube-Client-Version"] = ANDROID_MUSIC_VERSION
+            }
             ClientType.IOS -> {
                 headers["User-Agent"] = IOS_UA
                 headers["X-YouTube-Client-Name"] = "5"
@@ -145,11 +175,11 @@ object InnerTubeClient {
         }
 
         // Only WEB and WEB_REMIX clients support Cookie/SAPISIDHASH authentication.
-        // Mobile clients (ANDROID, IOS) expect OAuth Bearer tokens, and reject SAPISIDHASH with HTTP 400.
+        // Mobile clients (ANDROID, ANDROID_MUSIC, IOS) expect OAuth Bearer tokens, and reject SAPISIDHASH with HTTP 400.
         if (clientType == ClientType.WEB_REMIX || clientType == ClientType.WEB) {
             cookie?.let { rawCookie ->
                 headers["Cookie"] = rawCookie
-                // Important: Logged-in InnerTube demands the authorization signature hash 
+                // Important: Logged-in InnerTube demands the authorization signature hash
                 val cookieMap = parseCookieMap(rawCookie)
                 val sapisid = cookieMap["SAPISID"] ?: cookieMap["__Secure-3PAPISID"]
                 if (sapisid != null) {
@@ -162,7 +192,9 @@ object InnerTubeClient {
             }
         }
 
-        visitorData?.let { headers["X-Goog-Visitor-Id"] = it }
+        if (clientType != ClientType.ANDROID_MUSIC) {
+            visitorData?.let { headers["X-Goog-Visitor-Id"] = it }
+        }
 
         return headers
     }
@@ -172,7 +204,27 @@ object InnerTubeClient {
     // ========== API Endpoints ==========
 
     /**
-     * Search YouTube Music
+     * Search YouTube Music using the ANDROID_MUSIC mobile client for accurate popularity ranking.
+     */
+    suspend fun searchAndroidMusic(
+        query: String,
+        filter: String? = null,
+        continuation: String? = null
+    ): JsonObject = withContext(Dispatchers.IO) {
+        val body = JsonObject().apply {
+            add("context", androidMusicContext())
+            if (continuation != null) {
+                addProperty("continuation", continuation)
+            } else {
+                addProperty("query", query)
+                filter?.let { addProperty("params", it) }
+            }
+        }
+        post("$BASE_URL/search", body, ClientType.ANDROID_MUSIC)
+    }
+
+    /**
+     * Search YouTube Music (WEB_REMIX fallback)
      */
     suspend fun search(
         query: String,
@@ -245,7 +297,7 @@ object InnerTubeClient {
         // WEB_REMIX rejects even metadata without the current player signature timestamp.
         // The facade coalesces this preparation and POST for tracking, loudness, and resume.
         val signatureTimestamp = try {
-            NewPipeDownloader.getInstance().runExtraction(5_000L) {
+            NewPipeDownloader.getInstance().runExtraction(5_000L, background = true) {
                 NewPipeStreamExtractor.ensureInitialized()
                 org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager.getSignatureTimestamp(videoId)
             }
@@ -265,15 +317,15 @@ object InnerTubeClient {
                 })
             }
         }
-        post("$BASE_URL/player", body, ClientType.WEB_REMIX)
+        post("$BASE_URL/player", body, ClientType.WEB_REMIX, background = true)
     }
 
     /** Try direct mobile audio before paying for a full NewPipe extraction. */
-    suspend fun player(videoId: String?, playlistId: String? = null): JsonObject = withContext(Dispatchers.IO) {
+    suspend fun player(videoId: String?, playlistId: String? = null, onMetadata: (PlayerResult) -> Unit = {}): JsonObject = withContext(Dispatchers.IO) {
         if (videoId == null) return@withContext JsonObject()
 
-        // Native clients do not use the web player's JavaScript signature timestamp.
-        val androidResult = playerWithClient(
+        suspend fun request(type: ClientType): JsonObject = when (type) {
+            ClientType.ANDROID -> playerWithClient(
             videoId, playlistId,
             clientType = ClientType.ANDROID,
             clientName = "ANDROID", clientVersion = "20.10.38",
@@ -285,15 +337,8 @@ object InnerTubeClient {
                 ctx.addProperty("osVersion", "11")
                 ctx.addProperty("platform", "MOBILE")
             }
-        )
-        if (isPlayerResponseValid(androidResult)) {
-            Log.d(TAG, "Player success with native ANDROID core client")
-            return@withContext androidResult
-        }
-        logPlayerFailure("ANDROID", androidResult)
-
-        // Attempt 2: Modern IOS core fallback
-        val iosResult = playerWithClient(
+            )
+            ClientType.IOS -> playerWithClient(
             videoId, playlistId,
             clientType = ClientType.IOS,
             clientName = "IOS", clientVersion = "20.10.4",
@@ -306,15 +351,45 @@ object InnerTubeClient {
                 ctx.addProperty("osVersion", "18.3.2.22D82")
                 ctx.addProperty("platform", "MOBILE")
             }
-        )
-        if (isPlayerResponseValid(iosResult)) {
-            Log.d(TAG, "Player success with native IOS core client")
-            return@withContext iosResult
+            )
+            else -> JsonObject()
         }
-        logPlayerFailure("IOS", iosResult)
 
-        Log.w(TAG, "Native player clients returned no usable audio formats")
-        return@withContext if (androidResult.entrySet().isNotEmpty()) androidResult else iosResult
+        // Keep the common fast Android path cheap, then hedge with IOS if it has not returned.
+        coroutineScope {
+            val android = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { request(ClientType.ANDROID) }
+            val ios = async {
+                delay(350L)
+                request(ClientType.IOS)
+            }
+            var androidDone = false
+            var iosDone = false
+            var androidResult = JsonObject()
+            var iosResult = JsonObject()
+            while (!androidDone || !iosDone) {
+                val (type, response) = select<Pair<ClientType, JsonObject>> {
+                    if (!androidDone) android.onAwait { ClientType.ANDROID to it }
+                    if (!iosDone) ios.onAwait { ClientType.IOS to it }
+                }
+                if (type == ClientType.ANDROID) {
+                    androidResult = response
+                    androidDone = true
+                } else {
+                    iosResult = response
+                    iosDone = true
+                }
+                InnerTubeParser.parsePlayerMetadata(response)?.takeIf { it.videoId == videoId }?.let(onMetadata)
+                if (isPlayerResponseValid(response)) {
+                    Log.d(TAG, "Player success with native $type core client")
+                    android.cancel()
+                    ios.cancel()
+                    return@coroutineScope response
+                }
+                logPlayerFailure(type.name, response)
+            }
+            Log.w(TAG, "Native player clients returned no usable audio formats")
+            if (androidResult.entrySet().isNotEmpty()) androidResult else iosResult
+        }
     }
 
     /**
@@ -379,26 +454,25 @@ object InnerTubeClient {
 
     internal fun isPlayerResponseValid(response: JsonObject): Boolean {
         if (response.entrySet().isEmpty()) return false
-        val status = response.getAsJsonObject("playabilityStatus")?.get("status")?.asString
-        val streamingData = response.getAsJsonObject("streamingData")
+        val status = response.path("playabilityStatus.status").textValue()
+        val streamingData = response.path("streamingData")
         if (status != "OK") return false
         // A muxed-only or empty ANDROID response must not prevent the IOS audio attempt.
         return listOf("adaptiveFormats", "formats").any { key ->
-            streamingData?.getAsJsonArray(key)?.any { format ->
-                val item = format.takeIf { it.isJsonObject }?.asJsonObject
-                item?.get("mimeType")?.asString?.startsWith("audio/") == true &&
+            streamingData.path(key)?.takeIf { it.isJsonArray }?.asJsonArray?.any { item ->
+                item.path("mimeType").textValue()?.startsWith("audio/") == true &&
                     listOf("url", "signatureCipher", "cipher").any { field ->
-                        item.get(field)?.takeUnless { it.isJsonNull }?.asString?.isNotBlank() == true
+                        item.path(field).textValue() != null
                     }
             } == true
         }
     }
 
     private fun logPlayerFailure(clientName: String, response: JsonObject) {
-        val status = response.getAsJsonObject("playabilityStatus")?.get("status")?.asString
-        val reason = response.getAsJsonObject("playabilityStatus")?.get("reason")?.asString
+        val status = response.path("playabilityStatus.status").textValue()
+        val reason = response.path("playabilityStatus.reason").textValue()
         val hasStreamingData = response.has("streamingData")
-        val streamKeys = response.getAsJsonObject("streamingData")?.keySet()?.joinToString() ?: "none"
+        val streamKeys = response.path("streamingData")?.takeIf { it.isJsonObject }?.asJsonObject?.keySet()?.joinToString() ?: "none"
         Log.w(TAG, "$clientName player failed — status=$status, reason=$reason, hasStreamingData=$hasStreamingData, streamKeys=[$streamKeys]")
     }
 
@@ -471,7 +545,7 @@ object InnerTubeClient {
 
     // ========== HTTP Layer ==========
  
-    private suspend fun post(url: String, body: JsonObject, clientType: ClientType): JsonObject = withContext(Dispatchers.IO) {
+    private suspend fun post(url: String, body: JsonObject, clientType: ClientType, background: Boolean = false): JsonObject = withContext(Dispatchers.IO) {
         val mediaType = JSON_MEDIA_TYPE.toMediaType()
         val requestBody = gson.toJson(body).toRequestBody(mediaType)
  
@@ -486,12 +560,14 @@ object InnerTubeClient {
  
         val request = requestBuilder.build()
  
-        val responseBody = httpClient.newCall(request).awaitResponseText()
+        val responseBody = (if (background) SharedHttpClients.backgroundApi else httpClient).newCall(request).awaitResponseText()
         val parsed = JsonParser.parseString(responseBody).asJsonObject
-        parsed.getAsJsonObject("responseContext")
-            ?.get("visitorData")?.asString?.let {
-                if (visitorData == null) visitorData = it
-            }
+        if (clientType == ClientType.WEB_REMIX || clientType == ClientType.WEB) {
+            parsed.getAsJsonObject("responseContext")
+                ?.get("visitorData")?.asString?.let {
+                    if (visitorData == null) visitorData = it
+                }
+        }
         parsed
     }
 
@@ -645,6 +721,7 @@ object InnerTubeClient {
         WEB_REMIX,
         WEB,
         IOS,
-        ANDROID
+        ANDROID,
+        ANDROID_MUSIC
     }
 }

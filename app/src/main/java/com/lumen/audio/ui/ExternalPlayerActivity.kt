@@ -6,12 +6,9 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
 import android.os.IBinder
-import android.provider.OpenableColumns
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -69,9 +66,13 @@ import androidx.media3.common.Player
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.lumen.audio.MainActivity
+import com.lumen.audio.model.ArtistCredit
+import com.lumen.audio.model.SongItem
 import com.lumen.audio.service.AudioPlaybackService
 import com.lumen.audio.ui.player.WavyMusicSlider
 import com.lumen.audio.ui.theme.LumenTheme
+import com.lumen.audio.util.LocalArtwork
+import com.lumen.audio.util.LocalSongResolver
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -93,10 +94,7 @@ class ExternalPlayerActivity : ComponentActivity() {
     // Safety flag to prevent shutting down playback when routing to the real app
     private var isTransitioningToFullPlayer = false
 
-    // Metadata States
-    private var songTitle = mutableStateOf("External Track")
-    private var songArtist = mutableStateOf("Loading...")
-    private var songAlbum = mutableStateOf("External Source")
+    private var resolvedSong by mutableStateOf<SongItem?>(null)
     private var thumbnailBitmap = mutableStateOf<Bitmap?>(null)
 
     // Service Connection
@@ -107,11 +105,7 @@ class ExternalPlayerActivity : ComponentActivity() {
             isBound = true
             Log.d(TAG, "Connected to AudioPlaybackService")
 
-            // Start loading the song immediately upon connect
-            currentUri?.let { uri ->
-                audioService.value?.loadAndPlay(uri)
-                updateServiceMetadata()
-            }
+            startResolvedSong()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -120,14 +114,10 @@ class ExternalPlayerActivity : ComponentActivity() {
         }
     }
 
-    private fun updateServiceMetadata() {
-        val title = songTitle.value
-        // Broadcast update so player engine caches visual cues
-        currentUri?.let { uri ->
-            val song = com.lumen.audio.model.SongItem(-1L, title, songArtist.value, -1L, uri.path, 0L, 0L)
-            song.contentUri = uri
-            audioService.value?.setSongMetadataForSong(song)
-        }
+    private fun startResolvedSong() {
+        if (isTransitioningToFullPlayer) return
+        val song = resolvedSong ?: return
+        audioService.value?.loadAndPlay(song.contentUri, song = song)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -138,7 +128,7 @@ class ExternalPlayerActivity : ComponentActivity() {
         val intentData = intent.data
         if (intentData != null) {
             currentUri = intentData
-            loadAllMetadata(intentData) // Combined immediate & background ID3 extraction
+            loadAllMetadata(intentData)
 
             // Start and bind the playback engine service
             val serviceIntent = Intent(this, AudioPlaybackService::class.java)
@@ -168,9 +158,9 @@ class ExternalPlayerActivity : ComponentActivity() {
                 ) {
                     PopupPlayerContent(
                         uri = currentUri,
-                        title = songTitle.value,
-                        artist = songArtist.value,
-                        album = songAlbum.value,
+                        title = resolvedSong?.title ?: "Loading…",
+                        artist = resolvedSong?.let { ArtistCredit.display(it.artist) }.orEmpty(),
+                        album = resolvedSong?.let { it.albumName ?: "Unknown Album" }.orEmpty(),
                         artBitmap = thumbnailBitmap.value,
                         service = audioService.value, // Observed state updates layout when bound!
                         onOpenFullPlayer = {
@@ -184,71 +174,12 @@ class ExternalPlayerActivity : ComponentActivity() {
     }
 
     private fun loadAllMetadata(uri: Uri) {
-        // 1. Immediate fallback: Resolve display filename so the UI displays text instantly
-        var initialTitle = "External Track"
-        if ("content" == uri.scheme) {
-            try {
-                contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (index != -1) {
-                            val resolved = cursor.getString(index)
-                            if (!resolved.isNullOrEmpty()) initialTitle = resolved
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Immediate metadata filename query failed", e)
-            }
-        } else if ("file" == uri.scheme) {
-            initialTitle = uri.lastPathSegment ?: "File Audio"
-        }
-
-        // Clean track label file extension if existing
-        if (initialTitle.contains(".")) {
-            val dotIdx = initialTitle.lastIndexOf('.')
-            if (dotIdx > 0) initialTitle = initialTitle.substring(0, dotIdx)
-        }
-        songTitle.value = initialTitle
-
-        // 2. Background Deep Metadata parsing (Artist, Album, real Title overriding filename, Art)
-        lifecycleScope.launch(Dispatchers.IO) {
-            var mmr: MediaMetadataRetriever? = null
-            try {
-                mmr = MediaMetadataRetriever()
-                mmr.setDataSource(this@ExternalPlayerActivity, uri)
-
-                val realTitle = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
-                val realArtist = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
-                val realAlbum = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
-                withContext(Dispatchers.Main) {
-                    // Apply ID3 tag title if embedded, else retain filename
-                    if (!realTitle.isNullOrBlank()) {
-                        songTitle.value = realTitle
-                    }
-                    songArtist.value = if (!realArtist.isNullOrBlank()) realArtist else "Unknown Artist"
-                    songAlbum.value = if (!realAlbum.isNullOrBlank()) realAlbum else "Unknown Album"
-
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed running deep ID3 metadata background extractor", e)
-                withContext(Dispatchers.Main) {
-                    songArtist.value = "External Source"
-                    songAlbum.value = "Unknown Album"
-                }
-            } finally {
-                try {
-                    mmr?.release()
-                } catch (_: Exception) {}
-            }
-            val song = com.lumen.audio.model.SongItem(-1L, songTitle.value, songArtist.value, -1L,
-                uri.path.takeIf { uri.scheme == "file" }, 0L, 0L).apply { contentUri = uri }
-            val bitmap = com.lumen.audio.util.LocalArtwork.loadBitmap(
-                this@ExternalPlayerActivity, song.getArtworkModel(), 512
-            )
-            withContext(Dispatchers.Main) {
-                thumbnailBitmap.value = bitmap
-                updateServiceMetadata()
+        lifecycleScope.launch {
+            val song = withContext(Dispatchers.IO) { LocalSongResolver.resolve(this@ExternalPlayerActivity, uri) }
+            resolvedSong = song
+            startResolvedSong()
+            thumbnailBitmap.value = withContext(Dispatchers.IO) {
+                LocalArtwork.loadBitmap(this@ExternalPlayerActivity, song.getArtworkModel(), 512)
             }
         }
     }
@@ -262,6 +193,7 @@ class ExternalPlayerActivity : ComponentActivity() {
             action = Intent.ACTION_VIEW
             data = uri
             putExtra(MainActivity.EXTRA_OPEN_PLAYER, true)
+            resolvedSong?.let { LocalSongResolver.putHandoff(this, it) }
         }
         startActivity(intent)
         finish()

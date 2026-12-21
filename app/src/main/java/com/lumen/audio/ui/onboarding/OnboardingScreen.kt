@@ -53,12 +53,10 @@ import androidx.compose.runtime.collectAsState
     import androidx.compose.material.icons.filled.Check
     import androidx.compose.material.icons.filled.CheckCircle
     import androidx.compose.material.icons.filled.DarkMode
-    import androidx.compose.material.icons.filled.Home
     import androidx.compose.material.icons.filled.LibraryMusic
     import androidx.compose.material.icons.filled.LightMode
     import androidx.compose.material.icons.filled.Mic
     import androidx.compose.material.icons.filled.Notifications
-    import androidx.compose.material.icons.filled.Search
     import androidx.compose.material.icons.filled.Settings
     import androidx.compose.material3.Card
     import androidx.compose.material3.CardDefaults
@@ -126,6 +124,12 @@ import androidx.compose.runtime.collectAsState
         var hapticsLevel by rememberSaveable { mutableFloatStateOf(prefs.getFloat("vibration_strength", 80f)) }
         var themeMode by rememberSaveable { mutableStateOf(prefs.getString("theme_mode", "system") ?: "system") }
         var hideNavLabels by rememberSaveable { mutableStateOf(prefs.getBoolean("hide_nav_labels", false)) }
+        var navStyle by rememberSaveable {
+            val quality = prefs.getString("glass_quality", null)
+                ?: com.lumen.audio.ui.player.PlayerAppearancePrefs.legacyGlassQuality(prefs.getString("nav_bar_blur_option", null))
+            val floating = com.lumen.audio.ui.components.GlassNavigationDefaults.isFloating(prefs.getString("nav_style", null), quality)
+            mutableStateOf(if (floating) "floating" else "docked")
+        }
         var dynamicNavStyle by rememberSaveable { mutableStateOf(prefs.getBoolean("dynamic_nav_style", false)) }
     
         val audioPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
@@ -233,6 +237,15 @@ import androidx.compose.runtime.collectAsState
                             }
                         )
                         6 -> NavigationStylePage(
+                            navStyle = navStyle,
+                            onNavStyleChanged = {
+                                navStyle = it
+                                prefs.edit {
+                                    putString("nav_style", it)
+                                    if (it == "floating") putBoolean("hide_nav_labels", false)
+                                }
+                                if (it == "floating") hideNavLabels = false
+                            },
                             pageOffsetProvider = pageOffsetProvider,
                             hideNavLabels = hideNavLabels,
                             dynamicNavStyle = dynamicNavStyle,
@@ -577,6 +590,8 @@ import androidx.compose.runtime.collectAsState
     
     @Composable
     fun NavigationStylePage(
+        navStyle: String,
+        onNavStyleChanged: (String) -> Unit,
         pageOffsetProvider: () -> Float,
         hideNavLabels: Boolean,
         dynamicNavStyle: Boolean,
@@ -603,37 +618,66 @@ import androidx.compose.runtime.collectAsState
                 }
             )
     
-            Spacer(modifier = Modifier.height(48.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+            val floating = navStyle == "floating"
+            val destinations = remember { com.lumen.audio.ui.components.GlassNavigationDefaults.destinations }
+            var selectedRoute by remember { mutableStateOf("explore") }
+            Text("Navigation bar style", style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                listOf("docked" to "Docked", "floating" to "Floating").forEach { (key, label) ->
+                    androidx.compose.material3.FilterChip(navStyle == key, { onNavStyleChanged(key) }, { Text(label) })
+                }
+            }
             
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 16.dp)
-                    .graphicsLayer {
-                        val offset = pageOffsetProvider()
-                        translationY = offset * 25f
-                        alpha = 1f - kotlin.math.abs(offset * 1.5f)
-                    },
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer
-            ) {
-                NavigationBar(
-                    modifier = Modifier.fillMaxWidth().height(if (dynamicNavStyle) 64.dp else 80.dp),
-                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
-                    tonalElevation = 0.dp,
-                    windowInsets = androidx.compose.foundation.layout.WindowInsets(0.dp)
+            val previewModifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 16.dp)
+                .graphicsLayer {
+                    val offset = pageOffsetProvider()
+                    translationY = offset * 25f
+                    alpha = 1f - kotlin.math.abs(offset * 1.5f)
+                }
+            if (floating) {
+                Box(previewModifier, contentAlignment = Alignment.Center) {
+                    com.lumen.audio.ui.components.GlassFloatingNavBar(
+                        selectedRoute = selectedRoute,
+                        onNavigate = { selectedRoute = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        destinations = destinations,
+                        showLabels = true,
+                        onSearchClick = { selectedRoute = "explore" }
+                    )
+                }
+            } else {
+                Surface(
+                    modifier = previewModifier,
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer
                 ) {
-                    listOf("Home" to Icons.Default.Home, "Search" to Icons.Default.Search, "Library" to Icons.Default.LibraryMusic).forEachIndexed { index, item ->
-                        val labelComposable: (@Composable () -> Unit)? = if (hideNavLabels) null else {
-                            @Composable { Text(item.first) }
+                    NavigationBar(
+                        modifier = Modifier.fillMaxWidth().height(if (dynamicNavStyle) 64.dp else 80.dp),
+                        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                        tonalElevation = 0.dp,
+                        windowInsets = androidx.compose.foundation.layout.WindowInsets(0.dp)
+                    ) {
+                        destinations.forEach { destination ->
+                            val showLabel = !hideNavLabels
+                            NavigationBarItem(
+                                selected = selectedRoute == destination.route,
+                                onClick = { selectedRoute = destination.route },
+                                icon = {
+                                    Icon(
+                                        painterResource(destination.iconResId),
+                                        contentDescription = destination.label,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                },
+                                label = if (showLabel) {
+                                    { Text(destination.label, style = MaterialTheme.typography.labelSmall) }
+                                } else null,
+                                alwaysShowLabel = showLabel
+                            )
                         }
-                        NavigationBarItem(
-                            selected = index == 0,
-                            onClick = {},
-                            icon = { Icon(item.second, contentDescription = null) },
-                            label = labelComposable,
-                            alwaysShowLabel = !hideNavLabels
-                        )
                     }
                 }
             }
@@ -666,13 +710,13 @@ import androidx.compose.runtime.collectAsState
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Remove text labels from the bottom navigation bar.",
+                            text = if (floating) "The selected destination stays labeled in floating mode." else "Remove text labels from the bottom navigation bar.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
                         )
                     }
                     Spacer(modifier = Modifier.width(16.dp))
-                    Switch(checked = hideNavLabels, onCheckedChange = onHideNavLabelsChanged)
+                    Switch(checked = !floating && hideNavLabels, enabled = !floating, onCheckedChange = onHideNavLabelsChanged)
                 }
             }
     

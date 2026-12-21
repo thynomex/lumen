@@ -54,7 +54,7 @@ class PlayerAppearancePrefsTest {
         val actual = PlayerAppearancePrefs.fromValues { null }
         assertEquals(PlayerAppearanceState(), actual)
         assertEquals(NowPlayingBackgroundStyle.CANVAS, actual.backgroundStyle)
-        assertEquals(SeekbarStyle.WAVY, actual.seekbarStyle)
+        assertEquals(SeekbarStyle.APPLE, actual.seekbarStyle)
         assertEquals(MiniPlayerTheme.DYNAMIC, actual.miniPlayerTheme)
         assertEquals(PlayerThemeStyle.STANDARD, actual.playerTheme)
         assertTrue(actual.swipeToSkipEnabled)
@@ -66,7 +66,7 @@ class PlayerAppearancePrefsTest {
     @Test fun malformedEnumStringsFallBackWithoutNormalization() {
         for (bad in listOf(null, "", "unknown", "wavy", " WAVY", "CANVAS ", "null")) {
             assertEquals(NowPlayingBackgroundStyle.CANVAS, NowPlayingBackgroundStyle.fromPreference(bad))
-            assertEquals(SeekbarStyle.WAVY, SeekbarStyle.fromPreference(bad))
+            assertEquals(if (bad == null) SeekbarStyle.APPLE else SeekbarStyle.WAVY, SeekbarStyle.fromPreference(bad))
             assertEquals(MiniPlayerTheme.DYNAMIC, MiniPlayerTheme.fromPreference(bad))
             assertEquals(PlayerThemeStyle.STANDARD, PlayerThemeStyle.fromPreference(bad))
         }
@@ -81,7 +81,7 @@ class PlayerAppearancePrefsTest {
             prefs.values[PlayerThemeStyle.PREFERENCE_KEY] = bad
             assertEquals(PlayerAppearanceState(), PlayerAppearancePrefs.load(prefs.api))
             assertEquals(NowPlayingBackgroundStyle.CANVAS, NowPlayingBackgroundStyle.load(prefs.api))
-            assertEquals(SeekbarStyle.WAVY, SeekbarStyle.load(prefs.api))
+            assertEquals(SeekbarStyle.APPLE, SeekbarStyle.load(prefs.api))
             assertEquals(MiniPlayerTheme.DYNAMIC, MiniPlayerTheme.load(prefs.api))
             assertEquals(PlayerThemeStyle.STANDARD, PlayerThemeStyle.load(prefs.api))
         }
@@ -109,7 +109,14 @@ class PlayerAppearancePrefsTest {
 
     @Test fun malformedBooleansUseIndividualDefaults() {
         for (bad in listOf(null, "", "TRUE", "False", "1", "yes", 0, 1, 0.5f)) {
-            assertEquals(PlayerAppearanceState(), PlayerAppearancePrefs.fromValues { bad })
+            assertEquals(PlayerAppearanceState(), PlayerAppearancePrefs.fromValues { key ->
+                when (key) {
+                    PlayerAppearancePrefs.SWIPE_TO_SKIP, PlayerAppearancePrefs.ARTWORK_SWIPE_GESTURES,
+                    PlayerAppearancePrefs.ALL_IN_ONE_LIQUID_GLASS, PlayerAppearancePrefs.EXPRESSIVE_SHAPE_MORPH,
+                    PlayerAppearancePrefs.FORCE_HIGH_REFRESH_RATE -> bad
+                    else -> null
+                }
+            })
         }
     }
 
@@ -142,9 +149,22 @@ class PlayerAppearancePrefsTest {
         values[PlayerAppearancePrefs.SWIPE_TO_SKIP] = false
         assertEquals(SeekbarStyle.CLASSIC, PlayerAppearancePrefs.fromValues(values::get).seekbarStyle)
         assertFalse(PlayerAppearancePrefs.fromValues(values::get).swipeToSkipEnabled)
-        assertEquals(SeekbarStyle.WAVY, before.seekbarStyle)
+        assertEquals(SeekbarStyle.APPLE, before.seekbarStyle)
         values.clear()
         assertEquals(before, PlayerAppearancePrefs.fromValues(values::get))
+    }
+
+    @Test fun shuffleIsTheDefaultOnlyWhenBothArtworkKeysAreAbsent() {
+        val prefs = MemoryPreferences()
+        fun assertStyle(style: CanvasTransitionStyle) {
+            assertEquals(style, CanvasTransitionStyle.load(prefs.api))
+            assertEquals(style, PlayerAppearancePrefs.load(prefs.api).canvasTransitionStyle)
+        }
+        assertStyle(CanvasTransitionStyle.SHUFFLE)
+        prefs.values["artwork_transition"] = "flip"
+        assertStyle(CanvasTransitionStyle.FLIP)
+        CanvasTransitionStyle.CROSSFADE.persist(prefs.api)
+        assertStyle(CanvasTransitionStyle.CROSSFADE)
     }
 
     @Test fun canvasTransitionPreferenceIsPartOfEachSnapshot() {
@@ -234,6 +254,24 @@ class PlayerAppearancePrefsTest {
         }
     }
 
+    @Test fun slideRestoresLegacyArtworkParallax() {
+        val style = PlayerAppearancePrefs.fromValues(mapOf("artwork_transition" to "slide")::get).canvasTransitionStyle
+        assertEquals(CanvasTransitionStyle.SLIDE, style)
+        assertEquals(0.72f, ArtworkPageTransition.scale(style, 1f), 1e-6f)
+        assertEquals(0.2f, ArtworkPageTransition.translation(style, 1f), 1e-6f)
+        assertEquals(20f, ArtworkPageTransition.rotation(style, -1f), 1e-6f)
+        assertEquals(0.55f, ArtworkPageTransition.alpha(style, 1f), 1e-6f)
+    }
+
+    @Test fun legacyMiniPlayerThemesRestoreBothMaterialAndOptics() {
+        assertEquals(MiniPlayerTheme.STANDARD, MiniPlayerTheme.fromPreference("static"))
+        assertEquals(MiniPlayerTheme.GLASS, MiniPlayerTheme.fromPreference("liquid"))
+        assertEquals(MiniPlayerTheme.GLASS, MiniPlayerTheme.fromPreference("blur"))
+        assertEquals("off", PlayerAppearancePrefs.legacyGlassQuality("static"))
+        assertEquals("liquid", PlayerAppearancePrefs.legacyGlassQuality("liquid"))
+        assertEquals("balanced", PlayerAppearancePrefs.legacyGlassQuality("blur"))
+    }
+
     @Test fun shuffleMirrorsRotationTranslationAndScale() {
         for (frame in 0..100) {
             val offset = frame / 100f
@@ -260,7 +298,8 @@ class PlayerAppearancePrefsTest {
                 assertTrue(ArtworkPageTransition.alpha(style, offset) in 0f..1f)
                 assertTrue(ArtworkPageTransition.translation(style, offset).isFinite())
                 assertTrue(ArtworkPageTransition.rotation(style, offset).isFinite())
-                assertTrue(ArtworkPageTransition.scale(style, offset) in 0.92f..1f)
+                val minScale = if (style == CanvasTransitionStyle.SLIDE) 0.72f else 0.92f
+                assertTrue(ArtworkPageTransition.scale(style, offset) in minScale..1f)
             }
         }
     }

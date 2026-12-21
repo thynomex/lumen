@@ -36,8 +36,19 @@ data class LastFmTrack(
     @SerializedName("url") val url: String = "",
     @SerializedName("playCount") val playCount: Long = 0,
     @SerializedName("playedAtSec") val playedAtSec: Long? = null,
-    @SerializedName("isNowPlaying") val isNowPlaying: Boolean = false
+    @SerializedName("isNowPlaying") val isNowPlaying: Boolean = false,
+    @SerializedName("isLoved") val isLoved: Boolean = false
 )
+
+internal fun LastFmTrack.sameRecording(other: LastFmTrack): Boolean =
+    name.trim().equals(other.name.trim(), true) && artist.trim().equals(other.artist.trim(), true)
+
+internal fun LastFmTrack.browserUrl(): String? = runCatching {
+    val uri = java.net.URI(url)
+    val host = uri.host?.lowercase() ?: return null
+    if (uri.scheme !in setOf("http", "https") || (host != "last.fm" && !host.endsWith(".last.fm"))) return null
+    url
+}.getOrNull()
 
 enum class LastFmPeriod(val wireValue: String, val label: String) {
     WEEK("7day", "7 days"), MONTH("1month", "1 month"), QUARTER("3month", "3 months"),

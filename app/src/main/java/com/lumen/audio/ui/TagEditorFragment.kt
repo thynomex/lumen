@@ -74,9 +74,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumen.audio.R
+import com.lumen.audio.model.ArtistCredit
 import com.lumen.audio.model.SongItem
 import com.lumen.audio.util.LocalArtwork
 import com.lumen.audio.util.LocalAudioTagWriter
+import com.lumen.audio.util.LocalSongResolver
+import com.lumen.audio.util.LocalTrackMetadata
 import com.lumen.audio.viewmodel.PlayerSharedViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -155,7 +158,7 @@ fun TagEditorScreenEntryPoint(
                 onNavigateUp = onNavigateUp,
                 onSecurityException = { e ->
                     pendingSaveData = Pair(title, artist)
-                    val songUri = Uri.withAppendedPath(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, song.id.toString())
+                    val songUri = song.contentUri
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         val pendingIntent = MediaStore.createWriteRequest(context.contentResolver, listOf(songUri))
                         intentSenderLauncher.launch(IntentSenderRequest.Builder(pendingIntent.intentSender).build())
@@ -188,10 +191,16 @@ private fun saveTags(
 ) {
     scope.launch(Dispatchers.IO) {
         try {
-            updateMediaStore(context, song, title, artist, selectedImageUri)
+            val edits = LocalTrackMetadata.tagEdits(song.title, song.artist, title, artist)
+            updateMediaStore(context, song, edits, selectedImageUri)
+            var updated = edits.withFallback(LocalTrackMetadata(song.title, song.artist))
+            if (updated.title == null || updated.artist == null) {
+                val stored = LocalSongResolver.resolve(context, song.contentUri)
+                updated = updated.withFallback(LocalTrackMetadata(stored.title, stored.artist))
+            }
             withContext(Dispatchers.Main) {
                 LocalArtwork.invalidate(song)
-                viewModel.refreshEditedSong(song, title, artist)
+                viewModel.refreshEditedSong(song, updated.title ?: song.title, updated.artist.orEmpty())
 
                 // Notify system
                 val intent = Intent("com.lumen.audio.TAGS_UPDATED")
@@ -213,17 +222,22 @@ private fun saveTags(
     }
 }
 
-private fun updateMediaStore(context: Context, song: SongItem, title: String, artist: String, selectedImageUri: Uri?) {
+private fun updateMediaStore(context: Context, song: SongItem, edits: LocalTrackMetadata, selectedImageUri: Uri?) {
     val resolver: ContentResolver = context.contentResolver
     val values = ContentValues().apply {
-        put(MediaStore.Audio.Media.TITLE, title)
-        put(MediaStore.Audio.Media.ARTIST, artist)
+        edits.title?.let { put(MediaStore.Audio.Media.TITLE, it) }
+        edits.artist?.let { put(MediaStore.Audio.Media.ARTIST, it) }
     }
 
-    val uri = Uri.withAppendedPath(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, song.id.toString())
-    resolver.update(uri, values, null, null)
-
+    val uri = song.contentUri
+    val mediaRow = uri.authority == MediaStore.AUTHORITY
     val file = song.path?.let(::File)?.takeIf { it.isFile }
+    if (selectedImageUri != null && file == null) error("Unable to write cover art to this audio file")
+    if (mediaRow && selectedImageUri != null) {
+        // Opening for write requests scoped-storage consent even for an artwork-only edit.
+        resolver.openFileDescriptor(uri, "rw")?.close() ?: error("Unable to open this audio file for editing")
+    }
+    if (values.size() > 0 && mediaRow) resolver.update(uri, values, null, null)
     if (file != null) {
         // Camera images are sampled and encoded as bounded JPEG covers on the IO dispatcher.
         var artworkBytes: ByteArray? = null
@@ -232,15 +246,15 @@ private fun updateMediaStore(context: Context, song: SongItem, title: String, ar
             artworkBytes = encodeTagArtwork { resolver.openInputStream(selectedImageUri) }
         }
 
-        LocalAudioTagWriter.write(file, title, artist, artworkBytes = artworkBytes, artworkMimeType = artworkMimeType)
+        LocalAudioTagWriter.write(file, edits.title, edits.artist, artworkBytes = artworkBytes, artworkMimeType = artworkMimeType)
 
         android.media.MediaScannerConnection.scanFile(
             context,
             arrayOf(file.absolutePath),
             null
         ) { _, _ -> }
-    } else if (selectedImageUri != null) {
-        error("Unable to write cover art to this audio file")
+    } else if (values.size() > 0 && !mediaRow) {
+        error("Unable to write tags to this audio file")
     }
 }
 
@@ -475,8 +489,8 @@ private fun TagEditorScreen(
     onChangeCoverArt: () -> Unit,
     onDownloadCoverArt: (android.graphics.Bitmap?) -> Unit
 ) {
-    var title by remember { mutableStateOf(song.title) }
-    var artist by remember { mutableStateOf(song.artist) }
+    var title by remember(song.id) { mutableStateOf(LocalTrackMetadata.knownTitle(song.title).orEmpty()) }
+    var artist by remember(song.id) { mutableStateOf(ArtistCredit.known(song.artist).orEmpty()) }
     var album by remember { mutableStateOf(song.title) }
     var isSaving by remember { mutableStateOf(false) }
 

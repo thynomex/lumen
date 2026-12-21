@@ -53,7 +53,13 @@ class LyricsUpgradeTest {
     @Test fun circuitBreakerStopsRepeatedUnavailableProviderWithoutSleeping() {
         val calls = AtomicInteger()
         val router = ProviderRouter(listOf(provider("Unavailable") { calls.incrementAndGet(); null }), ConfidenceScorer(), ProviderStats())
-        try { repeat(5) { assertNull(router.searchAll(track, "en")) }; assertEquals(3, calls.get()) }
+        try {
+            repeat(5) { assertNull(router.searchAll(track, "en")) }
+            assertEquals(3, calls.get())
+            router.resetFailures()
+            assertNull(router.searchAll(track, "en"))
+            assertEquals(4, calls.get())
+        }
         finally { router.shutdown() }
     }
 }

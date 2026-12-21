@@ -34,9 +34,14 @@ target_compile_options(lumen_audio PRIVATE
 )
 
 target_link_options(lumen_audio PRIVATE
+    -flto
     -Wl,--gc-sections
     -Wl,-s
 )
+
+if(ANDROID_ABI STREQUAL "armeabi-v7a")
+    target_compile_options(lumen_audio PRIVATE -mfpu=neon)
+endif()
 
 # 5. Link Oboe, Android native audio/hardware, and logging
 target_link_libraries(lumen_audio PRIVATE

@@ -45,7 +45,80 @@ internal class PlaybackRequestState(
     }
 }
 
+internal enum class PlaybackFailureAction {
+    RETRY_SAME_TRACK,
+    SKIP_TRACK,
+    PAUSE
+}
+
+internal data class PlaybackFailureDecision(
+    val action: PlaybackFailureAction,
+    val delayMs: Long = 0L
+)
+
+/** Applies the legacy stream retry and consecutive-failure limits to service-owned playback. */
+internal class PlaybackFailurePolicy {
+    private var streamRetries = 0
+    private var consecutiveFailures = 0
+
+    fun onTrackSelected() {
+        streamRetries = 0
+    }
+
+    fun onPlaybackReady() {
+        streamRetries = 0
+        consecutiveFailures = 0
+    }
+
+    fun onStreamFailure(hasInternet: Boolean): PlaybackFailureDecision {
+        if (streamRetries < MAX_STREAM_RETRIES) {
+            streamRetries += 1
+            return PlaybackFailureDecision(PlaybackFailureAction.RETRY_SAME_TRACK)
+        }
+        streamRetries = 0
+        consecutiveFailures += 1
+        if (shouldPause(hasInternet, pauseAtThreeWhenOffline = true)) {
+            return PlaybackFailureDecision(PlaybackFailureAction.PAUSE)
+        }
+        return PlaybackFailureDecision(PlaybackFailureAction.SKIP_TRACK, skipDelayMs())
+    }
+
+    fun onResolutionFailure(): PlaybackFailureDecision {
+        consecutiveFailures += 1
+        if (consecutiveFailures >= RESOLUTION_FAILURE_LIMIT) {
+            return PlaybackFailureDecision(PlaybackFailureAction.PAUSE)
+        }
+        return PlaybackFailureDecision(PlaybackFailureAction.SKIP_TRACK, RESOLUTION_SKIP_DELAY_MS)
+    }
+
+    private fun shouldPause(hasInternet: Boolean, pauseAtThreeWhenOffline: Boolean): Boolean =
+        consecutiveFailures >= PLAYBACK_FAILURE_LIMIT ||
+            (pauseAtThreeWhenOffline && consecutiveFailures >= OFFLINE_FAILURE_LIMIT && !hasInternet)
+
+    private fun skipDelayMs(): Long = (BASE_SKIP_DELAY_MS * consecutiveFailures).coerceIn(
+        BASE_SKIP_DELAY_MS,
+        MAX_SKIP_DELAY_MS
+    )
+
+    private companion object {
+        const val MAX_STREAM_RETRIES = 2
+        const val OFFLINE_FAILURE_LIMIT = 3
+        const val PLAYBACK_FAILURE_LIMIT = 5
+        const val RESOLUTION_FAILURE_LIMIT = 3
+        const val BASE_SKIP_DELAY_MS = 400L
+        const val MAX_SKIP_DELAY_MS = 2_000L
+        const val RESOLUTION_SKIP_DELAY_MS = 600L
+    }
+}
+
 internal object PlaybackPolicy {
+    fun shouldResolveLosslessOnRetry(isRetry: Boolean): Boolean = !isRetry
+
+    fun previousWarmupIndex(currentIndex: Int): Int? = (currentIndex - 1).takeIf { it >= 0 }
+
+    fun mayWarmPreviousTrack(currentIndex: Int, unmetered: Boolean, offlineOnly: Boolean, dataSaver: Boolean): Boolean =
+        currentIndex > 0 && unmetered && !offlineOnly && !dataSaver
+
     fun isCurrentPreparation(
         requestGeneration: Long,
         currentGeneration: Long,
@@ -68,9 +141,9 @@ internal object PlaybackPolicy {
         if (!ready || !playWhenReady) return false
         if (!remote) return true
         val reserve = if (remainingDurationMs > 0) {
-            minOf(15_000L, remainingDurationMs)
+            minOf(3_000L, remainingDurationMs)
         } else {
-            15_000L
+            3_000L
         }
         return bufferedDurationMs >= reserve
     }

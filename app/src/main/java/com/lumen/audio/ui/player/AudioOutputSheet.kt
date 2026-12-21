@@ -32,6 +32,53 @@ import com.lumen.audio.service.automix.AutoMixUiState
 import com.lumen.audio.service.dac.DacSettings
 import com.lumen.audio.service.dac.NativeOboeEngine
 import com.lumen.audio.service.dac.UsbDacManager
+import com.lumen.audio.ui.theme.observeKey
+
+@Composable
+internal fun bitPerfectActive(): Boolean {
+    val prefs = LocalContext.current.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+    val route by UsbDacManager.state.collectAsStateWithLifecycle()
+    val bitPerfect by prefs.observeKey("dac_bit_perfect", false)
+    val mode by prefs.observeKey("playback_mode", "")
+    val nativeDsp by prefs.observeKey("native_dsp_mode", true)
+    return route.usb && (bitPerfect || mode == "BIT_PERFECT" || !nativeDsp)
+}
+
+@Composable
+internal fun DacConnectionBanner(modifier: Modifier = Modifier) {
+    val prefs = LocalContext.current.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+    val bannerEnabled by prefs.observeKey("dac_connection_banner", true)
+    val route by UsbDacManager.state.collectAsStateWithLifecycle()
+    var visible by remember { mutableStateOf(false) }
+    var inspecting by remember { mutableStateOf(false) }
+    LaunchedEffect(route.usb, route.device, bannerEnabled) {
+        visible = route.usb && bannerEnabled
+        if (visible) {
+            kotlinx.coroutines.delay(5_000L)
+            visible = false
+        }
+    }
+    androidx.compose.animation.AnimatedVisibility(visible && route.usb, modifier = modifier.padding(12.dp)) {
+        Surface(
+            onClick = { inspecting = true; visible = false },
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            shadowElevation = 8.dp
+        ) {
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Icon(Icons.Rounded.Usb, null)
+                Column(Modifier.weight(1f, fill = false)) {
+                    Text("USB DAC connected", style = MaterialTheme.typography.labelMedium)
+                    Text(route.device, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(route.output, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                Text("Inspect", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    }
+    if (inspecting) AudioOutputSheet { inspecting = false }
+}
 
 @Composable
 internal fun PlaybackEngineSettings(
@@ -65,8 +112,9 @@ internal fun PlaybackEngineSettings(
         else -> "Pause Playback"
     }
 
+    val bypass = bitPerfectActive()
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (crossfadeEnabled) SettingSwitch(
+        if (!bypass && crossfadeEnabled) SettingSwitch(
             "Intelligent crossfade", "Overlap tracks for up to four seconds.", automaticCrossfade, onAutomaticCrossfadeChange
         )
         // Multi-option Action on Disconnect picker (matching official 1.8.2)
@@ -114,9 +162,11 @@ internal fun PlaybackEngineSettings(
                 }
             }
         }
-        SettingSwitch(androidx.compose.ui.res.stringResource(com.lumen.audio.R.string.setting_automix),
+        if (bypass) {
+            Text("AutoMix is unavailable during bit-perfect playback.", style = MaterialTheme.typography.bodyMedium)
+        } else SettingSwitch(androidx.compose.ui.res.stringResource(com.lumen.audio.R.string.setting_automix),
             androidx.compose.ui.res.stringResource(com.lumen.audio.R.string.setting_automix_desc), autoMixEnabled, onAutoMixChange)
-        if (autoMixEnabled) {
+        if (!bypass && autoMixEnabled) {
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -480,6 +530,7 @@ internal fun AudioOutputSheet(onDismiss: () -> Unit) {
             }
 
             if (diagnostics) {
+                val context = LocalContext.current
                 val native = NativeOboeEngine
                 val decoders = listOfNotNull(
                     "E-AC-3".takeIf { spatial.hasEac3Decoder },
@@ -516,6 +567,32 @@ internal fun AudioOutputSheet(onDismiss: () -> Unit) {
                             else "${native.audioApi} • ${native.sharingMode} • ${native.actualSampleRate} Hz\n" +
                                 "${native.bufferSizeInFrames} frames • ${native.framesPerBurst}/burst • ${native.underflowCount} underruns"
                         )
+                        TextButton(onClick = {
+                            val report = buildString {
+                                appendLine("Lumen audio output diagnostics")
+                                appendLine("Track: ${route.track ?: "Idle"}")
+                                appendLine("Device: ${route.device}")
+                                route.usbHardware?.let { appendLine("USB: $it") }
+                                appendLine("Input: ${route.source ?: "Unavailable"}")
+                                route.provider?.let { appendLine("Source: $it") }
+                                appendLine("PCM: ${route.decoded ?: "Unavailable"}")
+                                appendLine("Output: ${route.output}")
+                                appendLine("DSP bypass: ${UsbDacManager.bypass}")
+                                if (route.rates.isNotEmpty()) appendLine("Rates (Hz): ${route.rates.joinToString()}")
+                                if (route.encodings.isNotEmpty()) appendLine("Encodings: ${route.encodings.joinToString()}")
+                                appendLine("Dolby decoders: ${decoders.joinToString().ifEmpty { "None" }}")
+                                appendLine("Spatial audio: $formattedSpatialMode")
+                                if (native.isStreamOpen) {
+                                    appendLine("Oboe: ${native.audioApi}, ${native.sharingMode}, ${native.actualSampleRate} Hz")
+                                    appendLine("Buffer: ${native.bufferSizeInFrames} frames, ${native.framesPerBurst}/burst")
+                                    appendLine("Underruns: ${native.underflowCount}")
+                                }
+                            }
+                            context.getSystemService(android.content.ClipboardManager::class.java)
+                                ?.setPrimaryClip(android.content.ClipData.newPlainText("Audio diagnostics", report))
+                            if (android.os.Build.VERSION.SDK_INT < 33)
+                                android.widget.Toast.makeText(context, "Diagnostics copied", android.widget.Toast.LENGTH_SHORT).show()
+                        }) { Text("Copy diagnostics") }
                     }
                 }
             }

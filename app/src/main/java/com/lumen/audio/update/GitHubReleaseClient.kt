@@ -72,4 +72,5 @@ internal fun compatibleApk(assets: Map<String, String>, abis: List<String>): Str
     }
     return apks["app-universal-release.apk"] ?: apks.entries.firstOrNull { it.key.contains("universal", ignoreCase = true) }?.value
         ?: apks["app-release.apk"]
+        ?: apks.entries.firstOrNull()?.value
 }

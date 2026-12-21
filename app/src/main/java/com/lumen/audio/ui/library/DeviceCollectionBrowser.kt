@@ -1,10 +1,12 @@
 package com.lumen.audio.ui.library
 
+import com.lumen.audio.model.ArtistCredit
 import android.os.Environment
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -75,9 +77,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
+internal enum class GroupOrder(val title: String) {
+    TITLE("Title"), ARTIST("Artist name"), COUNT("Song count"), PATH("Folder path")
+}
+
+internal fun orderedGroups(groups: Map<String, List<SongItem>>, order: GroupOrder, reverse: Boolean): List<String> {
+    val comparator = when (order) {
+        GroupOrder.COUNT -> compareBy<String> { groups.getValue(it).size }
+        GroupOrder.ARTIST -> compareBy { groups.getValue(it).firstOrNull()?.artist.orEmpty().lowercase() }
+        GroupOrder.PATH -> compareBy { it.lowercase() }
+        GroupOrder.TITLE -> compareBy { it.substringAfterLast('/').lowercase() }
+    }.thenBy { it.lowercase() }
+    return groups.keys.sortedWith(if (reverse) comparator.reversed() else comparator)
+}
+
 private enum class DeviceGroup(val label: String) { SONGS("SONGS"), ALBUMS("ALBUMS"), ARTISTS("ARTISTS"), FOLDERS("FOLDERS") }
 private enum class DeviceStorage(val label: String) { ALL("All Storage"), PHONE("Internal Phone Storage"), REMOVABLE("SD Card") }
-private data class DeviceGroups(val tracks: List<SongItem>, val groups: Map<String, List<SongItem>>)
+private data class DeviceGroups(val tracks: List<SongItem>, val groups: Map<String, List<SongItem>>, val titles: List<String>)
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -93,12 +109,45 @@ internal fun DeviceCollectionBrowser(
     var group by rememberSaveable { mutableStateOf(DeviceGroup.SONGS) }
     var storage by rememberSaveable { mutableStateOf(DeviceStorage.ALL) }
     var reverse by rememberSaveable { mutableStateOf(false) }
+    var albumOrder by rememberSaveable { mutableStateOf(GroupOrder.TITLE) }
+    var artistOrder by rememberSaveable { mutableStateOf(GroupOrder.TITLE) }
+    var folderOrder by rememberSaveable { mutableStateOf(GroupOrder.TITLE) }
+    val groupOrder = when (group) {
+        DeviceGroup.ALBUMS -> albumOrder
+        DeviceGroup.ARTISTS -> artistOrder
+        DeviceGroup.FOLDERS -> folderOrder
+        DeviceGroup.SONGS -> GroupOrder.TITLE
+    }
     var grid by rememberSaveable { mutableStateOf(false) }
     var folder by rememberSaveable(group, storage) { mutableStateOf<String?>(null) }
     var showStorageMenu by remember { mutableStateOf(false) }
     var showSortSheet by remember { mutableStateOf(false) }
     BackHandler(enabled = folder != null) { folder = null }
 
+    val browser by produceState<DeviceGroups?>(null, snapshot, group, storage, reverse, groupOrder, grid) {
+        value = null
+        if (group == DeviceGroup.SONGS && storage == DeviceStorage.ALL && !reverse && !grid) return@produceState
+        if (snapshot == null) return@produceState
+        value = withContext(Dispatchers.Default) {
+            val roots = if (storage == DeviceStorage.ALL) emptyList() else ContextCompat.getExternalFilesDirs(context, null)
+                .filterNotNull().filter { Environment.isExternalStorageRemovable(it) }.map { it.path.substringBefore("/Android/") + "/" }
+            val songs = snapshot.filteredSongs.let { source ->
+                if (storage == DeviceStorage.ALL) source else source.filter { song ->
+                    val removable = roots.any { root -> song.path?.startsWith(root) == true }
+                    removable == (storage == DeviceStorage.REMOVABLE)
+                }
+            }.let { if (reverse) it.asReversed() else it }
+            val groups = if (group == DeviceGroup.SONGS) emptyMap() else songs.groupBy { song ->
+                when (group) {
+                    DeviceGroup.ALBUMS -> song.albumName?.takeUnless { it.isBlank() || it == "<unknown>" } ?: "Unknown album"
+                    DeviceGroup.ARTISTS -> ArtistCredit.display(song.artist)
+                    DeviceGroup.FOLDERS -> song.path?.let { File(it).parent } ?: "Unknown folder"
+                    DeviceGroup.SONGS -> error("Songs have no group")
+                }
+            }
+            DeviceGroups(songs, groups, orderedGroups(groups, groupOrder, reverse))
+        }
+    }
     // 1. Pill Sub-Tabs: SONGS | ALBUMS | ARTISTS | FOLDERS
     Row(
         modifier = Modifier
@@ -152,7 +201,9 @@ internal fun DeviceCollectionBrowser(
     ) {
         Button(
             onClick = {
-                val allSongs = snapshot?.filteredSongs.orEmpty()
+                val allSongs = if (group == DeviceGroup.SONGS && storage == DeviceStorage.ALL)
+                    snapshot?.filteredSongs.orEmpty()
+                else folder?.let { browser?.groups?.get(it) } ?: browser?.tracks.orEmpty()
                 if (allSongs.isNotEmpty()) {
                     onPlay(allSongs.shuffled(), 0)
                 }
@@ -252,8 +303,30 @@ internal fun DeviceCollectionBrowser(
                     }
                 }
 
-                // SortOrder radio cards
-                if (selectedSortOrder != null && onSortOrderChange != null) {
+                if (group != DeviceGroup.SONGS && folder == null) {
+                    val orders = listOf(GroupOrder.TITLE, GroupOrder.COUNT) + when (group) {
+                        DeviceGroup.ALBUMS -> listOf(GroupOrder.ARTIST)
+                        DeviceGroup.FOLDERS -> listOf(GroupOrder.PATH)
+                        else -> emptyList()
+                    }
+                    orders.forEach { order ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                when (group) {
+                                    DeviceGroup.ALBUMS -> albumOrder = order
+                                    DeviceGroup.ARTISTS -> artistOrder = order
+                                    DeviceGroup.FOLDERS -> folderOrder = order
+                                    else -> Unit
+                                }
+                            }.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            RadioButton(selected = groupOrder == order, onClick = null)
+                            Text(if (group == DeviceGroup.ARTISTS && order == GroupOrder.TITLE) "Artist name" else order.title)
+                        }
+                    }
+                } else if (selectedSortOrder != null && onSortOrderChange != null) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         SortOrder.entries.forEach { order ->
                             val selected = selectedSortOrder == order
@@ -334,31 +407,8 @@ internal fun DeviceCollectionBrowser(
         indexedSongList()
         return
     }
-    val browser by produceState<DeviceGroups?>(null, snapshot, group, storage, reverse) {
-        value = null
-        if (snapshot == null) return@produceState
-        value = withContext(Dispatchers.Default) {
-            val roots = if (storage == DeviceStorage.ALL) emptyList() else ContextCompat.getExternalFilesDirs(context, null)
-                .filterNotNull().filter { Environment.isExternalStorageRemovable(it) }.map { it.path.substringBefore("/Android/") + "/" }
-            val songs = snapshot.filteredSongs.let { source ->
-                if (storage == DeviceStorage.ALL) source else source.filter { song ->
-                    val removable = roots.any { root -> song.path?.startsWith(root) == true }
-                    removable == (storage == DeviceStorage.REMOVABLE)
-                }
-            }.let { if (reverse) it.asReversed() else it }
-            val groups = if (group == DeviceGroup.SONGS) emptyMap() else songs.groupBy { song ->
-                when (group) {
-                    DeviceGroup.ALBUMS -> song.albumName?.takeUnless { it.isBlank() || it == "<unknown>" } ?: "Unknown album"
-                    DeviceGroup.ARTISTS -> song.artist
-                    DeviceGroup.FOLDERS -> song.path?.let { File(it).parent } ?: "Unknown folder"
-                    DeviceGroup.SONGS -> error("Songs have no group")
-                }
-            }
-            DeviceGroups(songs, groups)
-        }
-    }
     val current = browser ?: return
-    val titles = remember(current) { current.groups.keys.toList() }
+    val titles = current.titles
     val browsingGroups = group != DeviceGroup.SONGS && folder == null
     val tracks = folder?.let { current.groups[it].orEmpty() } ?: current.tracks
     val count = if (browsingGroups) titles.size else tracks.size
@@ -375,7 +425,7 @@ internal fun DeviceCollectionBrowser(
                 val groupTitle = if (browsingGroups) titles[index] else null
                 val song = groupTitle?.let { current.groups.getValue(it).first() } ?: tracks[index]
                 val title = groupTitle ?: song.title
-                val subtitle = groupTitle?.let { "${current.groups.getValue(it).size} tracks" } ?: song.artist
+                val subtitle = groupTitle?.let { "${current.groups.getValue(it).size} tracks" } ?: ArtistCredit.display(song.artist)
                 val click = Modifier.fillMaxWidth().combinedClickable(
                     onClick = { if (groupTitle != null) folder = groupTitle else onPlay(tracks, index) },
                     onLongClick = if (groupTitle == null) ({ actions.onCollectionLongClick(tracks, index) }) else null

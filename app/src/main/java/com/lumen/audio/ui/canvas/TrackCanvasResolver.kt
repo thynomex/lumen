@@ -20,20 +20,49 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.Locale
 
+internal data class CanvasSongQuery(val title: String, val artist: String) {
+    fun matches(candidateTitle: String, candidateArtist: String): Boolean =
+        title.equals(candidateTitle.trim(), true) && candidateArtist.split(',', '&').any { candidate ->
+            candidate.isNotBlank() && artist.split(',', '&').any { it.trim().equals(candidate.trim(), true) }
+        }
+
+    companion object {
+        private val production = """(?:official\s*)?(?:music\s*)?(?:video|mv|lyrics?|audio|visualizer|live|remaster(?:ed)?|version|edit|mix|remix)"""
+        private val decoration = Regex("""(?i)\s*(?:\[[^]]*]|\((?:$production|feat\.?|ft\.?|featuring|with)\b[^)]*\)|[-–—]\s*$production\b.*$)""")
+        private val collaboration = Regex("""(?i)\s*(?:[,;&]|\s+x\s+|\b(?:feat|ft|featuring|with)\b\.?)\s*""")
+        private val spaces = Regex("""\s+""")
+
+        fun candidates(rawTitle: String, rawArtist: String): List<CanvasSongQuery> {
+            val title = rawTitle.trim()
+            val artist = rawArtist.trim()
+            val cleanTitle = title.replace(decoration, "").replace(spaces, " ").trim(' ', '-')
+            val primary = artist.split(collaboration, limit = 2).first().replace(spaces, " ").trim()
+            return listOf(CanvasSongQuery(cleanTitle, primary), CanvasSongQuery(title, primary),
+                CanvasSongQuery(cleanTitle, artist), CanvasSongQuery(title, artist))
+                .distinct().filter { it.title.isNotBlank() && it.artist.isNotBlank() }
+        }
+    }
+}
+
+internal fun trackCanvasCacheKey(song: SongItem, order: String): String =
+    listOf(song.videoId ?: song.id, song.title, song.artist, song.albumId, song.albumName?.trim().orEmpty(), order)
+        .joinToString("|")
+
 internal class TrackCanvasResolver(private val app: Application) {
     private val cache = CanvasMediaCache.metadata(app)
     private val spotify by lazy { SpotifyRuntime.get(app).auth }
 
     suspend fun resolve(song: SongItem, order: String, offline: Boolean = false): String? = withContext(Dispatchers.IO) {
-        val key = listOf(song.videoId ?: song.id, song.title, song.artist, order).joinToString("|")
+        val key = trackCanvasCacheKey(song, order)
         if (offline) return@withContext cache.offline(key)
         cache.get(key)?.let { return@withContext it.canvasUrl }
         val providers = (order.split(',') + listOf("spotify", "apple_music")).distinct()
-        for (provider in providers) {
+        val queries = CanvasSongQuery.candidates(song.title, song.artist)
+        for (query in queries) for (provider in providers) {
             val url = try {
                 when (provider) {
-                    "spotify" -> spotifyCanvas(song)
-                    "apple_music" -> appleCanvas(song)
+                    "spotify" -> spotifyCanvas(query)
+                    "apple_music" -> appleCanvas(query)
                     else -> null
                 }
             } catch (cancelled: CancellationException) {
@@ -46,14 +75,28 @@ internal class TrackCanvasResolver(private val app: Application) {
                 return@withContext url
             }
         }
+        val album = song.albumName?.trim().orEmpty()
+        if (album.isNotEmpty() && song.artist.isNotBlank()) {
+            val details = DetailCanvasResolver(app, this@TrackCanvasResolver)
+            for (creator in (listOf(song.artist) + queries.map { it.artist }).distinct()) {
+                val detail = CanvasDetail(CanvasEntity.ALBUM, song.albumId.toString(), album, creator)
+                val url = try { details.apple(detail) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+                if (CanvasNetworkPolicy.url(url) != null) {
+                    cache.store(key, url)
+                    return@withContext url
+                }
+            }
+        }
         cache.store(key, null)
         null
     }
 
-    private suspend fun spotifyCanvas(song: SongItem): String? {
+    private suspend fun spotifyCanvas(song: CanvasSongQuery): String? {
         spotify.restoreSession() ?: return null
         val api = SpotifyApiClient(spotify, clientTokenProvider = SpotifyRuntime::peekWebClientToken)
-        val track = api.search("${song.title} ${song.artist}").firstOrNull { match(song, it.title, it.artist) } ?: return null
+        val track = api.search("${song.title} ${song.artist}").firstOrNull { song.matches(it.title, it.artist) } ?: return null
         return spotifyCanvasByTrack(track.id)
     }
 
@@ -69,14 +112,14 @@ internal class TrackCanvasResolver(private val app: Application) {
         return canvasFromProto(response)
     }
 
-    private suspend fun appleCanvas(song: SongItem): String? {
+    private suspend fun appleCanvas(song: CanvasSongQuery): String? {
         val catalog = "https://itunes.apple.com/search".toHttpUrl().newBuilder()
             .addQueryParameter("term", "${song.artist} ${song.title}")
             .addQueryParameter("entity", "song").addQueryParameter("limit", "8").build()
         val items = fetch(Request.Builder().url(catalog).build(), 128 * 1024)
             ?.let { JSONObject(it.decodeToString()).optJSONArray("results") } ?: return null
         val track = (0 until items.length()).mapNotNull { items.optJSONObject(it) }.firstOrNull {
-            match(song, it.optString("trackName"), it.optString("artistName"))
+            song.matches(it.optString("trackName"), it.optString("artistName"))
         } ?: return null
         val album = track.optLong("collectionId").takeIf { it > 0 } ?: return null
         val token = BuildConfig.APPLE_MUSIC_DEVELOPER_TOKEN
@@ -95,11 +138,6 @@ internal class TrackCanvasResolver(private val app: Application) {
         val html = fetch(Request.Builder().url(page).build(), 3 * 1024 * 1024)?.decodeToString() ?: return null
         return appleMotionUrl.find(html.replace("\\/", "/"))?.value?.replace("&amp;", "&")
     }
-
-    private fun match(song: SongItem, title: String, artist: String): Boolean =
-        song.title.trim().equals(title.trim(), true) && artist.split(',', '&').any { candidate ->
-            song.artist.split(',', '&').any { it.trim().equals(candidate.trim(), true) }
-        }
 
     internal suspend fun fetch(request: Request, limit: Int): ByteArray? = suspendCancellableCoroutine { cont ->
         val call = CanvasNetworkPolicy.client.newCall(request)

@@ -13,3 +13,6 @@ internal fun homeSectionLayout(section: HomeSection): HomeSectionLayout = when {
     section.items.isNotEmpty() && section.items.all { it is SearchItem.Song } -> HomeSectionLayout.SONG_COLUMNS
     else -> HomeSectionLayout.CAROUSEL
 }
+
+internal fun prioritizeSpotify(preference: String?, youtubeConnected: Boolean, spotifyConnected: Boolean): Boolean =
+    if (youtubeConnected != spotifyConnected) spotifyConnected else preference == "spotify"

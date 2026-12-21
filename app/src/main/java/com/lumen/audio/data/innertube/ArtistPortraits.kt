@@ -1,6 +1,7 @@
 package com.lumen.audio.data.innertube
 
 import android.content.Context
+import com.lumen.audio.model.ArtistCredit
 import com.lumen.audio.data.personalization.ContentFilterStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -18,8 +19,7 @@ internal object ArtistPortraits {
     private val creditsSeparator = Regex("""\s+(?:feat\.?|ft\.?)\s+|,\s*|\s+/\s+""", RegexOption.IGNORE_CASE)
 
     suspend fun resolve(context: Context, artist: String, allowNetwork: Boolean = true): String? = withContext(Dispatchers.IO) {
-        val fullName = artist.trim()
-        if (fullName.isEmpty()) return@withContext null
+        val fullName = ArtistCredit.known(artist) ?: return@withContext null
         val key = fullName.lowercase(Locale.ROOT)
         val prefs = context.getSharedPreferences("artist_portraits", Context.MODE_PRIVATE)
         locks[(key.hashCode() and Int.MAX_VALUE) % locks.size].withLock {

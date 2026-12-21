@@ -15,6 +15,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lumen.audio.data.db.MusicDatabase
+import com.lumen.audio.data.innertube.PlayerArtistSource
+import com.lumen.audio.data.innertube.PlayerResult
 import com.lumen.audio.model.SongItem
 import com.lumen.audio.viewmodel.PlaybackRestoreSnapshot
 import com.lumen.audio.viewmodel.PlayerSharedViewModel
@@ -226,6 +228,85 @@ class PlaybackRestoreTest {
             assertEquals(saved.id, replacement.currentSong.value?.id)
             assertEquals(1_250L, service.getPlayerInstance().currentPosition)
             assertFalse(service.getPlayerInstance().playWhenReady)
+        }
+    }
+
+    @Test fun externalMetadataAndWarmHandoffKeepTheServiceSelectionAndPosition() {
+        val vm = main { newViewModel() }
+        val previous = song(981, first)
+        val external = song(982, second).withMetadata("External title", "Performer feat. Guest")
+        main {
+            vm.audioService = service
+            vm.setSongList(listOf(previous))
+            vm.setCurrentSong(previous)
+            service.loadAudio(external.contentUri, 1500, external)
+        }
+        await("External media should prepare paused") { service.player.playbackState == Player.STATE_READY }
+        main {
+            assertEquals(external.id.toString(), service.player.currentMediaItem!!.mediaId)
+            assertEquals("External title", service.player.currentMediaItem!!.mediaMetadata.title)
+            assertEquals("Performer feat. Guest", service.player.currentMediaItem!!.mediaMetadata.artist)
+            assertEquals(external.id, vm.currentSong.value?.id)
+            // An older activity snapshot and an artwork refresh cannot replace this selection's credit.
+            vm.setCurrentSong(previous)
+            service.setSongMetadataForSong(external.withMetadata(artist = "Unknown artist"))
+            assertTrue(vm.adoptServiceSelection(service, external))
+            assertEquals(listOf(previous.id, external.id), vm.songList.value.map { it.id })
+            assertEquals(1, vm.currentSongIndex.value)
+            assertEquals("Performer feat. Guest", vm.currentSong.value?.artist)
+            assertEquals(1500L, service.player.currentPosition)
+            assertEquals(1500, vm.currentPosition.value)
+            assertFalse(service.player.playWhenReady)
+        }
+    }
+
+    @Test fun playSongRepairsQueuedDuplicatesAndStartsThePreferredOccurrence() {
+        val vm = main { newViewModel() }
+        val unresolved = song(991, first).withMetadata(artist = " Unknown artist ")
+        val other = song(992, second)
+        val fresh = unresolved.withMetadata(artist = "Recovered artist")
+        main {
+            vm.audioService = service
+            vm.setSongList(listOf(unresolved, other, unresolved))
+            vm.updateSongIndexOnly(2)
+            vm.playSong(fresh)
+        }
+        await("The repaired queued occurrence should start") { service.player.playbackState == Player.STATE_READY }
+        main {
+            assertEquals(listOf(unresolved.id, other.id, unresolved.id), vm.songList.value.map { it.id })
+            assertEquals(listOf("Recovered artist", other.artist, "Recovered artist"), vm.songList.value.map { it.artist })
+            assertEquals(2, vm.currentSongIndex.value)
+            assertEquals("Recovered artist", service.player.currentMediaItem!!.mediaMetadata.artist)
+        }
+    }
+
+    @Test fun delayedEngagementRepairsUseOnlyVerifiedCreditsForTheStillSelectedVideo() = runBlocking {
+        val selected = SongItem.createOnlineSong("first-video", "Song", null, null, 1000, null)
+        val next = SongItem.createOnlineSong("next-video", "Next", null, null, 1000, null)
+        val vm = main { newViewModel().apply {
+            setSongList(listOf(selected, next, selected))
+            setCurrentSong(selected)
+        } }
+        val result = PlayerResult("first-video", "Song", "Channel", null, 1000, emptyList(),
+            artistSource = PlayerArtistSource.UPLOADER)
+        vm.repairEngagementArtist(selected, result)
+        vm.repairEngagementArtist(selected, result.copy(artistSource = PlayerArtistSource.OWNER))
+        vm.repairEngagementArtist(selected, result.copy(videoId = "wrong-video", artistSource = PlayerArtistSource.MUSIC))
+        main {
+            assertSame(selected, vm.currentSong.value)
+            assertEquals(listOf("", "", ""), vm.songList.value.map { it.artist })
+            vm.setCurrentSong(next)
+        }
+        val verified = result.copy(artist = "Performer", artistSource = PlayerArtistSource.CATALOG)
+        vm.repairEngagementArtist(selected, verified)
+        main {
+            assertEquals(listOf("", "", ""), vm.songList.value.map { it.artist })
+            vm.setCurrentSong(selected)
+        }
+        vm.repairEngagementArtist(selected, verified)
+        main {
+            assertEquals("Performer", vm.currentSong.value?.artist)
+            assertEquals(listOf("Performer", "", "Performer"), vm.songList.value.map { it.artist })
         }
     }
 

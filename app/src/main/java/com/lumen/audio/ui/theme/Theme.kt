@@ -1,5 +1,3 @@
-@file:Suppress("UNCHECKED_CAST")
-
 package com.lumen.audio.ui.theme
 
 import android.app.Activity
@@ -15,45 +13,71 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import androidx.core.view.WindowCompat
 import androidx.core.view.WindowCompat.getInsetsController
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lumen.audio.ui.SharedDrawClock
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import java.util.WeakHashMap
+
+private class AppSettingsStateStore(private val preferences: SharedPreferences) {
+    private data class EntryKey(val key: String, val defaultValue: Any?)
+    private val entries = mutableMapOf<EntryKey, MutableStateFlow<Any?>>()
+
+    private val listener = SharedPreferences.OnSharedPreferenceChangeListener { changedPreferences, changedKey ->
+        synchronized(entries) {
+            if (changedKey == null) {
+                entries.forEach { (entryKey, flow) -> flow.value = changedPreferences.readValue(entryKey.key, entryKey.defaultValue) }
+            } else {
+                entries.forEach { (entryKey, flow) ->
+                    if (entryKey.key == changedKey) {
+                        flow.value = changedPreferences.readValue(changedKey, entryKey.defaultValue)
+                    }
+                }
+            }
+        }
+    }
+
+    init { preferences.registerOnSharedPreferenceChangeListener(listener) }
+
+    @Suppress("UNCHECKED_CAST")
+    fun <T> state(key: String, defaultValue: T): StateFlow<T> = synchronized(entries) {
+        val entryKey = EntryKey(key, defaultValue)
+        val flow = entries.getOrPut(entryKey) {
+            MutableStateFlow(preferences.readValue(key, defaultValue))
+        }
+        flow.value = preferences.readValue(key, defaultValue)
+        flow as StateFlow<T>
+    }
+}
+
+private val settingsStores = WeakHashMap<SharedPreferences, AppSettingsStateStore>()
+
+private fun SharedPreferences.appSettingsStateStore(): AppSettingsStateStore = synchronized(settingsStores) {
+    settingsStores.getOrPut(this) { AppSettingsStateStore(this) }
+}
+
+private fun SharedPreferences.readValue(key: String, defaultValue: Any?): Any? = when (defaultValue) {
+    is Boolean -> getBoolean(key, defaultValue)
+    is String -> getString(key, defaultValue)
+    is Float -> getFloat(key, defaultValue)
+    is Int -> getInt(key, defaultValue)
+    is Long -> getLong(key, defaultValue)
+    else -> defaultValue
+}
 
 @Composable
 fun <T> SharedPreferences.observeKey(key: String, defaultValue: T): State<T> {
-    fun SharedPreferences.readValue(): T = when (defaultValue) {
-        is Boolean -> getBoolean(key, defaultValue) as T
-        is String -> getString(key, defaultValue) as T
-        is Float -> getFloat(key, defaultValue) as T
-        is Int -> getInt(key, defaultValue) as T
-        is Long -> getLong(key, defaultValue) as T
-        else -> defaultValue
-    }
-    val state = remember(this, key, defaultValue) { mutableStateOf(readValue()) }
-    DisposableEffect(this, key, defaultValue) {
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, changedKey ->
-            if (changedKey == key || changedKey == null) {
-                state.value = prefs.readValue()
-            }
-        }
-        registerOnSharedPreferenceChangeListener(listener)
-        // Close the gap between the initial read and listener registration.
-        state.value = readValue()
-        onDispose {
-            unregisterOnSharedPreferenceChangeListener(listener)
-        }
-    }
-    return state
+    val flow = remember(this, key, defaultValue) { appSettingsStateStore().state(key, defaultValue) }
+    return flow.collectAsStateWithLifecycle()
 }
 
 /**
@@ -75,7 +99,7 @@ fun LumenTheme(
         context.getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE)
     }
     val amoledEnabled by prefs.observeKey("amoled_black", false)
-    val albumArtThemeEnabled by prefs.observeKey("dynamic_album_theme", false)
+    val albumArtThemeEnabled by prefs.observeKey("dynamic_album_theme", true)
 
     val themeAlbumColor = dynamicAlbumColor.takeIf { albumArtThemeEnabled }
     val colorScheme = remember(context, darkTheme, amoledEnabled, themeAlbumColor) {
@@ -245,7 +269,7 @@ fun LumenTheme(
 
     val view = LocalView.current
     if (!view.isInEditMode) {
-        SideEffect {
+        LaunchedEffect(darkTheme) {
             val activity = view.context.findActivity()
             activity?.window?.let { window ->
                 window.statusBarColor = android.graphics.Color.TRANSPARENT

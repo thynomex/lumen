@@ -22,7 +22,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -150,7 +150,8 @@ internal fun SyncedLyricsCompose(
     onToggleRomanizationDisplay: (() -> Unit)? = null,
     selectionMode: Boolean = false,
     selectedLineIndices: Set<Int> = emptySet(),
-    onLineSelected: (Int) -> Unit = {}
+    onLineSelected: (Int) -> Unit = {},
+    onLineLongPress: ((Int) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val qol = rememberLyricsQolState(context)
@@ -165,14 +166,19 @@ internal fun SyncedLyricsCompose(
     val adjustedPosition = remember(resolvedKey) {
         { (rawPosition.value().toLong() + offsetState.value).coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt() }
     }
+    // The explicit screen override is used by callers that expose the feature,
+    // while the persisted QOL preference controls the normal lyrics screen.
+    // Most importantly, do not invoke Kuromoji when both switches are off.
     val showRomanization = romanizationEnabled || qol.romanizationEnabled
     val romanizationDisplay = qol.romanizationDisplay
     // Pre-compute romanization once per script config (Spicy Lyrics RomanizedRowsShown approach)
     // so toggling Romanize opens/closes rows smoothly in place without re-running transliteration.
-    val romanizedLines by androidx.compose.runtime.produceState(lyrics, lyrics, qol) {
+    val romanizedLines by androidx.compose.runtime.produceState(lyrics, lyrics, qol, showRomanization) {
         value = lyrics
-        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            LyricsRomanizer.romanizeLines(lyrics, qol.copy(romanizationEnabled = true))
+        if (showRomanization) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                LyricsRomanizer.romanizeLines(lyrics, qol.copy(romanizationEnabled = true))
+            }
         }
     }
     val primaryAgent = remember(lyrics) { lyrics.firstNotNullOfOrNull { it.agent } }
@@ -317,6 +323,9 @@ internal fun SyncedLyricsCompose(
                             visualStyle = qol.visualStyle,
                             reading = dragging || selectionMode,
                             fadePreviousLines = qol.fadePreviousLines,
+                            onLongClick = onLineLongPress?.let { select ->
+                                { onInteraction(); select(item.originalIndex) }
+                            },
                             onClick = {
                                 onInteraction()
                                 if (selectionMode) onLineSelected(item.originalIndex) else onSeekTo(
@@ -376,6 +385,7 @@ private fun LyricLineItem(
     contentColor: Color,
     accentColor: Color,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     secondaryAgent: Boolean = false,
     showRomanization: Boolean = false,
     romanizationDisplay: com.lumen.audio.data.lyrics.RomanizationDisplayMode = com.lumen.audio.data.lyrics.RomanizationDisplayMode.UNDER_LINE,
@@ -471,9 +481,11 @@ private fun LyricLineItem(
 
     val commonModifier = Modifier
         .fillMaxWidth()
-        .clickable(
+        .combinedClickable(
             interactionSource = remember { MutableInteractionSource() },
             indication = null,
+            onLongClick = onLongClick,
+            onLongClickLabel = "Share lyric",
             onClick = onClick
         )
         .padding(start = if (line.isBackground) 42.dp else 26.dp, end = 24.dp, top = 15.dp, bottom = 15.dp)

@@ -13,7 +13,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
-import android.provider.OpenableColumns
 import android.util.Log
 import android.view.View
 import androidx.activity.compose.setContent
@@ -28,10 +27,12 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.ui.layout.onGloballyPositioned
+import com.lumen.audio.ui.components.navigationEnter
+import com.lumen.audio.ui.components.navigationExit
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -47,15 +48,15 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
@@ -75,6 +76,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.lumen.audio.model.SongItem
+import com.lumen.audio.model.ArtistCredit
+import com.lumen.audio.util.LocalSongResolver
 import com.lumen.audio.service.AudioPlaybackService
 import com.lumen.audio.ui.EffectsScreenEntryPoint
 import com.lumen.audio.ui.PlayerBottomSheetCompose
@@ -94,6 +97,9 @@ import com.lumen.audio.viewmodel.ExploreViewModel
 import com.lumen.audio.viewmodel.PlayerSharedViewModel
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -104,14 +110,26 @@ class MainActivity : AppCompatActivity() {
     private val exploreViewModel: ExploreViewModel by viewModels()
 
     private var navController: NavController? = null
+    private var popFrom = -1
+
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+            popFrom = if (event.x > window.decorView.width / 2f) 1 else -1
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
     private var previousDestination = "explore"
     private var isNavigating = false
 
     var audioService: AudioPlaybackService? = null
     var isServiceBound = false
     private var serviceBindingRequested = false
+    private var externalPlaybackJob: Job? = null
     private var firstFrameDrawn = false
     private var deferredStartupDone = false
+    @Volatile private var systemBarsConfigured = false
+    private var configuredDarkTheme: Boolean? = null
     lateinit var updateManager: UpdateManager
 
     var isBottomNavVisible by mutableStateOf(true)
@@ -147,7 +165,7 @@ class MainActivity : AppCompatActivity() {
 
         override fun onBindingDied(name: ComponentName?) {
             releaseServiceBinding()
-            if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) startAudioService()
+            if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) ensureServiceRunning()
         }
 
         override fun onNullBinding(name: ComponentName?) {
@@ -162,10 +180,9 @@ class MainActivity : AppCompatActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         updateManager = UpdateManager(this)
-        com.lumen.audio.update.UpdateCheckWorker.schedulePeriodicCheck(this)
-
-        setupSystemBars()
-        playerViewModel.onRequestAudioServiceBind = { startAudioService() }
+        playerViewModel.onRequestAudioServiceBind = {
+            if (firstFrameDrawn || isExternalPlaybackIntent(intent)) startAudioService()
+        }
 
         // The ViewModel restores playback once in its own initialization.
         // Permissions are now handled in Onboarding Screen
@@ -183,7 +200,7 @@ class MainActivity : AppCompatActivity() {
                 setupSystemBars(isDarkTheme)
             }
 
-            val albumArtThemeEnabled by prefs.observeKey("dynamic_album_theme", false)
+            val albumArtThemeEnabled by prefs.observeKey("dynamic_album_theme", true)
             val dynamicAlbumColor = if (albumArtThemeEnabled) {
                 val currentSongMetadata by playerViewModel.currentSongSnapshot.collectAsStateWithLifecycle()
                 val dynamicThemeSeed by playerViewModel.dynamicThemeSeed.collectAsStateWithLifecycle()
@@ -197,11 +214,7 @@ class MainActivity : AppCompatActivity() {
                 val hideNavLabels by prefs.observeKey("hide_nav_labels", false)
                 val dynamicNavStyle by prefs.observeKey("dynamic_nav_style", false)
                 val legacyOptics by prefs.observeKey("nav_bar_blur_option", "blur")
-                val glassQualityPref by prefs.observeKey("glass_quality", when (legacyOptics) {
-                    "liquid" -> "liquid"
-                    "solid", "none" -> "off"
-                    else -> "balanced"
-                })
+                val glassQualityPref by prefs.observeKey("glass_quality", com.lumen.audio.ui.player.PlayerAppearancePrefs.legacyGlassQuality(legacyOptics))
                 val navStyle by prefs.observeKey("nav_style", "")
                 val slideOnScroll by prefs.observeKey("slide_nav_on_scroll", true)
                 val tabBlur by prefs.observeKey("tab_switch_blur", false)
@@ -212,22 +225,11 @@ class MainActivity : AppCompatActivity() {
                     else -> com.lumen.audio.ui.theme.GlassQuality.Balanced
                 }
                 val adaptiveInfo = com.lumen.audio.ui.components.rememberSpatialAdaptiveInfo()
-                val floating = when (navStyle) {
-                    "docked" -> false
-                    "floating" -> true
-                    else -> glassQuality != com.lumen.audio.ui.theme.GlassQuality.Off
-                }
+                val floating = com.lumen.audio.ui.components.GlassNavigationDefaults.isFloating(navStyle, glassQualityPref)
                 val glass = com.lumen.audio.ui.components.rememberNavigationGlass(glassQuality, floating)
                 val hasSeenOnboarding by prefs.observeKey("has_seen_onboarding_1_8", false)
 
-                val navDestinations = remember {
-                    listOf(
-                        com.lumen.audio.ui.components.GlassNavDestination("explore", "Explore", R.drawable.ic_explore),
-                        com.lumen.audio.ui.components.GlassNavDestination("library", "Library", R.drawable.ic_library_music),
-                        com.lumen.audio.ui.components.GlassNavDestination("effects", "Effects", R.drawable.ic_equalizer),
-                        com.lumen.audio.ui.components.GlassNavDestination("settings", "Settings", R.drawable.ic_settings)
-                    )
-                }
+                val navDestinations = com.lumen.audio.ui.components.GlassNavigationDefaults.destinations
                 val topLevelRoutes = remember { setOf("explore", "spotify", "library", "effects", "settings") }
 
                 val currentNavController = rememberNavController()
@@ -268,15 +270,32 @@ class MainActivity : AppCompatActivity() {
                 }
                 val showTopLevelNav = currentRoute in topLevelRoutes && !isInSettingsSubScreen
                 val webViewRoutes = remember { setOf("spotify_login", "google_signin") }
+                val density = LocalDensity.current
                 val transitionBlur = remember { androidx.compose.animation.core.Animatable(0f) }
+                val transitionBlurRadius = remember { mutableStateOf<Float?>(null) }
+                val playerExpansionFractionState = playerViewModel.playerExpansionFraction.collectAsStateWithLifecycle()
+                val isPlayerCollapsed by remember(playerExpansionFractionState) {
+                    derivedStateOf { playerExpansionFractionState.value < 0.1f }
+                }
                 val reducedMotion = com.lumen.audio.ui.components.rememberReducedMotion()
                 LaunchedEffect(currentRoute, tabBlur, routeBlur, reducedMotion) {
+                    if (Build.VERSION.SDK_INT < 31 || currentRoute in webViewRoutes) {
+                        transitionBlur.snapTo(0f)
+                        transitionBlurRadius.value = null
+                        return@LaunchedEffect
+                    }
                     if (!reducedMotion && currentRoute != null && currentRoute !in webViewRoutes && (if (showTopLevelNav) tabBlur else routeBlur)) {
                         transitionBlur.snapTo(9f)
                         transitionBlur.animateTo(0f, tween(220))
                     } else transitionBlur.snapTo(0f)
                 }
-
+                LaunchedEffect(transitionBlur, currentRoute, webViewRoutes) {
+                    snapshotFlow { transitionBlur.value }.collect { blur ->
+                        transitionBlurRadius.value = blur.takeIf {
+                            Build.VERSION.SDK_INT >= 31 && currentRoute !in webViewRoutes && it >= 0.5f
+                        }
+                    }
+                }
                 androidx.compose.runtime.CompositionLocalProvider(
                     com.lumen.audio.ui.theme.LocalAppHazeState provides glass.hazeState,
                     com.lumen.audio.ui.theme.LocalAppBackdrop provides glass.backdrop
@@ -285,19 +304,20 @@ class MainActivity : AppCompatActivity() {
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
                     bottomBar = {
                         if (adaptiveInfo.useNavigationRail) {
-                            LaunchedEffect(Unit) {
-                                playerViewModel.setBottomNavHeight(0f)
-                                playerViewModel.setBottomNavTranslationY(0f)
-                            }
+                            playerViewModel.setBottomNavHeight(0f)
                         } else {
                             val density = LocalDensity.current
                             val navigationBarsHeightPx = WindowInsets.navigationBars.getBottom(density).toFloat()
-                            val bottomNavHeight = if (floating) 72.dp else 80.dp
+                            val connection by com.lumen.audio.util.rememberConnectionStatus()
+                            val bannerHeight by animateDpAsState(
+                                if (showTopLevelNav && connection != com.lumen.audio.util.ConnectionStatus.Hidden) 26.dp else 0.dp,
+                                label = "Network status height"
+                            )
+                            val bottomNavHeight = (if (floating) 72.dp else 80.dp) + bannerHeight
                             val bottomNavHeightPx = with(density) { bottomNavHeight.toPx() }
                             val totalSlideDistPx = bottomNavHeightPx + navigationBarsHeightPx
 
-                            val playerExpansionFractionState = playerViewModel.playerExpansionFraction.collectAsState()
-
+                            val bottomNavTranslationY = remember { mutableFloatStateOf(0f) }
                             val baseTargetTranslation = if (showTopLevelNav && (isBottomNavVisible || !slideOnScroll)) 0f else totalSlideDistPx
 
                             val animatedBaseTranslationState = animateFloatAsState(
@@ -308,71 +328,84 @@ class MainActivity : AppCompatActivity() {
                                 ),
                                 label = "BottomNavTranslationY"
                             )
-
-                            LaunchedEffect(totalSlideDistPx) {
+                            LaunchedEffect(animatedBaseTranslationState, playerExpansionFractionState, totalSlideDistPx) {
                                 snapshotFlow {
-                                    val currentBase = animatedBaseTranslationState.value
-                                    val currentFraction = playerExpansionFractionState.value
-                                    (currentBase + (totalSlideDistPx * currentFraction)).coerceAtMost(totalSlideDistPx)
-                                }.collect { translationY ->
-                                    playerViewModel.setBottomNavTranslationY(translationY)
+                                    (animatedBaseTranslationState.value + totalSlideDistPx * playerExpansionFractionState.value)
+                                        .coerceIn(0f, totalSlideDistPx.coerceAtLeast(0f))
+                                }.collect { translation ->
+                                    bottomNavTranslationY.floatValue = translation
+                                    // The player sheet still consumes this ViewModel value for its
+                                    // content offset. Keep it synchronized while nav rendering uses
+                                    // the local state directly without recomposing the activity.
+                                    playerViewModel.setBottomNavTranslationY(translation)
                                 }
                             }
 
-                            if (floating) {
-                                com.lumen.audio.ui.components.GlassFloatingNavBar(
-                                    selectedRoute = currentRoute,
-                                    onNavigate = navigateTopLevel,
-                                    destinations = navDestinations,
-                                    quality = glassQuality,
-                                    optics = glass.bar,
-                                    isDark = isDarkTheme,
-                                    showLabels = true,
-                                    translationY = { animatedBaseTranslationState.value },
-                                    playerExpansionFraction = { playerExpansionFractionState.value },
-                                    slideDistancePx = totalSlideDistPx,
-                                    onSearchClick = {
-                                        exploreViewModel.resetToHome()
-                                        exploreViewModel.requestOpenSearch()
-                                        navigateTopLevel("explore")
-                                    },
-                                    modifier = Modifier.onGloballyPositioned { coordinates ->
-                                        playerViewModel.setBottomNavHeight(coordinates.size.height.toFloat())
-                                    }
-                                )
-                            } else {
-                                val navBarHeight by animateDpAsState(if (dynamicNavStyle) 64.dp else 80.dp, label = "navBarHeight")
-                                val navIconSize by animateDpAsState(if (dynamicNavStyle) 34.dp else 26.dp, label = "navIconSize")
-                                val navElevation by animateDpAsState(if (dynamicNavStyle) 8.dp else 3.dp, label = "navElevation")
-                                val bottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-
-                                NavigationBar(
-                                    modifier = Modifier
-                                        .graphicsLayer {
-                                            val currentBase = animatedBaseTranslationState.value
-                                            val currentFraction = playerExpansionFractionState.value
-                                            val translationY = (currentBase + (totalSlideDistPx * currentFraction)).coerceAtMost(totalSlideDistPx)
-                                            this.translationY = translationY
-                                            this.alpha = if (translationY >= totalSlideDistPx - 1f) 0f else 1f
-                                        }
-                                        .height(navBarHeight + bottomPadding)
-                                        .then(glass.bar).onGloballyPositioned { coordinates ->
-                                            val height = coordinates.size.height.toFloat()
-                                            playerViewModel.setBottomNavHeight(height)
+                            Box {
+                                if (floating) {
+                                    val scrolled by exploreViewModel.isExploreScrolledDown.collectAsStateWithLifecycle()
+                                    val returnToTop = currentRoute == "explore" && scrolled
+                                    com.lumen.audio.ui.components.GlassFloatingNavBar(
+                                        selectedRoute = currentRoute,
+                                        onNavigate = navigateTopLevel,
+                                        destinations = navDestinations,
+                                        quality = glassQuality,
+                                        optics = glass.bar,
+                                        reduceMotionPref = reducedMotion,
+                                        isDark = isDarkTheme,
+                                        translationY = { bottomNavTranslationY.floatValue },
+                                        playerExpansionFraction = { 0f },
+                                        slideDistancePx = totalSlideDistPx,
+                                        scrollToTop = returnToTop,
+                                        onSearchClick = {
+                                            if (returnToTop) exploreViewModel.requestScrollToTop()
+                                            else {
+                                                exploreViewModel.resetToHome()
+                                                exploreViewModel.requestOpenSearch()
+                                                navigateTopLevel("explore")
+                                            }
                                         },
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha =
-                                        if (glassQuality == com.lumen.audio.ui.theme.GlassQuality.Off) 1f else 0.7f),
-                                    tonalElevation = navElevation
-                                ) {
-                                    navDestinations.forEach { dest ->
-                                        val selected = currentRoute == dest.route
-                                        NavigationBarItem(
-                                            selected = selected,
-                                            onClick = { navigateTopLevel(dest.route) },
-                                            icon = { Icon(painter = painterResource(id = dest.iconResId), contentDescription = dest.label, modifier = Modifier.size(navIconSize)) },
-                                            label = if (hideNavLabels) null else { { Text(dest.label) } }
-                                        )
+                                        modifier = Modifier.onGloballyPositioned { coordinates ->
+                                            playerViewModel.setBottomNavHeight(coordinates.size.height.toFloat())
+                                        }.padding(bottom = bannerHeight)
+                                    )
+                                } else {
+                                    val navBarHeight by animateDpAsState(if (dynamicNavStyle) 64.dp else 80.dp, label = "navBarHeight")
+                                    val navIconSize by animateDpAsState(if (dynamicNavStyle) 34.dp else 26.dp, label = "navIconSize")
+                                    val navElevation by animateDpAsState(if (dynamicNavStyle) 8.dp else 3.dp, label = "navElevation")
+                                    val bottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+                                    NavigationBar(
+                                        modifier = Modifier.padding(bottom = bannerHeight)
+                                            .graphicsLayer {
+                                                translationY = bottomNavTranslationY.floatValue
+                                                alpha = if (translationY >= totalSlideDistPx - 1f) 0f else 1f
+                                            }
+                                            .height(navBarHeight + bottomPadding)
+                                            .then(glass.bar).onGloballyPositioned { coordinates ->
+                                                val height = coordinates.size.height.toFloat()
+                                                playerViewModel.setBottomNavHeight(height + with(density) { bannerHeight.toPx() })
+                                            },
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(
+                                            alpha = if (glassQuality == com.lumen.audio.ui.theme.GlassQuality.Off) 1f else 0.7f
+                                        ),
+                                        tonalElevation = navElevation
+                                    ) {
+                                        navDestinations.forEach { dest ->
+                                            val selected = currentRoute == dest.route
+                                            NavigationBarItem(
+                                                selected = selected,
+                                                onClick = { navigateTopLevel(dest.route) },
+                                                icon = { Icon(painter = painterResource(id = dest.iconResId), contentDescription = dest.label, modifier = Modifier.size(navIconSize)) },
+                                                label = if (hideNavLabels) null else { { Text(dest.label) } }
+                                            )
+                                        }
                                     }
+                                }
+                                if (showTopLevelNav && (isBottomNavVisible || !slideOnScroll) && isPlayerCollapsed) {
+                                    com.lumen.audio.ui.components.YoutubeConnectionBanner(
+                                        connection, Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                                    )
                                 }
                             }
                         }
@@ -392,98 +425,33 @@ class MainActivity : AppCompatActivity() {
                                 .padding(start = contentStartPadding)
                                 .then(glass.source)
                         ) {
-                            val routeIndices = remember {
-                                mapOf(
-                                    "explore" to 0,
-                                    "spotify" to 1,
-                                    "library" to 2,
-                                    "effects" to 3,
-                                    "settings" to 4
-                                )
-                            }
-
                             NavHost(
                                 navController = currentNavController,
                                 startDestination = if (hasSeenOnboarding) "explore" else "onboarding",
-                                modifier = Modifier.fillMaxSize().then(
-                                    if (Build.VERSION.SDK_INT >= 31 && currentRoute !in webViewRoutes && transitionBlur.value >= 0.5f) {
-                                        Modifier.graphicsLayer {
-                                            val radius = transitionBlur.value.dp.toPx()
-                                            renderEffect = androidx.compose.ui.graphics.BlurEffect(radius, radius, androidx.compose.ui.graphics.TileMode.Clamp)
-                                        }
-                                    } else Modifier
-                                ),
+                                modifier = Modifier.fillMaxSize().graphicsLayer {
+                                    val blurDp = transitionBlurRadius.value
+                                    renderEffect = if (blurDp != null) {
+                                        val radius = with(density) { blurDp.dp.toPx() }
+                                        androidx.compose.ui.graphics.BlurEffect(
+                                            radius, radius, androidx.compose.ui.graphics.TileMode.Clamp
+                                        )
+                                    } else null
+                                },
                                 enterTransition = {
-                                    val initialRoute = initialState.destination.route ?: ""
-                                    val targetRoute = targetState.destination.route ?: ""
-                                    val initialIndex = routeIndices[initialRoute] ?: 0
-                                    val targetIndex = routeIndices[targetRoute] ?: 0
-                                    
-                                    if (targetIndex > initialIndex) {
-                                        slideInHorizontally(
-                                            initialOffsetX = { it },
-                                            animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)
-                                        ) + fadeIn(animationSpec = tween(220))
-                                    } else {
-                                        slideInHorizontally(
-                                            initialOffsetX = { -it },
-                                            animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)
-                                        ) + fadeIn(animationSpec = tween(220))
-                                    }
+                                    if (reducedMotion) EnterTransition.None
+                                    else navigationEnter(initialState.destination.route, targetState.destination.route)
                                 },
                                 exitTransition = {
-                                    val initialRoute = initialState.destination.route ?: ""
-                                    val targetRoute = targetState.destination.route ?: ""
-                                    val initialIndex = routeIndices[initialRoute] ?: 0
-                                    val targetIndex = routeIndices[targetRoute] ?: 0
-                                    
-                                    if (targetIndex > initialIndex) {
-                                        slideOutHorizontally(
-                                            targetOffsetX = { -it / 3 },
-                                            animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)
-                                        ) + fadeOut(animationSpec = tween(220))
-                                    } else {
-                                        slideOutHorizontally(
-                                            targetOffsetX = { it / 3 },
-                                            animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)
-                                        ) + fadeOut(animationSpec = tween(220))
-                                    }
+                                    if (reducedMotion) ExitTransition.None
+                                    else navigationExit(initialState.destination.route, targetState.destination.route)
                                 },
                                 popEnterTransition = {
-                                    val initialRoute = initialState.destination.route ?: ""
-                                    val targetRoute = targetState.destination.route ?: ""
-                                    val initialIndex = routeIndices[initialRoute] ?: 0
-                                    val targetIndex = routeIndices[targetRoute] ?: 0
-                                    
-                                    if (targetIndex > initialIndex) {
-                                        slideInHorizontally(
-                                            initialOffsetX = { it },
-                                            animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)
-                                        ) + fadeIn(animationSpec = tween(220))
-                                    } else {
-                                        slideInHorizontally(
-                                            initialOffsetX = { -it },
-                                            animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)
-                                        ) + fadeIn(animationSpec = tween(220))
-                                    }
+                                    if (reducedMotion) EnterTransition.None
+                                    else navigationEnter(initialState.destination.route, targetState.destination.route, popFrom)
                                 },
                                 popExitTransition = {
-                                    val initialRoute = initialState.destination.route ?: ""
-                                    val targetRoute = targetState.destination.route ?: ""
-                                    val initialIndex = routeIndices[initialRoute] ?: 0
-                                    val targetIndex = routeIndices[targetRoute] ?: 0
-                                    
-                                    if (targetIndex > initialIndex) {
-                                        slideOutHorizontally(
-                                            targetOffsetX = { -it / 3 },
-                                            animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)
-                                        ) + fadeOut(animationSpec = tween(220))
-                                    } else {
-                                        slideOutHorizontally(
-                                            targetOffsetX = { it / 3 },
-                                            animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)
-                                        ) + fadeOut(animationSpec = tween(220))
-                                    }
+                                    if (reducedMotion) ExitTransition.None
+                                    else navigationExit(initialState.destination.route, targetState.destination.route, popFrom)
                                 }
                             ) {
                                 composable("onboarding") {
@@ -589,6 +557,8 @@ class MainActivity : AppCompatActivity() {
                                     com.lumen.audio.ui.spotify.SpotifyExploreScreen(
                                         onPlaySong = { song -> playerViewModel.playQueue(listOf(song), 0) },
                                         onPlayQueue = playerViewModel::playQueue,
+                                        queueRevision = { playerViewModel.queueRevision },
+                                        onAppend = { rev, songs -> playerViewModel.appendToQueueIfCurrent(rev, songs) },
                                         onOpenPlaylist = { playlistId ->
                                             currentNavController.navigate("spotify_playlist/${Uri.encode(playlistId)}")
                                         },
@@ -622,6 +592,8 @@ class MainActivity : AppCompatActivity() {
                                         playlistId = playlistId,
                                         onPlaySong = { song -> playerViewModel.playQueue(listOf(song), 0) },
                                         onPlayQueue = playerViewModel::playQueue,
+                                        queueRevision = { playerViewModel.queueRevision },
+                                        onAppend = { rev, songs -> playerViewModel.appendToQueueIfCurrent(rev, songs) },
                                         onEnqueue = { song, next -> playerViewModel.enqueueTracks(listOf(song), next) },
                                         onBack = { currentNavController.navigateUp() }
                                     )
@@ -652,6 +624,7 @@ class MainActivity : AppCompatActivity() {
                         }
 
                         if (currentRoute !in setOf("spotify_login", "google_signin", "recap_stories")) {
+                            com.lumen.audio.ui.player.DacConnectionBanner(Modifier.align(Alignment.TopCenter).statusBarsPadding())
                             PlayerBottomSheetCompose(
                                 activity = this@MainActivity,
                                 viewModel = playerViewModel
@@ -665,8 +638,13 @@ class MainActivity : AppCompatActivity() {
 
         window.decorView.doOnPreDraw { view ->
             view.post {
-                firstFrameDrawn = true
-                ensureServiceRunning()
+                if (!firstFrameDrawn) {
+                    firstFrameDrawn = true
+                    reportFullyDrawn()
+                    (application as? LumenApplication)?.onFirstFrameDrawn()
+                    scheduleUpdateWorkAfterFirstFrame()
+                    ensureServiceRunning()
+                }
             }
         }
     }
@@ -766,45 +744,50 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    fun showArtistPage(artistId: String?, artistName: String?) {
+    fun showExplore() {
         val controller = navController ?: return
-        val cameFromOutside = controller.currentDestination?.route != "explore"
-        
-        if (cameFromOutside) {
-            isNavigating = true
-            controller.navigate("explore") {
-                popUpTo(controller.graph.findStartDestination().id) {
-                    saveState = true
-                }
-                launchSingleTop = true
-                restoreState = true
+        if (controller.currentDestination?.route == "explore") return
+        isNavigating = true
+        controller.navigate("explore") {
+            popUpTo(controller.graph.findStartDestination().id) {
+                saveState = true
             }
-            previousDestination = "explore"
-            isNavigating = false
+            launchSingleTop = true
+            restoreState = true
         }
+        previousDestination = "explore"
+        isNavigating = false
+    }
 
+    fun showArtistPage(artistId: String?, artistName: String?) {
+        if (!ArtistCredit.canNavigate(artistId, artistName)) return
+        val controller = navController ?: return
+        if (controller.currentDestination?.route != "explore") {
+            exploreViewModel.cameFromLibrary = true
+            showExplore()
+        }
         if (!artistId.isNullOrBlank()) {
-            if (cameFromOutside) {
-                exploreViewModel.cameFromLibrary = true
-            }
             exploreViewModel.loadArtist(artistId)
-        } else if (!artistName.isNullOrBlank() && artistName != "Unknown Artist") {
-            if (cameFromOutside) {
-                exploreViewModel.cameFromLibrary = true
-            }
-            exploreViewModel.setSearchFilter(com.lumen.audio.data.innertube.SearchFilter.ARTISTS)
-            exploreViewModel.search(artistName)
+        } else {
+            ArtistCredit.known(artistName)?.let(exploreViewModel::loadArtistByName)
         }
     }
 
-    private fun checkForUpdateOnLaunch() {
-        if (!shouldCheckForUpdate()) {
-            Log.d(TAG, "Update check skipped (checked recently)")
-            return
+    fun showAlbumForSong(song: com.lumen.audio.model.SongItem) {
+        if (navController?.currentDestination?.route != "explore") {
+            exploreViewModel.cameFromLibrary = true
+            showExplore()
         }
+        exploreViewModel.loadAlbumForSong(song.title, song.artist, song.albumName, song.videoId)
+    }
 
+    private fun checkForUpdateOnLaunch() {
         lifecycleScope.launch(Dispatchers.IO) {
             try {
+                if (!shouldCheckForUpdate()) {
+                    Log.d(TAG, "Update check skipped (checked recently)")
+                    return@launch
+                }
                 val client = GitHubReleaseClient(UpdateManager.GITHUB_OWNER, UpdateManager.GITHUB_REPO)
                 val release = client.latestRelease ?: return@launch
 
@@ -823,10 +806,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun shouldCheckForUpdate(): Boolean {
-        if (updateManager.isInstalledFromFdroid() ||
-            com.lumen.audio.data.personalization.ContentFilterStore.getInstance(this).state.value.offlineOnlyMode) return false
         val prefs = getSharedPreferences("update_prefs", MODE_PRIVATE)
         if (prefs.getBoolean("update_check_disabled", false)) return false
+        if (updateManager.isInstalledFromFdroid() || isOfflineOnlyMode()) return false
 
         val lastCheck = prefs.getLong("last_update_check", 0)
         val currentTime = System.currentTimeMillis()
@@ -838,26 +820,42 @@ class MainActivity : AppCompatActivity() {
         } else false
     }
 
+    private fun isOfflineOnlyMode(): Boolean =
+        getSharedPreferences("AppSettings", MODE_PRIVATE).getBoolean("offline_only_mode", false)
+
     private fun startAudioService() {
         if (isServiceBound || serviceBindingRequested) return
+        if (!firstFrameDrawn && !isExternalPlaybackIntent(intent)) return
         val serviceIntent = Intent(this, AudioPlaybackService::class.java)
         try {
             startService(serviceIntent)
         } catch (e: Exception) {
             Log.w(TAG, "startService failed, relying on bind: ${e.message}")
         }
-        serviceBindingRequested = bindService(serviceIntent, serviceConnection, BIND_AUTO_CREATE)
+        serviceBindingRequested = try {
+            bindService(serviceIntent, serviceConnection, BIND_AUTO_CREATE)
+        } catch (_: Exception) {
+            false
+        }
+        if (!serviceBindingRequested) isServiceBound = false
         Log.d(TAG, "Audio service started and bound")
+    }
+
+    private fun scheduleUpdateWorkAfterFirstFrame() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            com.lumen.audio.update.UpdateCheckWorker.schedulePeriodicCheck(applicationContext)
+        }
     }
 
     private fun ensureServiceRunning() {
         if (isDestroyed || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return
+        if (!firstFrameDrawn && !isExternalPlaybackIntent(intent)) return
         startAudioService()
         if (firstFrameDrawn && !deferredStartupDone) {
             deferredStartupDone = true
             checkForUpdateOnLaunch()
-            com.lumen.audio.util.CacheManager.clearOldCache(applicationContext)
             lifecycleScope.launch(Dispatchers.IO) {
+                com.lumen.audio.util.CacheManager.clearOldCache(applicationContext)
                 com.lumen.audio.util.AutoBackupManager.runIfDue(applicationContext)
             }
         }
@@ -872,6 +870,11 @@ class MainActivity : AppCompatActivity() {
         audioService = null
         playerViewModel.audioService = null
     }
+
+    private fun isExternalPlaybackIntent(intent: Intent?): Boolean = intent?.let {
+        (it.action == Intent.ACTION_VIEW || it.action == "android.intent.action.MUSIC_PLAYER") &&
+            it.data?.scheme in setOf("content", "file")
+    } == true
 
     private fun checkAudioPermission() {
         val requiredPermissions = getRequiredRuntimePermissions()
@@ -943,6 +946,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun setupSystemBars(darkThemeOverride: Boolean? = null) {
+        val requestedTheme = darkThemeOverride ?: configuredDarkTheme
+        if (systemBarsConfigured && requestedTheme == configuredDarkTheme) return
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = android.graphics.Color.TRANSPARENT
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
@@ -965,6 +970,8 @@ class MainActivity : AppCompatActivity() {
             isAppearanceLightStatusBars = !isDarkMode
             isAppearanceLightNavigationBars = !isDarkMode
         }
+        configuredDarkTheme = isDarkMode
+        systemBarsConfigured = true
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -998,6 +1005,7 @@ class MainActivity : AppCompatActivity() {
     @RequiresApi(Build.VERSION_CODES.Q)
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        externalPlaybackJob?.cancel()
         setIntent(intent)
         handleIntent(intent)
     }
@@ -1014,7 +1022,7 @@ class MainActivity : AppCompatActivity() {
         if (handleReleaseLink(intent)) return
         if (Intent.ACTION_VIEW == intent.action || "android.intent.action.MUSIC_PLAYER" == intent.action) {
             intent.data?.takeIf { it.scheme in setOf("content", "file") }?.let {
-                playExternalUri(it)
+                playExternalUri(intent, it)
                 return
             }
         }
@@ -1070,65 +1078,17 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
-    private fun playExternalUri(uri: Uri) {
-        var displayName = "External Track"
-        if ("content" == uri.scheme) {
-            try {
-                contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (nameIndex != -1) {
-                            cursor.getString(nameIndex)?.takeIf { it.isNotEmpty() }?.let {
-                                displayName = it
-                            }
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to query metadata for external uri", e)
+    private fun playExternalUri(intent: Intent, uri: Uri) {
+        externalPlaybackJob?.cancel()
+        externalPlaybackJob = lifecycleScope.launch {
+            val handoff = LocalSongResolver.fromHandoff(intent, uri)
+            val song = handoff ?: withContext(Dispatchers.IO) { LocalSongResolver.resolve(this@MainActivity, uri) }
+            val service = playerViewModel.audioServiceState.filterNotNull().first()
+            if (handoff == null || !playerViewModel.adoptServiceSelection(service, handoff)) {
+                playerViewModel.playSong(song)
             }
-        } else if ("file" == uri.scheme) {
-            displayName = uri.lastPathSegment ?: displayName
-        }
-
-        if (displayName.contains(".")) {
-            val dotIdx = displayName.lastIndexOf('.')
-            if (dotIdx > 0) displayName = displayName.substring(0, dotIdx)
-        }
-
-        val externalId = -System.currentTimeMillis()
-        val externalSong = SongItem(
-            externalId,
-            displayName,
-            "External Source",
-            -1L,
-            uri.toString(),
-            0L,
-            System.currentTimeMillis() / 1000
-        ).apply { contentUri = uri }
-
-        val triggerPlayTask = Runnable {
-            playerViewModel.playSong(externalSong)
-            navController?.let { controller ->
-                try {
-                    controller.navigate("library")
-                } catch (e: Exception) {
-                    Log.e(TAG, "Navigation route to PlayerFragment failed in playExternalUri", e)
-                }
-            }
-        }
-
-        if (!isServiceBound) {
-            lifecycleScope.launch {
-                playerViewModel.audioServiceState.collect { service ->
-                    if (service != null) {
-                        triggerPlayTask.run()
-                        this@launch.coroutineContext[kotlinx.coroutines.Job]?.cancel()
-                    }
-                }
-            }
-        } else {
-            triggerPlayTask.run()
+            navController?.navigate("library") { launchSingleTop = true }
+            if (intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false)) playerViewModel.setPlayerExpanded(true)
         }
     }
 

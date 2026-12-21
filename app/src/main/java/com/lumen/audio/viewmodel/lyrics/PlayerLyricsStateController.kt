@@ -17,9 +17,10 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 class PlayerLyricsStateController(
     private val logTag: String,
+    private val onMetadataRepaired: (SongItem, String?, String?) -> Unit = { _, _, _ -> },
     private var cancelCurrent: () -> Unit = {}
 ) {
-    private var activeLyricsSongId: Long? = null
+    private var activeLyricsSong: SongItem? = null
     private var lastAppliedResult: LyricsResult? = null
     private var requestGeneration = 0L
 
@@ -59,7 +60,7 @@ class PlayerLyricsStateController(
         cancelCurrent()
         requestGeneration++
         lastAppliedResult = null
-        activeLyricsSongId = song?.id
+        activeLyricsSong = song
         _syncedLyrics.value = null
         _plainLyrics.value = null
         _error.value = null
@@ -75,7 +76,7 @@ class PlayerLyricsStateController(
 
         val repository = LyricsRepository.getInstance(context)
         cancelCurrent = repository::cancelCurrent
-        activeLyricsSongId = song.id
+        activeLyricsSong = song
         requestGeneration++
         lastAppliedResult = null
         repository.cancelCurrent()
@@ -110,7 +111,7 @@ class PlayerLyricsStateController(
     fun retryLyrics(context: Context, song: SongItem?) {
         if (song == null) return
 
-        activeLyricsSongId = song.id
+        activeLyricsSong = song
         requestGeneration++
         lastAppliedResult = null
         val repository = LyricsRepository.getInstance(context)
@@ -190,7 +191,13 @@ class PlayerLyricsStateController(
         val generation = requestGeneration
         return object : LyricsRepository.ExtendedLyricsCallback {
             private fun isActiveLyricsRequest(songId: Long) =
-                activeLyricsSongId == songId && requestGeneration == generation
+                activeLyricsSong?.id == songId && requestGeneration == generation
+
+            override fun onMetadataRepaired(title: String?, artist: String?) {
+                if (!isActiveLyricsRequest(requestSongId)) return
+                val original = activeLyricsSong ?: return
+                this@PlayerLyricsStateController.onMetadataRepaired(original, title, artist)
+            }
 
             override fun onLyricsFound(result: LyricsResult) {
                 if (!isActiveLyricsRequest(requestSongId)) return

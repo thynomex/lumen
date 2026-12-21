@@ -19,8 +19,9 @@
 class LockFreeRingBuffer {
 public:
     explicit LockFreeRingBuffer(size_t capacityBytes)
-        : mCapacity(capacityBytes),
-          mBuffer(capacityBytes, 0),
+        : mCapacity(nextPowerOfTwo(capacityBytes)),
+          mMask(mCapacity - 1),
+          mBuffer(mCapacity, 0),
           mReadIndex(0),
           mWriteIndex(0) {}
 
@@ -45,7 +46,7 @@ public:
 
         if (__builtin_expect(toWrite == 0, 0)) return 0;
 
-        const size_t writePos = currentWrite % mCapacity;
+        const size_t writePos = static_cast<size_t>(currentWrite) & mMask;
         const size_t firstChunk = std::min(toWrite, mCapacity - writePos);
         std::memcpy(&mBuffer[writePos], data, firstChunk);
 
@@ -73,7 +74,7 @@ public:
 
         if (__builtin_expect(toRead == 0, 0)) return 0;
 
-        const size_t readPos = currentRead % mCapacity;
+        const size_t readPos = static_cast<size_t>(currentRead) & mMask;
         const size_t firstChunk = std::min(toRead, mCapacity - readPos);
         std::memcpy(destination, &mBuffer[readPos], firstChunk);
 
@@ -113,7 +114,15 @@ public:
     }
 
 private:
+    static size_t nextPowerOfTwo(size_t value) noexcept {
+        if (value < 2) return 2;
+        --value;
+        for (size_t shift = 1; shift < sizeof(size_t) * 8; shift <<= 1) value |= value >> shift;
+        return value + 1;
+    }
+
     const size_t mCapacity;
+    const size_t mMask;
     std::vector<uint8_t> mBuffer;
 
     // Cache-line isolation (64 bytes) prevents multi-core cache invalidation thrashing

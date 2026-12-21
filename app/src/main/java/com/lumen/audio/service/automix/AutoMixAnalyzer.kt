@@ -115,11 +115,25 @@ class AutoMixAnalyzer(
     private class DecodedFeatures(
         val sampleRate: Int,
         val fftHop: Int,
-        val flux: ArrayList<Float>,
-        val energyCurve: ArrayList<Float>,
-        val vocalCurve: ArrayList<Float>,
+        val flux: FloatArray,
+        val energyCurve: FloatArray,
+        val vocalCurve: FloatArray,
     ) {
         fun release() {}
+    }
+
+    /** A primitive growable buffer keeps the decoder off the boxed Float path. */
+    private class FloatAccumulator(initialCapacity: Int) {
+        private var values = FloatArray(initialCapacity.coerceAtLeast(16))
+        var size: Int = 0
+            private set
+
+        fun add(value: Float) {
+            if (size == values.size) values = values.copyOf(values.size shl 1)
+            values[size++] = value
+        }
+
+        fun toArray(): FloatArray = values.copyOf(size)
     }
 
     private fun decodeAndExtract(
@@ -161,9 +175,9 @@ class AutoMixAnalyzer(
             val overlap = FloatArray(fftHop)
             var windowFill = 0
 
-            val flux = ArrayList<Float>(8192)
-            val energyCurve = ArrayList<Float>(2048)
-            val vocalCurve = ArrayList<Float>(2048)
+            val flux = FloatAccumulator(8192)
+            val energyCurve = FloatAccumulator(2048)
+            val vocalCurve = FloatAccumulator(2048)
 
             var resamplePos = 0.0
             var lastSample = 0f
@@ -187,7 +201,7 @@ class AutoMixAnalyzer(
                 while (resamplePos <= 0.0) {
                     val out = lastSample
 
-                    if (resamplePos == 0.0 && windowFill == 0 && flux.isEmpty() && curveSamples == 0) {
+                    if (resamplePos == 0.0 && windowFill == 0 && flux.size == 0 && curveSamples == 0) {
                         resamplePos += sourceRate.toDouble() / analysisRate
                         break
                     }
@@ -285,13 +299,13 @@ class AutoMixAnalyzer(
                 }
             }
 
-            if (flux.isEmpty() || energyCurve.isEmpty()) return null
+            if (flux.size == 0 || energyCurve.size == 0) return null
             return DecodedFeatures(
                 sampleRate = analysisRate,
                 fftHop = fftHop,
-                flux = flux,
-                energyCurve = energyCurve,
-                vocalCurve = vocalCurve,
+                flux = flux.toArray(),
+                energyCurve = energyCurve.toArray(),
+                vocalCurve = vocalCurve.toArray(),
             )
         } catch (t: Throwable) {
             Log.w(TAG, "decode failed: ${t.message}")
@@ -308,11 +322,11 @@ class AutoMixAnalyzer(
         durationMs: Long,
     ): AutoMixAnalysis {
         val fluxRate = features.sampleRate.toDouble() / features.fftHop
-        val fluxArray = features.flux.toFloatArray()
+        val fluxArray = features.flux
         val tempo = estimateTempo(fluxArray, fluxRate)
-        val energy = features.energyCurve.toFloatArray()
-        val vocal = normalizeVocalCurve(features.vocalCurve.toFloatArray())
-        val level = robustMean(energy.toList()).coerceAtLeast(1e-6f)
+        val energy = features.energyCurve
+        val vocal = normalizeVocalCurve(features.vocalCurve)
+        val level = robustMean(energy).coerceAtLeast(1e-6f)
         val floor = level * 0.10f
         val active = level * 0.35f
         val contentFloor = level * 0.15f
@@ -441,11 +455,24 @@ class AutoMixAnalyzer(
 
     private fun normalizeVocalCurve(raw: FloatArray): FloatArray {
         if (raw.isEmpty()) return raw
-        val sorted = raw.sorted()
+        // Keep percentile normalization primitive from decode through the hot path.
+        val sorted = raw.copyOf().apply { sort() }
         val median = sorted[sorted.size / 2]
         val spread = sorted[sorted.size * 19 / 20] - median
         if (spread <= 1e-6f) return FloatArray(raw.size) { 0.5f }
-        return FloatArray(raw.size) { ((it - median) / spread).coerceIn(0f, 1f) }
+        return FloatArray(raw.size) { index -> ((raw[index] - median) / spread).coerceIn(0f, 1f) }
+    }
+
+    private fun robustMean(values: FloatArray): Float {
+        if (values.isEmpty()) return 0f
+        val sorted = values.copyOf()
+        sorted.sort()
+        val from = sorted.size / 4
+        val to = sorted.size - sorted.size / 4
+        if (to <= from) return sorted[sorted.size / 2]
+        var sum = 0f
+        for (index in from until to) sum += sorted[index]
+        return sum / (to - from)
     }
 
     private class TempoEstimate(

@@ -1,18 +1,160 @@
 package com.lumen.audio.util
 
+import com.lumen.audio.model.ArtistCredit
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** Lossless OpusTags updates for the Ogg/Opus container emitted by the download remuxer. */
+/** Lossless OpusTags updates and direct UTF-8 comment reading for Ogg/Opus, Ogg/Vorbis, and FLAC. */
 internal object OggOpusTags {
     private const val MAX_COMMENTS = 16 * 1024 * 1024
-    private val opusHead = "OpusHead".toByteArray()
-    private val opusTags = "OpusTags".toByteArray()
+    private val opusHead = "OpusHead".toByteArray(Charsets.US_ASCII)
+    private val opusTags = "OpusTags".toByteArray(Charsets.US_ASCII)
+    private val vorbisId = byteArrayOf(1) + "vorbis".toByteArray(Charsets.US_ASCII)
+    private val vorbisComment = byteArrayOf(3) + "vorbis".toByteArray(Charsets.US_ASCII)
+
+    /**
+     * Reads UTF-8 TITLE, ARTIST, and ALBUM tags directly from Ogg (Opus/Vorbis) or FLAC headers.
+     * Bypasses Android Stagefright's Ogg metadata parser, which corrupts 4-byte UTF-8 into '?'.
+     */
+    fun read(input: InputStream): LocalTrackMetadata? = try {
+        val stream = DataInputStream(input.buffered())
+        val magic = ByteArray(4)
+        stream.readFully(magic)
+        when {
+            magic[0] == 'O'.code.toByte() && magic[1] == 'g'.code.toByte() &&
+                magic[2] == 'g'.code.toByte() && magic[3] == 'S'.code.toByte() -> readOggMetadata(stream)
+            magic[0] == 'f'.code.toByte() && magic[1] == 'L'.code.toByte() &&
+                magic[2] == 'a'.code.toByte() && magic[3] == 'C'.code.toByte() -> readFlacMetadata(stream)
+            else -> null
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun readOggMetadata(stream: DataInputStream): LocalTrackMetadata? {
+        val packet = ByteArrayOutputStream(4096)
+        val header = ByteArray(23)
+        val lacing = ByteArray(255)
+        val segment = ByteArray(255)
+        val magic = ByteArray(4)
+        var consumed = 4
+        while (consumed < MAX_COMMENTS) {
+            stream.readFully(header)
+            val segmentCount = header[22].toInt() and 255
+            stream.readFully(lacing, 0, segmentCount)
+            consumed += 23 + segmentCount
+            for (i in 0 until segmentCount) {
+                val length = lacing[i].toInt() and 255
+                consumed += length
+                if (consumed > MAX_COMMENTS) return null
+                if (length > 0) {
+                    stream.readFully(segment, 0, length)
+                    packet.write(segment, 0, length)
+                }
+                if (length < 255) {
+                    val bytes = packet.toByteArray()
+                    packet.reset()
+                    val offset = when {
+                        bytes.startsWith(opusTags) -> 8
+                        bytes.startsWith(vorbisComment) -> 7
+                        else -> -1
+                    }
+                    if (offset >= 0) return parseCommentBlock(bytes, offset)
+                    if (!bytes.startsWith(opusHead) && !bytes.startsWith(vorbisId)) return null
+                }
+            }
+            stream.readFully(magic)
+            if (magic[0] != 'O'.code.toByte() || magic[1] != 'g'.code.toByte() ||
+                magic[2] != 'g'.code.toByte() || magic[3] != 'S'.code.toByte()) return null
+            consumed += 4
+        }
+        return null
+    }
+
+    private fun readFlacMetadata(stream: DataInputStream): LocalTrackMetadata? {
+        var consumed = 4
+        do {
+            val type = stream.readUnsignedByte()
+            val blockType = type and 127
+            val length = (stream.readUnsignedByte() shl 16) or (stream.readUnsignedByte() shl 8) or stream.readUnsignedByte()
+            consumed += 4 + length
+            if (consumed > MAX_COMMENTS) return null
+            if (blockType == 4) {
+                val block = ByteArray(length).also(stream::readFully)
+                return parseCommentBlock(block, 0)
+            } else {
+                var remaining = length
+                while (remaining > 0) {
+                    val skipped = stream.skipBytes(remaining)
+                    if (skipped <= 0) return null
+                    remaining -= skipped
+                }
+            }
+        } while (type and 128 == 0)
+        return null
+    }
+
+    private fun parseCommentBlock(bytes: ByteArray, offset: Int): LocalTrackMetadata? {
+        val comments = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).apply { position(offset) }
+        if (comments.remaining() < 4) return null
+        val vendorLen = comments.int
+        if (vendorLen < 0 || vendorLen > comments.remaining()) return null
+        comments.position(comments.position() + vendorLen)
+        if (comments.remaining() < 4) return null
+        val count = comments.int
+        if (count !in 0..100_000) return null
+
+        var title: String? = null
+        var album: String? = null
+        val artists = mutableListOf<String>()
+        var albumArtist: String? = null
+
+        repeat(count) {
+            if (comments.remaining() < 4) return null
+            val len = comments.int
+            if (len < 0 || len > comments.remaining()) return null
+            val start = comments.position()
+            comments.position(start + len)
+            // Skip oversized binary/base64 picture tags without decoding UTF-8.
+            if (len > 32 * 1024) return@repeat
+            val sep = findEquals(bytes, start, len)
+            if (sep <= 0) return@repeat
+            val key = String(bytes, start, sep, Charsets.US_ASCII)
+            when {
+                key.equals("TITLE", ignoreCase = true) && title == null -> {
+                    title = LocalTrackMetadata.knownTitle(String(bytes, start + sep + 1, len - sep - 1, Charsets.UTF_8))
+                }
+                key.equals("ARTIST", ignoreCase = true) -> {
+                    ArtistCredit.known(String(bytes, start + sep + 1, len - sep - 1, Charsets.UTF_8))
+                        ?.takeIf { it !in artists }
+                        ?.let(artists::add)
+                }
+                key.equals("ALBUMARTIST", ignoreCase = true) && albumArtist == null -> {
+                    albumArtist = ArtistCredit.known(String(bytes, start + sep + 1, len - sep - 1, Charsets.UTF_8))
+                }
+                key.equals("ALBUM", ignoreCase = true) && album == null -> {
+                    album = String(bytes, start + sep + 1, len - sep - 1, Charsets.UTF_8).trim().takeIf { it.isNotEmpty() }
+                }
+            }
+        }
+        val artist = artists.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: albumArtist
+        if (title == null && artist == null && album == null) return null
+        return LocalTrackMetadata(title = title, artist = artist, album = album)
+    }
+
+    private fun findEquals(bytes: ByteArray, offset: Int, length: Int): Int {
+        val limit = minOf(length, 32)
+        for (i in 0 until limit) {
+            if (bytes[offset + i] == '='.code.toByte()) return i
+        }
+        return -1
+    }
 
     fun isOpus(file: File): Boolean = file.inputStream().use { input ->
         val magic = ByteArray(4)

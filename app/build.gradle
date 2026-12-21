@@ -8,6 +8,32 @@ plugins {
     id("com.github.ben-manes.versions") version "0.54.0"
 }
 
+def composeStabilityConfig = layout.buildDirectory.file('generated/compose/compose-stability.conf')
+def generateComposeStabilityConfig = tasks.register('generateComposeStabilityConfig') {
+    outputs.file(composeStabilityConfig)
+    doLast {
+        def configFile = composeStabilityConfig.get().asFile
+        configFile.parentFile.mkdirs()
+        configFile.text = """// Immutable Innertube value objects passed through Compose UI.
+com.lumen.audio.data.innertube.OnlineSong
+com.lumen.audio.data.innertube.OnlineArtist
+com.lumen.audio.data.innertube.OnlineArtistRef
+com.lumen.audio.data.innertube.OnlinePlaylist
+com.lumen.audio.data.innertube.PlayerArtistSource
+"""
+    }
+}
+
+composeCompiler {
+    stabilityConfigurationFiles.add(composeStabilityConfig)
+}
+
+tasks.configureEach { task ->
+    if (task.name.matches(/^compile.*Kotlin$/)) {
+        task.dependsOn(generateComposeStabilityConfig)
+    }
+}
+
 // Read credentials from local.properties (secure, gitignored)
 def localProps = new Properties()
 def localPropsFile = rootProject.file('local.properties')
@@ -74,15 +100,19 @@ android {
 
     packaging {
         resources.merges += ['META-INF/*.md']
+        // JapaneseLanguagePackManager downloads and verifies these resources on demand.
+        // Keep Kuromoji classes for compilation while excluding the 33 MB dictionary payload.
+        resources.excludes += [
+            'com/atilika/kuromoji/ipadic/*.bin',
+            'com/atilika/kuromoji/ipadic/*.dat'
+        ]
     }
 
     buildTypes {
         release {
             minifyEnabled true
             shrinkResources true
-            if (isReleaseSigningReady) {
-                signingConfig signingConfigs.release
-            }
+            signingConfig isReleaseSigningReady ? signingConfigs.release : signingConfigs.debug
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
 
@@ -131,7 +161,6 @@ configurations {
 dependencies {
     coreLibraryDesugaring libs.desugar.jdk.libs.nio
     implementation fileTree(dir: 'libs', include: ['*.aar', '*.jar'])
-    implementation libs.androidx.compose.foundation
 
     implementation libs.kotlin.stdlib
     implementation libs.palette
@@ -168,7 +197,6 @@ dependencies {
     implementation libs.haze
     implementation libs.media3.exoplayer.hls
     implementation libs.material.icons.extended
-    implementation libs.foundation
     implementation libs.compose.runtime.livedata
     implementation libs.profileinstaller
 

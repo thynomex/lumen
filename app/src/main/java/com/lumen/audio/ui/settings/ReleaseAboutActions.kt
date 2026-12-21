@@ -51,11 +51,9 @@ internal fun AppIconPreference() {
 }
 
 @Composable
-internal fun ReleaseAppearancePreferences() {
+internal fun ReleaseAppearancePreferences(floating: Boolean) {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE) }
-    val quality by prefs.observeKey("glass_quality", "balanced")
-    val nav by prefs.observeKey("nav_style", "")
     val order by prefs.observeKey("canvas_provider_order", "spotify,apple_music")
     fun toggleOrder() {
         prefs.edit {
@@ -65,7 +63,6 @@ internal fun ReleaseAppearancePreferences() {
             )
         }
     }
-    val floating = if (nav.isBlank()) quality != "off" else nav == "floating"
 
     Surface(
         shape = RoundedCornerShape(22.dp),

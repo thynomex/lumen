@@ -29,6 +29,7 @@ internal enum class BackupPart(val key: String, val label: String) {
 internal object PortableBackup {
     private val gson = Gson()
     private val restoreLock = Mutex()
+    private val VIDEO_ID_REGEX = Regex("[A-Za-z0-9_-]{11}")
     data class Document(val json: JsonObject, val counts: Map<BackupPart, Int>)
 
     suspend fun snapshot(context: Context, sections: Set<BackupPart>): JsonObject = withContext(Dispatchers.IO) {
@@ -37,7 +38,10 @@ internal object PortableBackup {
         val settings = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
         val json = db.withTransaction {
             val lists = if (BackupPart.PLAYLISTS in sections) dao.getAllPlaylists().first() else emptyList()
-            val songs = lists.flatMap { dao.getSongsForPlaylist(it.id).first() }
+            val songs = if (lists.isEmpty()) emptyList() else {
+                val allowedIds = lists.mapTo(HashSet(lists.size * 2)) { it.id }
+                dao.getAllPlaylistSongsOnce().filter { it.playlistId in allowedIds }
+            }
             JsonParser.parseString(AutoBackupManager.serializeBackup(settings.all, FavoritesManager(context).favoriteIds, lists, songs)).asJsonObject.apply {
                 if (BackupPart.HISTORY in sections) add("history", gson.toJsonTree(dao.getAllHistoryEventsFlow().first()))
             }
@@ -81,7 +85,7 @@ internal object PortableBackup {
             val history = if (BackupPart.HISTORY in selected) gson.fromJson(json.get("history"), Array<HistoryEventEntity>::class.java).toList() else emptyList()
             require(history.all { it.songId.isNotBlank() && it.title.isNotBlank() && it.artist.isNotBlank() && it.hourOfDay in 0..23 }) { "Invalid listening history" }
             val missing = if (BackupPart.DOWNLOADS in selected) gson.fromJson(json.get("downloads_manifest"), Array<SongItem>::class.java)
-                .mapNotNull { song -> song.videoId?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) }?.let { id ->
+                .mapNotNull { song -> song.videoId?.takeIf { VIDEO_ID_REGEX.matches(it) }?.let { id ->
                     if (SongDownloader.getDownloadedUri(context, id) == null) SongItem.createOnlineSong(id, song.title, song.artist, null, song.duration, song.thumbnailUrl) else null
                 } }.distinctBy { it.videoId } else emptyList()
             val db = MusicDatabase.getDatabase(context)
@@ -90,18 +94,33 @@ internal object PortableBackup {
                 val existing = if (BackupPart.PLAYLISTS in selected) dao.getAllPlaylists().first() else emptyList()
                 if (replace) existing.forEach { dao.deleteAllSongsInPlaylist(it.id); dao.deletePlaylist(it) }
                 val grouped = songs.groupBy { it.playlistId }
+                val toInsertSongs = mutableListOf<PlaylistSongEntity>()
                 for (list in lists) {
                     val match = if (replace) null else existing.find { it.title == list.title && it.createdAt == list.createdAt }
                     val id = match?.id ?: dao.insertPlaylist(list.copy(id = 0))
-                    val known = dao.getSongsForPlaylist(id).first().map { it.songId to it.addedAt }.toMutableSet()
+                    val known = if (match == null) HashSet() else dao.getSongsForPlaylist(id).first().mapTo(HashSet()) { it.songId to it.addedAt }
                     grouped[list.id].orEmpty().forEach { song ->
-                        if (known.add(song.songId to song.addedAt)) dao.insertPlaylistSong(song.copy(id = 0, playlistId = id))
+                        if (known.add(song.songId to song.addedAt)) {
+                            toInsertSongs.add(song.copy(id = 0, playlistId = id, artist = com.lumen.audio.model.ArtistCredit.known(song.artist).orEmpty()))
+                        }
                     }
                 }
-                if (BackupPart.HISTORY in selected) {
+                if (toInsertSongs.isNotEmpty()) {
+                    dao.insertPlaylistSongs(toInsertSongs)
+                }
+                val toInsertHistory = if (BackupPart.HISTORY in selected) {
                     if (replace) dao.clearAllHistory()
-                    val known = dao.getAllHistoryEventsFlow().first().map { it.songId to it.timestamp }.toMutableSet()
-                    history.forEach { event -> if (known.add(event.songId to event.timestamp)) dao.insertHistoryEvent(event.copy(eventId = 0)) }
+                    val known = if (replace) HashSet() else dao.getAllHistoryEventsFlow().first().mapTo(HashSet()) { it.songId to it.timestamp }
+                    history.filter { known.add(it.songId to it.timestamp) }.map { it.copy(eventId = 0) }
+                } else emptyList()
+                if (toInsertHistory.isNotEmpty()) {
+                    dao.insertHistoryRows(toInsertHistory.map { it.copy(artist = com.lumen.audio.model.ArtistCredit.known(it.artist).orEmpty()) })
+                }
+                val reconcileIds = HashMap<String, String?>(toInsertSongs.size + toInsertHistory.size)
+                for (s in toInsertSongs) reconcileIds.putIfAbsent(s.songId, null)
+                for (h in toInsertHistory) reconcileIds.putIfAbsent(h.songId, null)
+                if (reconcileIds.isNotEmpty()) {
+                    dao.reconcileArtists(reconcileIds)
                 }
             }
             if (BackupPart.SETTINGS in selected) {
@@ -146,7 +165,7 @@ internal object PortableBackup {
     private val intRange = Int.MIN_VALUE.toBigDecimal()..Int.MAX_VALUE.toBigDecimal()
 
     private fun downloads(context: Context): List<SongItem> = context.getSharedPreferences("downloaded_songs", Context.MODE_PRIVATE)
-        .all.keys.asSequence().filter { it.matches(Regex("[A-Za-z0-9_-]{11}")) }.mapNotNull { id ->
+        .all.keys.asSequence().filter { VIDEO_ID_REGEX.matches(it) }.mapNotNull { id ->
             val uri = SongDownloader.getDownloadedUri(context, id) ?: return@mapNotNull null
             val columns = arrayOf(MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.DURATION)
             val details = runCatching {

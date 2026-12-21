@@ -24,6 +24,13 @@ data class LastFmSettings(
     val thresholdPercent: Int = 50
 )
 
+/** Playback lifecycle callbacks used by the service-owned listening session. */
+interface PlaybackScrobbleReporter {
+    fun onTrackStarted(trackKey: String, title: String, artist: String, album: String, durationMs: Long)
+    fun onPlaybackTick(trackKey: String, playedDeltaMs: Long, totalDurationMs: Long)
+    fun onTrackStopped()
+}
+
 class LastFmAccess(val credentials: LastFmApiCredentials, val session: LastFmSession)
 
 class LastFmScrobbleEngine(
@@ -36,7 +43,7 @@ class LastFmScrobbleEngine(
     private val wallClockMs: () -> Long = System::currentTimeMillis,
     private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000 },
     private val onError: (String) -> Unit = {}
-) {
+) : PlaybackScrobbleReporter {
     private data class Playback(val key: String, val row: PendingScrobbleEntity, val generation: Long,
         var lastTickMs: Long, var playedMs: Long = 0, var enqueued: Boolean = false)
 
@@ -45,7 +52,8 @@ class LastFmScrobbleEngine(
     private val generation = AtomicLong()
     private val loveSequence = AtomicLong()
     private val latestLovedChange = ConcurrentHashMap<Pair<String, String>, Long>()
-    private val operationMutex = Mutex()
+    private val dbMutex = Mutex()
+    private val networkMutex = Mutex()
     private val requests = Channel<Unit>(Channel.CONFLATED)
     private var nowPlayingJob: Job? = null
     private var retryJob: Job? = null
@@ -67,7 +75,7 @@ class LastFmScrobbleEngine(
         }
     }
 
-    fun onTrackStarted(trackKey: String, title: String, artist: String, album: String, durationMs: Long) {
+    override fun onTrackStarted(trackKey: String, title: String, artist: String, album: String, durationMs: Long) {
         val current = Playback(trackKey, PendingScrobbleEntity(artist = artist.trim(), track = title.trim(), album = album.trim(),
             durationSec = durationMs.coerceAtLeast(0) / 1000, timestampSec = wallClockMs().coerceAtLeast(0) / 1000), generation.get(), elapsedMs())
         synchronized(playbackLock) { playback = current }
@@ -75,7 +83,7 @@ class LastFmScrobbleEngine(
         if (title.isBlank() || artist.isBlank()) return
         nowPlayingJob = scope.launch {
             delay(750)
-            operationMutex.withLock {
+            networkMutex.withLock {
                 if (current.generation != generation.get() || !settings.value.scrobblingEnabled || !settings.value.nowPlayingEnabled || !allowed()) return@withLock
                 val account = access() ?: return@withLock
                 try { gateway.updateNowPlaying(account.credentials, account.session, current.row) }
@@ -85,7 +93,7 @@ class LastFmScrobbleEngine(
         }
     }
 
-    fun onPlaybackTick(trackKey: String, playedDeltaMs: Long, totalDurationMs: Long) {
+    override fun onPlaybackTick(trackKey: String, playedDeltaMs: Long, totalDurationMs: Long) {
         val qualified = synchronized(playbackLock) {
             val current = playback ?: return
             if (current.key != trackKey) return
@@ -102,7 +110,7 @@ class LastFmScrobbleEngine(
             current.copy(row = current.row.copy(durationSec = duration / 1000))
         }
         scope.launch {
-            operationMutex.withLock {
+            dbMutex.withLock {
                 if (qualified.generation != generation.get() || access() == null) return@withLock
                 try {
                     dao.insert(qualified.row)
@@ -118,7 +126,7 @@ class LastFmScrobbleEngine(
         }
     }
 
-    fun onTrackStopped() {
+    override fun onTrackStopped() {
         synchronized(playbackLock) { playback = null }
         nowPlayingJob?.cancel()
     }
@@ -131,7 +139,7 @@ class LastFmScrobbleEngine(
         latestLovedChange[key] = sequence
         scope.launch {
             try {
-                operationMutex.withLock {
+                networkMutex.withLock {
                     if (expected != generation.get() || !settings.value.syncLovedTracks || latestLovedChange[key] != sequence) return@withLock
                     if (!allowed()) { onError("Connect to an allowed network to sync this loved track."); return@withLock }
                     val account = access() ?: return@withLock
@@ -151,21 +159,23 @@ class LastFmScrobbleEngine(
         onTrackStopped()
         nowPlayingJob?.cancelAndJoin()
         retryJob?.cancel()
-        operationMutex.withLock {
-            if (clearQueue) dao.clear()
-            action()
-            authenticationBlocked = false
+        networkMutex.withLock {
+            dbMutex.withLock {
+                if (clearQueue) dao.clear()
+                action()
+                authenticationBlocked = false
+            }
         }
         requestFlush()
     }
 
-    suspend fun flushPendingScrobbles() = operationMutex.withLock {
+    suspend fun flushPendingScrobbles() = networkMutex.withLock {
         if (!allowed() || !settings.value.scrobblingEnabled || authenticationBlocked) return@withLock
         val account = access() ?: return@withLock
         val expectedGeneration = generation.get()
-        dao.pruneOldFailed()
+        dbMutex.withLock { dao.pruneOldFailed() }
         while (allowed() && settings.value.scrobblingEnabled && expectedGeneration == generation.get()) {
-            val batch = dao.getBatch(50)
+            val batch = dbMutex.withLock { dao.getBatch(50) }
             if (batch.isEmpty()) return@withLock
             val now = wallClockMs()
             val nextAttempt = batch.maxOf { if (it.attemptCount == 0) 0 else it.lastAttemptMs.coerceAtMost(now) + retryDelayMs(it.attemptCount) }
@@ -174,12 +184,14 @@ class LastFmScrobbleEngine(
                 val result = gateway.scrobble(account.credentials, account.session, batch)
                 val ids = batch.map { it.id }.toSet()
                 val completed = (result.acceptedIds + result.rejectedIds).filter { it in ids }.distinct()
-                if (completed.isNotEmpty()) dao.deleteByIds(completed)
+                if (completed.isNotEmpty()) dbMutex.withLock { dao.deleteByIds(completed) }
                 if (result.rejectedIds.isNotEmpty()) onError("Last.fm rejected one or more scrobbles as invalid or too old.")
                 val retry = ids - completed.toSet()
                 if (retry.isNotEmpty()) {
-                    dao.incrementAttempt(retry.toList(), now, "Last.fm did not accept this scrobble yet.")
-                    dao.pruneOldFailed()
+                    dbMutex.withLock {
+                        dao.incrementAttempt(retry.toList(), now, "Last.fm did not accept this scrobble yet.")
+                        dao.pruneOldFailed()
+                    }
                     scheduleRetry(retryDelayMs(batch.maxOf { it.attemptCount } + 1))
                     return@withLock
                 }
@@ -187,8 +199,10 @@ class LastFmScrobbleEngine(
             catch (exception: Exception) {
                 val transient = exception !is LastFmApiException || exception.isTransient
                 if (transient) {
-                    dao.incrementAttempt(batch.map { it.id }, now, "Last.fm is temporarily unavailable.")
-                    dao.pruneOldFailed()
+                    dbMutex.withLock {
+                        dao.incrementAttempt(batch.map { it.id }, now, "Last.fm is temporarily unavailable.")
+                        dao.pruneOldFailed()
+                    }
                     scheduleRetry(retryDelayMs(batch.maxOf { it.attemptCount } + 1))
                 } else authenticationBlocked = true
                 onError(if (transient) "Scrobbles are queued for retry." else "Check your Last.fm credentials and sign in again. Scrobbles remain queued.")

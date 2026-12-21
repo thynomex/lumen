@@ -130,6 +130,7 @@ fun RecapStoryViewer(
     var held by remember { mutableStateOf(false) }
     var manuallyPaused by remember { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
+    var playlistOpen by remember(period, index) { mutableStateOf(false) }
     var shareError by remember { mutableStateOf<String?>(null) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
@@ -142,8 +143,8 @@ fun RecapStoryViewer(
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(period, index, stories.size, resumed, held, manuallyPaused, sharing) {
-        if (!resumed || held || manuallyPaused || sharing) return@LaunchedEffect
+    LaunchedEffect(period, index, stories.size, resumed, held, manuallyPaused, sharing, playlistOpen) {
+        if (!resumed || held || manuallyPaused || sharing || playlistOpen) return@LaunchedEffect
         var previousFrame = 0L
         while (isActive) {
             val frame = withFrameNanos { it }
@@ -198,7 +199,9 @@ fun RecapStoryViewer(
             RecapStoryCard(slide, Modifier.fillMaxSize().verticalScroll(scroll), offline = filters.offlineOnlyMode)
         }
         shareError?.let { Text(it, Modifier.padding(horizontal = 24.dp), color = Color.White, style = MaterialTheme.typography.bodySmall) }
-        if (slide.kind == RecapSlideKind.SUMMARY) RecapPlaylistAction(slide, accent.toArgb())
+        if (slide.kind == RecapSlideKind.SUMMARY) {
+            RecapPlaylistAction(slide, accent.toArgb(), playlistOpen) { playlistOpen = it }
+        }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             IconButton(onClick = ::previous, enabled = index > 0) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Previous story", tint = Color.White.copy(alpha = if (index > 0) 1f else 0.3f)) }
             if (slide.kind == RecapSlideKind.SUMMARY) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -210,24 +213,8 @@ fun RecapStoryViewer(
                             val artist = slide.topArtists.firstOrNull()
                             val portrait = loadRecapArtwork(context, artist?.portraitUrl, artist?.artworkUrl, 256, filters.offlineOnlyMode)
                             val pngBytes = RecapShareRenderer.renderPng(slide, accent.toArgb(), portrait)
-                            withContext(Dispatchers.IO) {
-                                val fileName = "Lumen_Recap_${System.currentTimeMillis()}.png"
-                                val values = android.content.ContentValues().apply {
-                                    put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                                    put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
-                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                                        put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Lumen")
-                                    }
-                                }
-                                val resolver = context.contentResolver
-                                val uri = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                                if (uri != null) {
-                                    resolver.openOutputStream(uri)?.use { out -> out.write(pngBytes) }
-                                } else {
-                                    throw IllegalStateException("MediaStore insert returned null")
-                                }
-                            }
-                            com.lumen.audio.ui.SnackbarController.showMessage("Recap poster saved to Pictures/Lumen")
+                            saveRecapImage(context, "Lumen_Recap", pngBytes)
+                            com.lumen.audio.ui.SnackbarController.showMessage("Recap poster saved to gallery")
                         }
                         catch (cancelled: CancellationException) { throw cancelled }
                         catch (_: Exception) { shareError = "Could not save recap image to gallery." }

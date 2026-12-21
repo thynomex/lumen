@@ -29,6 +29,7 @@ import com.lumen.audio.data.sourcepool.HiFiStreams
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.CacheDataSource
 import kotlinx.coroutines.async
+import com.lumen.audio.model.ArtistCredit
 import com.lumen.audio.model.SongItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
@@ -73,7 +74,13 @@ object SongDownloader {
     fun cleanArtist(artist: String): String = DownloadFileNames.cleanArtist(artist)
     fun cleanAlbum(title: String): String = DownloadFileNames.cleanAlbum(title)
 
-    fun downloadSong(context: Context, song: SongItem, format: DownloadFormat = PlaybackQolPreferences(context).downloadFormat, playlistTitle: String? = null) {
+    fun downloadSong(
+        context: Context,
+        song: SongItem,
+        format: DownloadFormat = PlaybackQolPreferences(context).downloadFormat,
+        playlistTitle: String? = null,
+        replaceExisting: Boolean = false
+    ) {
         val videoId = song.videoId
         if (videoId.isNullOrEmpty()) {
             com.lumen.audio.ui.SnackbarController.showMessage("Local songs are already offline")
@@ -86,8 +93,11 @@ object SongDownloader {
         }
         val appContext = context.applicationContext
         val notificationId = videoId.hashCode().and(Int.MAX_VALUE).coerceAtLeast(1)
-        val cleanTitleStr = cleanTitle(song.title)
-        val cleanArtistStr = cleanArtist(song.artist)
+        val tagTitle = LocalTrackMetadata.knownTitle(cleanTitle(song.title)) ?: LocalTrackMetadata.knownTitle(song.title)
+        val cleanTitleStr = tagTitle ?: "Unknown Title"
+        fun downloadArtist() = ArtistCredit.known(cleanArtist(song.artist))
+            ?: YouTubeMusic.knownMusicArtist(videoId)?.let(::cleanArtist)?.let(ArtistCredit::known)
+        fun filename(artist: String?, extension: String) = "$cleanTitleStr - ${ArtistCredit.display(artist)} [$videoId].$extension"
         val folder = playlistTitle?.let {
             val segment = it.replace(Regex("[^\\p{L}\\p{N} ._-]"), "_").take(80).trim(' ', '.').ifBlank { "Playlist" }
             "Lumen/Playlists/$segment"
@@ -103,7 +113,8 @@ object SongDownloader {
             var published = false
             try {
                 downloadSlots.withPermit {
-                    if (getDownloadedUri(appContext, song) != null) {
+                    val previousDownload = getDownloadedUri(appContext, song)
+                    if (shouldSkipDownload(previousDownload?.toString(), replaceExisting)) {
                         com.lumen.audio.ui.SnackbarController.showMessage("Already downloaded: $cleanTitleStr")
                         return@withPermit
                     }
@@ -122,8 +133,7 @@ object SongDownloader {
                     var stream = online ?: YouTubeMusic.cachedDownloadStream(videoId) ?: throw IOException(NETWORK_REQUIRED)
 
                     val extension = DownloadTransfer.extensionFor(stream.mimeType)
-                    val fileName = "$cleanTitleStr - $cleanArtistStr [$videoId].$extension"
-                    val destination = AudioFileManager.createOutputFile(appContext, fileName, folder)
+                    val destination = AudioFileManager.createOutputFile(appContext, filename(downloadArtist(), extension), folder)
                     // A cancelled callback must never write into or delete a retry's file.
                     val targetFile = File.createTempFile("download-", ".part", destination.parentFile)
                     outputFile = targetFile
@@ -202,14 +212,15 @@ object SongDownloader {
 
                     val sourceExtension = DownloadTransfer.extensionFor(stream.mimeType)
                     val publicationExtension = format.extension ?: DownloadTransfer.publicationExtensionFor(stream.mimeType)
+                    val metadata = LocalTrackMetadata(tagTitle, downloadArtist(),
+                        song.albumName?.takeIf { it.isNotBlank() } ?: tagTitle?.let(::cleanAlbum))
+                    val finalName = filename(metadata.artist, publicationExtension)
                     val audioFile = if (publicationExtension != sourceExtension) {
-                        AudioFileManager.createOutputFile(
-                            appContext, "$cleanTitleStr - $cleanArtistStr [$videoId].$publicationExtension", folder
-                        ).also { converted ->
+                        AudioFileManager.createOutputFile(appContext, finalName, folder).also { converted ->
                             publicationFile = converted
                             remuxToAudio(targetFile, converted, stream.mimeType, format, PlaybackQolPreferences(appContext).downloadAudioQuality)
                         }
-                    } else AudioFileManager.createOutputFile(appContext, "$cleanTitleStr - $cleanArtistStr [$videoId].$publicationExtension", folder).also {
+                    } else AudioFileManager.createOutputFile(appContext, finalName, folder).also {
                         publicationFile = it
                         if (!targetFile.renameTo(it)) throw IOException("Could not save downloaded audio")
                     }
@@ -218,16 +229,15 @@ object SongDownloader {
 
                     // Tag containers supported by jaudiotagger; unsupported containers still keep valid audio.
                     try {
-                        val cleanAlbumStr = cleanAlbum(song.title)
                         val lyrics = try {
-                            LyricsFetchManager.getInstance(appContext).lyricsForDownload(song.title, song.artist, song.albumName, song.duration, videoId, networkDownloadAllowed(appContext))
+                            LyricsFetchManager.getInstance(appContext).lyricsForDownload(song.title, metadata.artist.orEmpty(), metadata.album, song.duration, videoId, networkDownloadAllowed(appContext))
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (error: Exception) {
                             Log.d(TAG, "No lyrics available for download", error)
                             null
                         }
-                        LocalAudioTagWriter.write(audioFile, cleanTitleStr, cleanArtistStr, cleanAlbumStr, artworkBytes, "image/jpeg", lyrics)
+                        LocalAudioTagWriter.write(audioFile, metadata.title, metadata.artist, metadata.album, artworkBytes, "image/jpeg", lyrics)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (e: Exception) {
@@ -237,13 +247,31 @@ object SongDownloader {
                     currentCoroutineContext().ensureActive()
                     val localUri = if (configuredTree != null) {
                         DownloadDestination.publish(appContext.contentResolver, configuredTree, playlistTitle?.let { folder.substringAfterLast('/') }, audioFile)
-                    } else AudioFileManager.publishFile(appContext, audioFile, folder)
-                    DownloadedSongPreferences(appContext.getSharedPreferences(DOWNLOAD_PREFS, Context.MODE_PRIVATE))
-                        .write(videoId, localUri.toString())
+                    } else AudioFileManager.publishFile(appContext, audioFile, folder, metadata)
+                    publishDownloadReplacement(
+                        videoId = videoId,
+                        newUri = localUri.toString(),
+                        previousUri = previousDownload?.toString(),
+                        writeMapping = { id, uri ->
+                            DownloadedSongPreferences(appContext.getSharedPreferences(DOWNLOAD_PREFS, Context.MODE_PRIVATE))
+                                .write(id, uri)
+                        },
+                        deletePrevious = { oldUri ->
+                            try {
+                                val uri = Uri.parse(oldUri)
+                                when (uri.scheme) {
+                                    "file" -> uri.path?.let(::File)?.delete()
+                                    "content" -> appContext.contentResolver.delete(uri, null, null)
+                                }
+                            } catch (error: Exception) {
+                                Log.d(TAG, "Could not remove replaced download: ${error.message}")
+                            }
+                        }
+                    )
                     published = true
 
                     // Show completion status
-                    showFinishedNotification(appContext, cleanTitleStr, cleanArtistStr, notificationId)
+                    showFinishedNotification(appContext, cleanTitleStr, ArtistCredit.display(metadata.artist), notificationId)
 
                     withContext(Dispatchers.Main) {
                         com.lumen.audio.ui.SnackbarController.showMessage(
@@ -268,6 +296,21 @@ object SongDownloader {
                 _downloadProgress.update { it - videoId }
             }
         }
+    }
+
+    internal fun shouldSkipDownload(existingUri: String?, replaceExisting: Boolean): Boolean =
+        existingUri != null && !replaceExisting
+
+    /** Point playback at the completed replacement before best-effort cleanup of the prior file. */
+    internal fun publishDownloadReplacement(
+        videoId: String,
+        newUri: String,
+        previousUri: String?,
+        writeMapping: (String, String) -> Unit,
+        deletePrevious: (String) -> Unit
+    ) {
+        writeMapping(videoId, newUri)
+        if (previousUri != null && previousUri != newUri) runCatching { deletePrevious(previousUri) }
     }
 
     private fun networkDownloadAllowed(context: Context): Boolean {

@@ -1,5 +1,6 @@
 package com.lumen.audio.ui
 
+import com.lumen.audio.model.ArtistCredit
 import android.annotation.SuppressLint
 import androidx.compose.material.icons.rounded.Close
 import android.content.res.Configuration
@@ -177,7 +178,7 @@ fun QueueBottomSheetContent(
                     .background(MaterialTheme.colorScheme.outlineVariant)
             )
 
-            com.lumen.audio.ui.library.SaveQueueToPlaylist(displayedSongs)
+            com.lumen.audio.ui.library.SaveQueueToPlaylist(displayedSongs, currentIndex = currentSongIndex)
             if (!isLandscape) {
                 // PORTRAIT: Standard Flow Layout
                 Spacer(modifier = Modifier.height(20.dp))
@@ -503,7 +504,7 @@ fun QueueListItem(
         },
         supportingContent = {
             Text(
-                text = song.artist,
+                text = ArtistCredit.display(song.artist),
                 fontSize = 13.sp,
                 color = if (isPlaying) MaterialTheme.colorScheme.primary.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,

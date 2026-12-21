@@ -95,9 +95,7 @@ class SpotifyApiClient(
         requireId(id)
         if (preferPathfinder) {
             try {
-                val res = fetchPlaylistPathfinder(id, offset = 0, limit = 100)
-                val parsed = SpotifyJson.tracks(res.json()).items
-                if (parsed.isNotEmpty()) return parsed
+                return pathfinderPlaylistTracks(id)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: SpotifyException) {
@@ -107,34 +105,90 @@ class SpotifyApiClient(
         return pages("$API/playlists/$id/tracks?limit=100", null, SpotifyJson::tracks).value.orEmpty()
     }
 
-    private suspend fun pathfinderPlaylists(etag: String?): SpotifyApiResult<List<SpotifyPlaylist>> {
-        val vars = JsonObject().apply {
-            add("filters", com.google.gson.JsonArray().apply { add("Playlists") })
-            add("order", com.google.gson.JsonNull.INSTANCE)
-            addProperty("textFilter", "")
-            add("features", com.google.gson.JsonArray().apply {
-                add("LIKED_SONGS"); add("YOUR_EPISODES_V2"); add("PRERELEASES"); add("EVENTS")
-            })
-            addProperty("limit", 50)
-            addProperty("offset", 0)
-            addProperty("flatten", false)
-            add("expandedFolders", com.google.gson.JsonArray())
-            add("folderUri", com.google.gson.JsonNull.INSTANCE)
-            addProperty("includeFoldersWhenFlattening", true)
-        }
-        val res = pathfinder("libraryV3", HASH_LIBRARY_V3, vars, etag)
-        if (res.code == 304) return SpotifyApiResult(null, res.etag, true)
-        return SpotifyApiResult(SpotifyJson.playlists(res.json()).items, res.etag)
-    }
+    private suspend fun pathfinderPlaylists(etag: String?): SpotifyApiResult<List<SpotifyPlaylist>> = pathfinderPages(
+        pageSize = LIBRARY_PAGE_SIZE,
+        etag = etag,
+        fetchPage = { offset, limit, pageEtag ->
+            val vars = JsonObject().apply {
+                add("filters", com.google.gson.JsonArray().apply { add("Playlists") })
+                add("order", com.google.gson.JsonNull.INSTANCE)
+                addProperty("textFilter", "")
+                add("features", com.google.gson.JsonArray().apply {
+                    add("LIKED_SONGS"); add("YOUR_EPISODES_V2"); add("PRERELEASES"); add("EVENTS")
+                })
+                addProperty("limit", limit)
+                addProperty("offset", offset)
+                addProperty("flatten", false)
+                add("expandedFolders", com.google.gson.JsonArray())
+                add("folderUri", com.google.gson.JsonNull.INSTANCE)
+                addProperty("includeFoldersWhenFlattening", true)
+            }
+            pathfinder("libraryV3", HASH_LIBRARY_V3, vars, pageEtag)
+        },
+        extractContainer = { root ->
+            root?.asObject()?.get("data")?.asObject()?.get("me")?.asObject()?.get("libraryV3")?.asObject()
+        },
+        parsePage = SpotifyJson::playlists,
+    )
 
-    private suspend fun pathfinderLikedTracks(etag: String?): SpotifyApiResult<List<SpotifyTrack>> {
-        val vars = JsonObject().apply {
-            addProperty("offset", 0)
-            addProperty("limit", 50)
+    private suspend fun pathfinderLikedTracks(etag: String?): SpotifyApiResult<List<SpotifyTrack>> = pathfinderPages(
+        pageSize = LIBRARY_PAGE_SIZE,
+        etag = etag,
+        fetchPage = { offset, limit, pageEtag ->
+            val vars = JsonObject().apply {
+                addProperty("offset", offset)
+                addProperty("limit", limit)
+            }
+            pathfinder("fetchLibraryTracks", HASH_LIBRARY_TRACKS, vars, pageEtag)
+        },
+        extractContainer = { root ->
+            root?.asObject()?.get("data")?.asObject()?.get("me")?.asObject()?.get("library")?.asObject()?.get("tracks")?.asObject()
+        },
+        parsePage = SpotifyJson::tracks,
+    )
+
+    private suspend fun pathfinderPlaylistTracks(id: String): List<SpotifyTrack> = pathfinderPages(
+        pageSize = PLAYLIST_TRACKS_PAGE_SIZE,
+        fetchPage = { offset, limit, _ -> fetchPlaylistPathfinder(id, offset = offset, limit = limit) },
+        extractContainer = { root ->
+            root?.asObject()?.get("data")?.asObject()?.get("playlistV2")?.asObject()?.get("content")?.asObject()
+        },
+        parsePage = SpotifyJson::tracks,
+    ).value.orEmpty()
+
+    private suspend fun <T> pathfinderPages(
+        pageSize: Int,
+        etag: String? = null,
+        fetchPage: suspend (offset: Int, limit: Int, pageEtag: String?) -> SpotifyHttpResponse,
+        extractContainer: (JsonElement?) -> JsonObject?,
+        parsePage: (JsonElement?) -> SpotifyPage<T>,
+    ): SpotifyApiResult<List<T>> {
+        val items = mutableListOf<T>()
+        var offset = 0
+        var pagesFetched = 0
+        var initialEtag: String? = null
+        while (pagesFetched < MAX_PAGES) {
+            val res = fetchPage(offset, pageSize, if (pagesFetched == 0) etag else null)
+            if (pagesFetched == 0 && res.code == 304) {
+                return SpotifyApiResult(null, res.etag, true)
+            }
+            if (pagesFetched == 0) initialEtag = res.etag
+            val container = extractContainer(res.json())
+                ?: throw SpotifyException("Spotify returned an unexpected response.")
+            val page = parsePage(container)
+            items.addAll(page.items)
+            pagesFetched++
+            if (page.rawCount <= 0) break
+            offset += page.rawCount
+            val explicitTotal = container.longOrNull("totalCount") ?: container.longOrNull("total")
+            val hasMore = if (explicitTotal != null) {
+                offset.toLong() < explicitTotal
+            } else {
+                page.rawCount >= pageSize
+            }
+            if (!hasMore) break
         }
-        val res = pathfinder("fetchLibraryTracks", HASH_LIBRARY_TRACKS, vars, etag)
-        if (res.code == 304) return SpotifyApiResult(null, res.etag, true)
-        return SpotifyApiResult(SpotifyJson.tracks(res.json()).items, res.etag)
+        return SpotifyApiResult(items.toList(), if (pagesFetched == 1) initialEtag else null)
     }
 
     override suspend fun search(query: String): List<SpotifyTrack> {
@@ -227,7 +281,7 @@ class SpotifyApiClient(
         val items = page.items.toMutableList()
         val visited = hashSetOf(url)
         val expectedPath = url.toHttpUrl().encodedPath
-        while (page.next != null && visited.size < 200) {
+        while (page.next != null && visited.size < MAX_PAGES) {
             val next = page.next
             val parsed = next.toHttpUrl()
             if (parsed.host != "api.spotify.com" || parsed.encodedPath != expectedPath || !visited.add(next)) break
@@ -280,6 +334,9 @@ class SpotifyApiClient(
     private fun SpotifyHttpResponse.json(): JsonElement? = SpotifyJson.parse(body)
         ?: throw SpotifyException("Spotify returned an unreadable response.")
     private fun JsonElement.asObject(): JsonObject? = takeIf { isJsonObject }?.asJsonObject
+    private fun JsonObject.longOrNull(name: String): Long? = try {
+        get(name)?.takeIf { it.isJsonPrimitive }?.asLong
+    } catch (_: Exception) { null }
     private fun requireId(id: String) { require(Regex("[A-Za-z0-9]{1,128}").matches(id)) }
 
     companion object {
@@ -290,5 +347,8 @@ class SpotifyApiClient(
         const val HASH_LIBRARY_TRACKS = "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240"
         const val HASH_FETCH_PLAYLIST = "346811f856fb0b7e4f6c59f8ebea78dd081c6e2fb01b77c954b26259d5fc6763"
         const val HASH_PROFILE_ATTRIBUTES = "53bcb064f6cd18c23f752bc324a791194d20df612d8e1239c735144ab0399ced"
+        private const val LIBRARY_PAGE_SIZE = 50
+        private const val PLAYLIST_TRACKS_PAGE_SIZE = 100
+        private const val MAX_PAGES = 200
     }
 }

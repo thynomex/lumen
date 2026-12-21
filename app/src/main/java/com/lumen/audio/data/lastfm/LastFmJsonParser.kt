@@ -46,7 +46,8 @@ object LastFmJsonParser {
                 url = track.text("url"),
                 playCount = track.text("playcount").toLongOrNull() ?: 0,
                 playedAtSec = track.objectOrNull("date")?.text("uts")?.toLongOrNull(),
-                isNowPlaying = track.objectOrNull("@attr")?.text("nowplaying") == "true"
+                isNowPlaying = track.objectOrNull("@attr")?.text("nowplaying") == "true",
+                isLoved = container == "lovedtracks" || track.text("loved") in setOf("1", "true")
             )
         }
     }

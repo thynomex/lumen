@@ -1,5 +1,6 @@
 package com.lumen.audio.ui.library
 
+import com.lumen.audio.model.ArtistCredit
 import com.lumen.audio.model.SongItem
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -298,7 +299,7 @@ private fun prepareOrder(
         val song = source.songs[sourceIndex]
         val header = when (order) {
             SortOrder.A_Z -> source.titleHeaders[sourceIndex]
-            SortOrder.ARTIST -> song.artist.ifBlank { "Unknown Artist" }
+            SortOrder.ARTIST -> ArtistCredit.display(song.artist)
             SortOrder.DURATION -> durationHeader(song.duration)
             SortOrder.DATE_ADDED -> {
                 val days = (now - song.dateAdded) / DAY_SECONDS

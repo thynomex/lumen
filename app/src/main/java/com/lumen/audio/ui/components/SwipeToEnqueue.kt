@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -44,30 +45,31 @@ internal fun SwipeOnlineSong(song: OnlineSong?, content: @Composable () -> Unit)
 internal fun SwipeToEnqueue(identity: Any, onEnqueue: (Boolean) -> Unit, content: @Composable () -> Unit) {
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
     val enqueue by rememberUpdatedState(onEnqueue)
-    var offset by remember(identity) { mutableFloatStateOf(0f) }
+    val offsetState = remember(identity) { mutableFloatStateOf(0f) }
+    val showBackdrop by remember(identity) { derivedStateOf { offsetState.floatValue != 0f } }
+    val isNext by remember(identity, direction) { derivedStateOf { offsetState.floatValue * direction > 0f } }
     Box(Modifier.fillMaxWidth().clipToBounds().pointerInput(identity, direction) {
         try {
             detectHorizontalDragGestures(
-                onDragCancel = { offset = 0f },
+                onDragCancel = { offsetState.floatValue = 0f },
                 onDragEnd = {
-                    val distance = offset
-                    offset = 0f
+                    val distance = offsetState.floatValue
+                    offsetState.floatValue = 0f
                     if (abs(distance) >= size.width * 0.28f) enqueue(distance * direction > 0)
                 }
             ) { change, delta ->
                 change.consume()
-                offset = (offset + delta).coerceIn(-size.width.toFloat(), size.width.toFloat())
+                offsetState.floatValue = (offsetState.floatValue + delta).coerceIn(-size.width.toFloat(), size.width.toFloat())
             }
-        } finally { offset = 0f }
+        } finally { offsetState.floatValue = 0f }
     }) {
-        if (offset != 0f) {
-            val next = offset * direction > 0f
+        if (showBackdrop) {
             Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.secondaryContainer),
-                contentAlignment = if (next) Alignment.CenterStart else Alignment.CenterEnd) {
-                Text(if (next) "Play next" else "Add to queue", Modifier.padding(horizontal = 12.dp),
+                contentAlignment = if (isNext) Alignment.CenterStart else Alignment.CenterEnd) {
+                Text(if (isNext) "Play next" else "Add to queue", Modifier.padding(horizontal = 12.dp),
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
             }
         }
-        Box(Modifier.fillMaxWidth().graphicsLayer { translationX = offset }) { content() }
+        Box(Modifier.fillMaxWidth().graphicsLayer { translationX = offsetState.floatValue }) { content() }
     }
 }

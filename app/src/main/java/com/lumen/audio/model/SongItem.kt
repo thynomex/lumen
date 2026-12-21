@@ -1,11 +1,11 @@
 package com.lumen.audio.model
 
 import android.net.Uri
-import java.io.File
 import java.io.Serializable
 import androidx.core.net.toUri
 import com.lumen.audio.util.LocalArtwork
 import com.lumen.audio.util.LocalArtworkSource
+import com.lumen.audio.util.LocalTrackMetadata
 
 data class SongItem(
     @JvmField val id: Long,
@@ -36,7 +36,7 @@ data class SongItem(
             uriString = value.toString()
         }
 
-    // Main constructor with automatic cleaning fallbacks
+    // MediaStore and legacy playlist rows may have only a path.
     constructor(
         id: Long,
         rawTitle: String?,
@@ -45,16 +45,13 @@ data class SongItem(
         path: String?,
         duration: Long,
         dateAdded: Long
-    ) : this(
-        id,
-        cleanTitle(rawTitle, path),
-        cleanArtist(rawArtist, path),
-        albumId,
-        path,
-        duration,
-        dateAdded,
-        path
-    )
+    ) : this(id, LocalTrackMetadata.resolve(LocalTrackMetadata(), LocalTrackMetadata(rawTitle, rawArtist), path, null),
+        albumId, path, duration, dateAdded)
+
+    private constructor(id: Long, metadata: LocalTrackMetadata, albumId: Long, path: String?, duration: Long, dateAdded: Long) :
+        this(id, metadata.title ?: "Unknown Title", metadata.artist.orEmpty(), albumId, path, duration, dateAdded, path) {
+        uriString = path?.takeIf { it.startsWith("content://") || it.startsWith("file://") }
+    }
 
     // Secondary constructor without duration for backwards compatibility
     constructor(id: Long, title: String?, artist: String?, albumId: Long, path: String?, dateAdded: Long) : 
@@ -82,6 +79,40 @@ data class SongItem(
         else -> model.toString()
     }
 
+    internal val storageId: String get() = videoId?.takeIf { it.isNotBlank() } ?: id.toString()
+    internal val storedSource: String? get() = thumbnailUrl ?: uriString?.takeIf {
+        videoId.isNullOrBlank() && (it.startsWith("content://") || it.startsWith("file://"))
+    } ?: path
+
+    internal fun sameTrackAs(other: SongItem): Boolean {
+        if (!videoId.isNullOrBlank() || !other.videoId.isNullOrBlank()) return videoId == other.videoId
+        return id == other.id && (id >= 0 || uriString == other.uriString)
+    }
+
+    /** The data-class copy alone drops the playback URI and fields outside the constructor. */
+    internal fun withMetadata(title: String = this.title, artist: String, artistId: String? = this.artistId): SongItem =
+        copy(title = title, artist = artist).also {
+            it.uriString = uriString
+            it.videoId = videoId
+            it.thumbnailUrl = thumbnailUrl
+            it.artistId = artistId
+            it.albumName = albumName
+            it.isExplicit = isExplicit
+            it.lufs = lufs
+            it.artworkVersion = artworkVersion
+        }
+
+    internal fun withRecoveredMetadata(candidate: String?, candidateId: String? = null, recoveredTitle: String? = null): SongItem {
+        val existing = ArtistCredit.known(artist)
+        val incoming = ArtistCredit.known(candidate)
+        val credit = existing ?: incoming.orEmpty()
+        val id = if (incoming != null && (existing == null || artistId.isNullOrBlank() && incoming.equals(existing, true)))
+            candidateId?.takeIf { it.isNotBlank() } ?: artistId else artistId
+        val newTitle = if (recoveredTitle != null && LocalTrackMetadata.knownTitle(title) == null)
+            LocalTrackMetadata.knownTitle(recoveredTitle) ?: title else title
+        return if (credit == artist && id == artistId && newTitle == title) this else withMetadata(newTitle, credit, id)
+    }
+
     @androidx.annotation.WorkerThread
     fun getEmbeddedPicture(context: android.content.Context): ByteArray? =
         (getArtworkModel() as? LocalArtworkSource)?.let { LocalArtwork.readEmbeddedPicture(context, it) }
@@ -98,58 +129,13 @@ data class SongItem(
     }
 
     companion object {
-        private fun cleanTitle(rawTitle: String?, path: String?): String {
-            var cleanTitle = rawTitle ?: "Unknown Title"
-            if (cleanTitle.trim().isEmpty() || cleanTitle.equals("<unknown>", ignoreCase = true)) {
-                cleanTitle = "Unknown Title"
-            }
-            if (path != null && cleanTitle == "Unknown Title") {
-                try {
-                    var fileName = File(path).name
-                    if (fileName.lowercase().endsWith(".mp3")) {
-                        fileName = fileName.substring(0, fileName.length - 4)
-                    } else if (fileName.lowercase().endsWith(".m4a")) {
-                        fileName = fileName.substring(0, fileName.length - 4)
-                    }
-                    if (fileName.contains(" - ")) {
-                        val parts = fileName.split(" - ", limit = 2)
-                        cleanTitle = parts[0].trim()
-                    } else {
-                        cleanTitle = fileName.trim()
-                    }
-                } catch (_: Exception) {}
-            }
-            return cleanTitle
-        }
-
-        private fun cleanArtist(rawArtist: String?, path: String?): String {
-            var cleanArtist = rawArtist ?: "Unknown Artist"
-            if (cleanArtist.trim().isEmpty() || cleanArtist.equals("<unknown>", ignoreCase = true)) {
-                cleanArtist = "Unknown Artist"
-            }
-            if (path != null && cleanArtist == "Unknown Artist") {
-                try {
-                    var fileName = File(path).name
-                    if (fileName.lowercase().endsWith(".mp3")) {
-                        fileName = fileName.substring(0, fileName.length - 4)
-                    } else if (fileName.lowercase().endsWith(".m4a")) {
-                        fileName = fileName.substring(0, fileName.length - 4)
-                    }
-                    if (fileName.contains(" - ")) {
-                        val parts = fileName.split(" - ", limit = 2)
-                        cleanArtist = parts[1].trim()
-                    }
-                } catch (_: Exception) {}
-            }
-            return cleanArtist
-        }
-
         @JvmStatic
         @JvmOverloads
         fun createOnlineSong(videoId: String?, title: String?, artist: String?, streamUrl: String?, durationMs: Long, thumbnailUrl: String?, artistId: String? = null, isExplicit: Boolean = false): SongItem {
             val id = videoId?.hashCode()?.toLong() ?: (streamUrl?.hashCode()?.toLong() ?: System.currentTimeMillis())
-            val song = SongItem(id, title ?: "Unknown Title", artist ?: "Unknown Artist", -1, streamUrl, durationMs, System.currentTimeMillis())
-            song.contentUri = (streamUrl ?: "").toUri()
+            val song = SongItem(id, title?.takeIf { it.isNotBlank() } ?: "Unknown Title", ArtistCredit.known(artist).orEmpty(),
+                -1, streamUrl, durationMs, System.currentTimeMillis(), streamUrl)
+            song.uriString = streamUrl.orEmpty()
             song.thumbnailUrl = thumbnailUrl?.let { enhanceThumbnailUrl(it) }
             song.videoId = videoId
             song.artistId = artistId
@@ -186,12 +172,12 @@ data class SongItem(
 fun SongItem.toPlaylistSongEntity(playlistId: Long, position: Int = 0): com.lumen.audio.data.db.PlaylistSongEntity {
     return com.lumen.audio.data.db.PlaylistSongEntity(
         playlistId = playlistId,
-        songId = this.videoId ?: this.id.toString(),
+        songId = storageId,
         title = this.title,
-        artist = this.artist,
+        artist = ArtistCredit.known(artist).orEmpty(),
         album = albumName.orEmpty(),
         duration = this.duration,
-        thumbnailUrl = this.thumbnailUrl ?: this.path,
+        thumbnailUrl = storedSource,
         addedAt = System.currentTimeMillis(),
         position = position,
         lufs = this.lufs,

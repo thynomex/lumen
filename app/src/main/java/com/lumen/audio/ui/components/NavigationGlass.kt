@@ -4,6 +4,8 @@ import android.os.Build
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.unit.dp
@@ -22,6 +24,7 @@ import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.Backdrop
 import dev.chrisbanes.haze.HazeState
 
+@Immutable
 internal data class NavigationGlass(
     val source: Modifier,
     val bar: Modifier,
@@ -35,8 +38,9 @@ internal fun rememberNavigationGlass(quality: GlassQuality, floating: Boolean): 
     val haze = rememberSpatialHazeState(quality != GlassQuality.Off)
     if (quality == GlassQuality.LiquidGlass && Build.VERSION.SDK_INT >= 33) {
         val backdrop = rememberLayerBackdrop()
-        return NavigationGlass(
-            source = Modifier.layerBackdrop(backdrop).then(if (haze != null) Modifier.spatialHazeSource(haze) else Modifier),
+        // Backdrop is the active glass engine on API 33+. Avoid a simultaneous full-window Haze source.
+        return remember(quality, floating, backdrop) { NavigationGlass(
+            source = Modifier.layerBackdrop(backdrop),
             bar = Modifier.drawBackdrop(
                 backdrop = backdrop, shape = { shape }, effects = {
                     vibrancy()
@@ -44,9 +48,9 @@ internal fun rememberNavigationGlass(quality: GlassQuality, floating: Boolean): 
                     lens(12.dp.toPx(), 18.dp.toPx(), depthEffect = true, chromaticAberration = true)
                 }
             ),
-            hazeState = haze,
+            hazeState = null,
             backdrop = backdrop
-        )
+        ) }
     }
     if (haze == null) return NavigationGlass(Modifier, Modifier, null, null)
     val surfaceColor = MaterialTheme.colorScheme.surface
@@ -63,10 +67,14 @@ internal fun rememberNavigationGlass(quality: GlassQuality, floating: Boolean): 
             tint = surfaceColor.copy(alpha = 0.62f)
         )
     }
-    return NavigationGlass(
-        source = Modifier.spatialHazeSource(haze),
-        bar = Modifier.spatialHazeEffect(haze, style = hazeStyle, backgroundColor = surfaceColor, shape = shape),
-        hazeState = haze,
-        backdrop = null
-    )
+    val sourceModifier = remember(haze) { Modifier.spatialHazeSource(haze) }
+    val barModifier = Modifier.spatialHazeEffect(haze, style = hazeStyle, backgroundColor = surfaceColor, shape = shape)
+    return remember(sourceModifier, barModifier, haze) {
+        NavigationGlass(
+            source = sourceModifier,
+            bar = barModifier,
+            hazeState = haze,
+            backdrop = null
+        )
+    }
 }

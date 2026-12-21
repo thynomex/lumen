@@ -34,6 +34,12 @@ object YouTubeMusic {
             player.streams.minOfOrNull { StreamCachePolicy.expiresAt(it.url, now) } ?: now
         }
     )
+    private val trackMetadata = PlayerMetadataStore()
+    private val watchTrackCache = StreamRequestCache<String, OnlineSong>(
+        scope = appScope,
+        maxEntries = 200,
+        expiresAt = { _, now -> now + StreamCachePolicy.MAX_AGE_MS }
+    )
     private val webMetadataCache = PlayerWebMetadataCache(appScope, InnerTubeClient::playerWebRemix)
     private val nativeRetryPolicy = NativePlayerRetryPolicy()
     private val prefetchLock = Any()
@@ -76,6 +82,8 @@ object YouTubeMusic {
         streamUrlCache.clear()
         playerResultCache.clear()
         webMetadataCache.clear()
+        watchTrackCache.clear()
+        trackMetadata.clear()
         nativeRetryPolicy.clear()
     }
 
@@ -89,17 +97,51 @@ object YouTubeMusic {
             Result.failure(error)
         }
 
+    internal fun knownMusicArtist(videoId: String?): String? = videoId?.let { trackMetadata[it]?.musicArtist }
+
+    private fun rememberItems(items: List<SearchItem>) {
+        items.forEach { if (it is SearchItem.Song) trackMetadata.remember(it.song) }
+    }
+
+    private fun rememberSections(sections: List<HomeSection>) = sections.forEach { rememberItems(it.items) }
+
     // ========== Search ==========
 
     suspend fun search(query: String, filter: SearchFilter? = null): Result<SearchResult> = withContext(Dispatchers.IO) {
         requestWithDeadline(20_000L) {
-            InnerTubeParser.parseSearchResponse(InnerTubeClient.search(query, filter?.value))
+            val mobileResult = try {
+                InnerTubeParser.parseSearchResponse(InnerTubeClient.searchAndroidMusic(query, filter?.value))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "ANDROID_MUSIC search failed, falling back to WEB_REMIX: ${error.message}")
+                null
+            }
+            val parsed = if (mobileResult != null && mobileResult.items.isNotEmpty()) {
+                mobileResult
+            } else {
+                InnerTubeParser.parseSearchResponse(InnerTubeClient.search(query, filter?.value))
+            }
+            parsed.also { rememberItems(it.items) }
         }
     }
 
     suspend fun searchContinuation(continuation: String): Result<SearchResult> = withContext(Dispatchers.IO) {
         requestWithDeadline(20_000L) {
-            InnerTubeParser.parseSearchResponse(InnerTubeClient.search("", continuation = continuation))
+            val mobileResult = try {
+                InnerTubeParser.parseSearchResponse(InnerTubeClient.searchAndroidMusic("", continuation = continuation))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "ANDROID_MUSIC search continuation failed, falling back to WEB_REMIX: ${error.message}")
+                null
+            }
+            val parsed = if (mobileResult != null && mobileResult.items.isNotEmpty()) {
+                mobileResult
+            } else {
+                InnerTubeParser.parseSearchResponse(InnerTubeClient.search("", continuation = continuation))
+            }
+            parsed.also { rememberItems(it.items) }
         }
     }
 
@@ -126,7 +168,7 @@ object YouTubeMusic {
         requestWithDeadline(25_000L) {
             require(!videoId.isNullOrBlank()) { "Invalid videoId" }
             coroutineScope {
-                val metadata = async { selectedPlayerResult(videoId) }
+                val metadata = async { requestWithDeadline(20_000L) { selectedPlayerResult(videoId) }.getOrNull() }
                 val tracking = async {
                     if (InnerTubeClient.cookie.isNullOrBlank() ||
                         NewPipeStreamExtractor.selectionKey(videoId).quality == StreamQuality.DATA_SAVER) {
@@ -144,8 +186,16 @@ object YouTubeMusic {
                         }
                     }
                 }
-                val result = metadata.await()
+                val selected = metadata.await()
                 val urls = tracking.await()
+                val result = trackMetadata.resolve(videoId, selected) {
+                    requestWithDeadline(3_000L) {
+                        watchTrackCache.get(videoId) {
+                            InnerTubeParser.parseQueueSongs(InnerTubeClient.next(videoId))
+                                .firstOrNull { it.videoId == videoId }
+                        } ?: throw IOException("Track missing from watch queue")
+                    }.getOrNull()
+                } ?: throw IOException("No player metadata found for $videoId")
                 result.copy(
                     playbackUrl = urls?.playbackUrl ?: result.playbackUrl,
                     watchtimeUrl = urls?.watchtimeUrl ?: result.watchtimeUrl
@@ -182,9 +232,12 @@ object YouTubeMusic {
             while (selectedStream == null) {
                 val key = NewPipeStreamExtractor.selectionKey(videoId)
                 val stream = streamUrlCache.get(key) {
-                    ResolvedStream.from(videoId, selectedPlayerResult(key).streams.first())
+                    val selected = selectedPlayerResult(key)
+                    ResolvedStream.from(videoId, selected.streams.first()).withMetadataFrom(selected)
                 } ?: throw IOException("No playable audio found")
-                if (key == NewPipeStreamExtractor.selectionKey(videoId)) selectedStream = stream
+                if (key == NewPipeStreamExtractor.selectionKey(videoId)) {
+                    selectedStream = stream.withMetadataFrom(trackMetadata[videoId])
+                }
             }
             Result.success(selectedStream)
         } catch (cancelled: CancellationException) {
@@ -213,19 +266,24 @@ object YouTubeMusic {
                     native = {
                         // A slow or blocked native endpoint must release its call and extraction slot.
                         if (!nativeRetryPolicy.shouldTryNative(videoId)) null else NewPipeStreamExtractor.networkSlots.withPermit {
-                            val response = InnerTubeClient.player(videoId)
+                            val response = InnerTubeClient.player(videoId, onMetadata = trackMetadata::remember)
                             InnerTubeParser.parseSelectedPlayerResponse(response, key.quality, key.preferOpus)
                         }
                     },
-                    newPipe = { NewPipeStreamExtractor.getPlayerResult(key) }
+                    newPipe = { NewPipeStreamExtractor.getPlayerResult(key)?.also(trackMetadata::remember) }
                 ) ?: throw IOException("No playable audio found")
             } ?: throw SocketTimeoutException("Stream resolution timed out")
-        } ?: throw IOException("No playable audio found")
+        }?.withMetadataFrom(trackMetadata[videoId]) ?: throw IOException("No playable audio found")
     }
 
     internal suspend fun playbackMetadata(videoId: String): Result<PlayerWebMetadata> =
         requestWithDeadline(5_000L) {
-            webMetadataCache.get(videoId) ?: throw IOException("Player metadata unavailable")
+            val metadata = webMetadataCache.get(videoId) ?: throw IOException("Player metadata unavailable")
+            if (metadata.track != null) {
+                if (metadata.track.videoId != videoId) throw IOException("Player returned another video")
+                trackMetadata.remember(metadata.track)
+            }
+            metadata
         }
 
     /** Shares the same WEB_REMIX response as tracking and resume. */
@@ -244,7 +302,7 @@ object YouTubeMusic {
         runCatching {
             kotlinx.coroutines.withTimeout(7000L.milliseconds) {
                 val response = InnerTubeClient.browse(browseId = "FEmusic_home")
-                InnerTubeParser.parseHomePage(response)
+                InnerTubeParser.parseHomePage(response).also { rememberSections(it.sections) }
             }
         }
     }
@@ -256,7 +314,7 @@ object YouTubeMusic {
         runCatching {
             kotlinx.coroutines.withTimeout(7000L.milliseconds) {
                 val response = InnerTubeClient.browse(continuation = continuation)
-                InnerTubeParser.parseHomePage(response)
+                InnerTubeParser.parseHomePage(response).also { rememberSections(it.sections) }
             }
         }
     }
@@ -268,7 +326,7 @@ object YouTubeMusic {
         runCatching {
             kotlinx.coroutines.withTimeout(7000L.milliseconds) {
                 val response = InnerTubeClient.browse(browseId = "FEmusic_explore")
-                InnerTubeParser.parseHomePage(response)
+                InnerTubeParser.parseHomePage(response).also { rememberSections(it.sections) }
             }
         }
     }
@@ -281,7 +339,7 @@ object YouTubeMusic {
     suspend fun album(browseId: String): Result<AlbumPage> = withContext(Dispatchers.IO) {
         runCatching {
             val response = InnerTubeClient.browse(browseId = browseId)
-            InnerTubeParser.parseAlbumPage(response, browseId)
+            InnerTubeParser.parseAlbumPage(response, browseId)?.also { it.songs.forEach(trackMetadata::remember) }
                 ?: throw Exception("Failed to parse album $browseId")
         }
     }
@@ -295,79 +353,7 @@ object YouTubeMusic {
         runCatching {
             val response = InnerTubeClient.browse(browseId = browseId)
 
-            // Parse artist header
-            val header = response.path("header.musicImmersiveHeaderRenderer")?.asJsonObject
-                ?: response.path("header.musicVisualHeaderRenderer")?.asJsonObject
-                ?: response.path("header.musicHeaderRenderer")?.asJsonObject
-
-            val title = header?.path("title.runs.0.text")?.asString ?: "Unknown Artist"
-            val thumbnail = header?.path("thumbnail.musicThumbnailRenderer.thumbnail.thumbnails")
-                ?.asJsonArray?.lastOrNull()?.asJsonObject?.get("url")?.asString
-                ?: header?.path("foregroundThumbnail.musicThumbnailRenderer.thumbnail.thumbnails")
-                    ?.asJsonArray?.lastOrNull()?.asJsonObject?.get("url")?.asString
-                ?: header?.path("avatar.musicThumbnailRenderer.thumbnail.thumbnails")
-                    ?.asJsonArray?.lastOrNull()?.asJsonObject?.get("url")?.asString
-                ?: response.path("header.musicHeaderRenderer.thumbnail.musicThumbnailRenderer.thumbnail.thumbnails")
-                    ?.asJsonArray?.lastOrNull()?.asJsonObject?.get("url")?.asString
-                ?: response.path("header.musicHeaderRenderer.avatar.musicThumbnailRenderer.thumbnail.thumbnails")
-                    ?.asJsonArray?.lastOrNull()?.asJsonObject?.get("url")?.asString
-            val finalThumbnail = InnerTubeParser.getHighResThumbnailUrl(thumbnail)
-            val description = header?.path("description.runs.0.text")?.asString
-
-            val subCount = header?.path("subtitle.runs")?.asJsonArray
-                ?.joinToString("") { run ->
-                    run.takeIf { run.isJsonObject }?.asJsonObject?.get("text")?.asString ?: ""
-                }?.takeIf { it.isNotBlank() }
-                ?: header?.path("subscriptionButton.subscribeButtonRenderer.subscriberCountWithConfirm.runs.0.text")?.asString
-                ?: header?.path("subscriptionButton.subscribeButtonRenderer.subscriberCountText.runs.0.text")?.asString
-
-            val additionalInfo = header?.path("additionalInfo.runs")?.asJsonArray
-                ?.joinToString("") { run ->
-                    run.takeIf { run.isJsonObject }?.asJsonObject?.get("text")?.asString ?: ""
-                }?.takeIf { it.isNotBlank() }
-
-            var combinedSubCount = subCount ?: ""
-            if (!additionalInfo.isNullOrEmpty()) {
-                if (combinedSubCount.isNotEmpty() && !combinedSubCount.contains(additionalInfo)) {
-                    combinedSubCount = "$combinedSubCount • $additionalInfo"
-                } else if (combinedSubCount.isEmpty()) {
-                    combinedSubCount = additionalInfo
-                }
-            }
-
-            // Regex extraction from description as a solid fallback
-            if (description != null && !combinedSubCount.lowercase().contains("monthly")) {
-                val regex = Regex("([0-9a-zA-Z.,]+)\\s*(monthly listeners|monthly audience|listeners|audience)", RegexOption.IGNORE_CASE)
-                val match = regex.find(description)
-                if (match != null) {
-                    val count = match.groupValues[1]
-                    val label = match.groupValues[2]
-                    val suffix = if (label.lowercase().contains("listener")) "Monthly Listeners" else "Monthly Audience"
-                    combinedSubCount = if (combinedSubCount.isNotEmpty()) {
-                        "$combinedSubCount • $count $suffix"
-                    } else {
-                        "$count $suffix"
-                    }
-                }
-            }
-
-            // Extract subscription status
-            val isSubscribed = header?.path("subscriptionButton.subscribeButtonRenderer.subscribed")?.asBoolean ?: false
-
-            // Parse content sections (reuse home section parser)
-            val homePage = InnerTubeParser.parseHomePage(response)
-
-            ArtistPage(
-                artist = OnlineArtist(
-                    browseId = browseId,
-                    title = title,
-                    thumbnailUrl = finalThumbnail,
-                    subscriberCount = combinedSubCount.takeIf { it.isNotBlank() },
-                    isSubscribed = isSubscribed
-                ),
-                sections = homePage.sections,
-                description = description
-            )
+            InnerTubeParser.parseArtistPage(response, browseId).also { rememberSections(it.sections) }
         }
     }
 
@@ -415,7 +401,9 @@ object YouTubeMusic {
             val songs = songContents?.mapNotNull { row ->
                 row.takeIf { it.isJsonObject }?.let { (InnerTubeParser.parseSearchItem(it.asJsonObject) as? SearchItem.Song)?.song }
             }.orEmpty()
-            val currentContinuation = shelf.path("continuations.0.nextContinuationData.continuation")?.asString
+            songs.forEach(trackMetadata::remember)
+            val currentContinuation = continuationToken(shelf, songContents)
+                ?: InnerTubeParser.extractContinuationItemsAndNextToken(response).second
             PlaylistPage(
                 playlist = OnlinePlaylist(
                     playlistId = playlistId,
@@ -425,8 +413,7 @@ object YouTubeMusic {
                     thumbnailUrl = thumbnail
                 ),
                 songs = songs,
-                continuation = currentContinuation ?: songContents?.lastOrNull()
-                    .path("continuationItemRenderer.continuationEndpoint.continuationCommand.token")?.asString,
+                continuation = currentContinuation,
                 editable = listOf("twoColumnBrowseResultsRenderer", "singleColumnBrowseResultsRenderer").any {
                     response.path("contents.$it.tabs.0.tabRenderer.content.sectionListRenderer.contents.0.musicEditablePlaylistDetailHeaderRenderer") != null
                 }
@@ -468,36 +455,12 @@ object YouTubeMusic {
     /**
      * Start a radio (mix) based on a song, returning the full auto-generated playlist.
      */
-    suspend fun startRadio(videoId: String): Result<List<OnlineSong>> = withContext(Dispatchers.IO) {
+    suspend fun startRadio(videoId: String): Result<List<OnlineSong>> = startRadio(videoId, "RDAMVM$videoId")
+
+    internal suspend fun startRadio(videoId: String?, playlistId: String): Result<List<OnlineSong>> = withContext(Dispatchers.IO) {
         runCatching {
-            val playlistId = "RDAMVM$videoId"
             val response = InnerTubeClient.next(videoId, playlistId = playlistId)
-            val songs = mutableListOf<OnlineSong>()
-
-            val playlistContents = response.path("contents.singleColumnMusicWatchNextResultsRenderer.tabbedRenderer.watchNextTabbedResultsRenderer.tabs.0.tabRenderer.content.musicQueueRenderer.content.playlistPanelRenderer.contents")?.asJsonArray
-
-            playlistContents?.forEach { content ->
-                val renderer = content.asJsonObject.getAsJsonObject("playlistPanelVideoRenderer") ?: return@forEach
-                val id = renderer.get("videoId")?.asString ?: return@forEach
-                val titleText = renderer.path("title.runs.0.text")?.asString ?: return@forEach
-                val shortByline = renderer.path("shortBylineText.runs")?.asJsonArray
-                    ?.joinToString("") { it.asJsonObject.get("text")?.asString ?: "" } ?: ""
-                val lengthText = renderer.path("lengthText.runs.0.text")?.asString
-                val thumb = InnerTubeParser.getHighResThumbnailUrl(
-                    renderer.path("thumbnail.thumbnails")
-                        ?.asJsonArray?.lastOrNull()?.asJsonObject?.get("url")?.asString
-                )
-
-                songs.add(OnlineSong(
-                    videoId = id,
-                    title = titleText,
-                    artist = shortByline.trim(),
-                    duration = lengthText,
-                    durationMs = parseDuration(lengthText),
-                    thumbnailUrl = thumb
-                ))
-            }
-            songs
+            InnerTubeParser.parseQueueSongs(response).also { it.forEach(trackMetadata::remember) }
         }
     }
 
@@ -544,6 +507,7 @@ object YouTubeMusic {
 
     suspend fun playlistContinuation(token: String): Pair<List<OnlineSong>, String?> {
         val response = InnerTubeClient.browse(continuation = token)
+        if (response.has("error") || response.entrySet().isEmpty()) throw IOException("Unable to load playlist page")
         val (items, next) = InnerTubeParser.extractContinuationItemsAndNextToken(response)
         val shelf = response.path("continuationContents.musicPlaylistShelfContinuation")
             ?: response.path("continuationContents.musicShelfContinuation")
@@ -552,20 +516,13 @@ object YouTubeMusic {
             val row = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
             (InnerTubeParser.parseSearchItem(row) as? SearchItem.Song)?.song
         }.orEmpty()
+        songs.forEach(trackMetadata::remember)
         return songs to (next ?: rows?.lastOrNull().path("continuationItemRenderer.continuationEndpoint.continuationCommand.token")?.asString
             ?: shelf.path("continuations.0.nextContinuationData.continuation")?.asString)
     }
 
-    internal suspend fun allPlaylistSongs(page: PlaylistPage): List<OnlineSong> = buildList {
-        addAll(page.songs)
-        val seen = hashSetOf<String>()
-        var token = page.continuation
-        while (token != null && seen.add(token)) {
-            val (more, next) = playlistContinuation(token)
-            addAll(more)
-            token = next
-        }
-    }
+    internal suspend fun allPlaylistSongs(page: PlaylistPage): List<OnlineSong> =
+        loadPlaylistPages(page, ::playlistContinuation).songs
 
     // ========== Subscriptions ==========
 
@@ -605,38 +562,41 @@ object YouTubeMusic {
     /**
      * Get related songs for a given video.
      */
-    suspend fun relatedSongs(videoId: String): Result<List<OnlineSong>> = withContext(Dispatchers.IO) {
-        runCatching {
-            val response = InnerTubeClient.next(videoId)
-            val songs = mutableListOf<OnlineSong>()
+    suspend fun relatedSongs(videoId: String): Result<List<OnlineSong>> =
+        runCatching { radioPage(videoId, null).songs }
 
-            val tabs = response.path("contents.singleColumnMusicWatchNextResultsRenderer.tabbedRenderer.watchNextTabbedResultsRenderer.tabs")?.asJsonArray
-            val upNextTab = tabs?.getOrNull(0)?.asJsonObject
-            val playlistContents = upNextTab?.path("tabRenderer.content.musicQueueRenderer.content.playlistPanelRenderer.contents")?.asJsonArray
-
-            playlistContents?.forEach { content ->
-                val renderer = content.asJsonObject.getAsJsonObject("playlistPanelVideoRenderer") ?: return@forEach
-                val id = renderer.get("videoId")?.asString ?: return@forEach
-                val titleText = renderer.path("title.runs.0.text")?.asString ?: return@forEach
-                val shortByline = renderer.path("shortBylineText.runs")?.asJsonArray
-                    ?.joinToString("") { it.asJsonObject.get("text")?.asString ?: "" } ?: ""
-                val lengthText = renderer.path("lengthText.runs.0.text")?.asString
-                val thumb = InnerTubeParser.getHighResThumbnailUrl(
-                    renderer.path("thumbnail.thumbnails")
-                        ?.asJsonArray?.lastOrNull()?.asJsonObject?.get("url")?.asString
+    internal suspend fun radioPage(videoId: String, continuation: String?) = withContext(Dispatchers.IO) {
+        val isInitial = continuation == null
+        val response = InnerTubeClient.next(
+            videoId = videoId.takeIf { isInitial },
+            playlistId = if (isInitial) "RDAMVM$videoId" else null,
+            continuation = continuation
+        )
+        val page = InnerTubeParser.parseRadioPage(response)
+        val completed = if (isInitial && !page.automixPlaylistId.isNullOrBlank()) {
+            try {
+                val automixResponse = InnerTubeClient.next(
+                    videoId = null,
+                    playlistId = page.automixPlaylistId,
+                    params = page.automixParams
                 )
-
-                songs.add(OnlineSong(
-                    videoId = id,
-                    title = titleText,
-                    artist = shortByline.trim(),
-                    duration = lengthText,
-                    durationMs = parseDuration(lengthText),
-                    thumbnailUrl = thumb
-                ))
+                val automixPage = InnerTubeParser.parseRadioPage(automixResponse)
+                val mergedSongs = (page.songs + automixPage.songs).distinctBy { it.videoId }
+                page.copy(
+                    songs = mergedSongs,
+                    continuation = automixPage.continuation ?: page.continuation,
+                    automixPlaylistId = null,
+                    automixParams = null
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "Could not append the automix preview playlist", error)
+                page
             }
-            songs
-        }
+        } else page
+        completed.songs.forEach(trackMetadata::remember)
+        completed
     }
 
     // ========== Library & Account ==========
@@ -650,7 +610,7 @@ object YouTubeMusic {
         runCatching {
             val response = InnerTubeClient.browse(browseId = browseId, params = params)
             // A section often has the same structure as a playlist (a list of items)
-            InnerTubeParser.parseSectionPage(response) ?: throw Exception("Failed to parse section")
+            InnerTubeParser.parseSectionPage(response)?.also { rememberItems(it.items) } ?: throw Exception("Failed to parse section")
         }
     }
 
@@ -796,7 +756,7 @@ object YouTubeMusic {
     suspend fun history(): Result<List<OnlineSong>> = withContext(Dispatchers.IO) {
         runCatching {
             val response = InnerTubeClient.browse("FEmusic_history")
-            InnerTubeParser.parseHistory(response)
+            InnerTubeParser.parseHistory(response).also { it.forEach(trackMetadata::remember) }
         }
     }
 
@@ -808,18 +768,6 @@ object YouTubeMusic {
     }
 
     // ========== Utility ==========
-
-    private fun parseDuration(duration: String?): Long {
-        if (duration == null) return 0
-        return try {
-            val parts = duration.split(":")
-            when (parts.size) {
-                2 -> (parts[0].toLong() * 60 + parts[1].toLong()) * 1000
-                3 -> (parts[0].toLong() * 3600 + parts[1].toLong() * 60 + parts[2].toLong()) * 1000
-                else -> 0
-            }
-        } catch (_: Exception) { 0 }
-    }
 
     enum class LikeStatus {
         LIKE, DISLIKE, INDIFFERENT

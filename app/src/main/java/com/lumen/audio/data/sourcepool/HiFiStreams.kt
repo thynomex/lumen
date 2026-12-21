@@ -13,14 +13,18 @@ import com.lumen.audio.data.innertube.awaitResponseText
 import com.lumen.audio.model.SongItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -30,6 +34,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import com.lumen.audio.service.dac.DacSettings
+import com.lumen.audio.service.dac.UsbDacManager
+import javax.xml.parsers.DocumentBuilderFactory
+import org.xml.sax.InputSource
+import java.io.StringReader
 
 internal enum class HiFiProvider(val id: String, val label: String) {
     QOBUZ("qobuz", "Qobuz"), SAAVN("saavn", "JioSaavn"), TIDAL("tidal", "TIDAL"), DEEZER("deezer", "Deezer"), KOUZU("kouzu", "Kouzu MLS");
@@ -44,10 +53,60 @@ internal enum class HiFiProvider(val id: String, val label: String) {
     }
 }
 
+internal const val PREFER_HIGH_FIDELITY = "prefer_high_fidelity"
+
+internal fun preferHiRes(quality: String?, usb: Boolean, bitPerfect: Boolean): Boolean =
+    usb || bitPerfect || quality?.lowercase() in setOf("high", "highest", "hi-res")
+
+internal fun shouldUseLosslessCandidate(isFlac: Boolean, deferLossyFallback: Boolean): Boolean =
+    isFlac || !deferLossyFallback
+
+/** Stable ordering preserves the user's priorities inside each capability group. */
+internal fun List<HiFiProvider>.playbackOrder(preferHiRes: Boolean): List<HiFiProvider> =
+    if (!preferHiRes) this else sortedByDescending { it == HiFiProvider.QOBUZ || it == HiFiProvider.TIDAL }
+
+/** Accept an unprotected progressive audio file only. Do not treat an adaptive stream as a single file. */
+internal fun directMpdAudioUrl(text: String): String? {
+    if (text.length !in 1..131072 || "<!DOCTYPE" in text || "<!ENTITY" in text) return null
+    return runCatching {
+        val parser = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder()
+        parser.setEntityResolver { _, _ -> throw org.xml.sax.SAXException("External references are unsupported") }
+        val root = parser.parse(InputSource(StringReader(text))).documentElement ?: return null
+        if (root.localName != "MPD" || root.getAttribute("type") == "dynamic") return null
+        for (name in listOf("ContentProtection", "SegmentTemplate", "SegmentList")) {
+            if (root.getElementsByTagNameNS("*", name).length != 0) return null
+        }
+        val bases = root.getElementsByTagNameNS("*", "BaseURL")
+        for (index in 0 until bases.length) {
+            val element = bases.item(index)
+            var parent = element.parentNode
+            var audio = true
+            while (parent is org.w3c.dom.Element) {
+                if (parent.getAttribute("contentType") == "video" || parent.getAttribute("mimeType").startsWith("video/")) {
+                    audio = false
+                    break
+                }
+                parent = parent.parentNode
+            }
+            if (!audio) continue
+            val url = progressiveHttpsUrl(element.textContent.trim()) ?: continue
+            if (!url.encodedPath.endsWith("/")) return url.toString()
+        }
+        null
+    }.getOrNull()
+}
+
 internal object HiFiStreams {
     private const val CHROME_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
     private val client = SharedHttpClients.api.newBuilder().followRedirects(false).followSslRedirects(false)
         .callTimeout(4, TimeUnit.SECONDS).build()
+    private val backgroundScope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    private val streamUrls = object : LinkedHashMap<String, Pair<StreamData, Long>>(48, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<StreamData, Long>>?) = size > 96
+    }
+    private val streamAliases = object : LinkedHashMap<String, String>(48, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 96
+    }
     private val failed = object : LinkedHashMap<String, Long>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?) = size > 64
     }
@@ -65,14 +124,57 @@ internal object HiFiStreams {
     }
     @Synchronized private fun usable(url: String) = (failed[url] ?: 0) <= System.currentTimeMillis()
 
+    internal fun cacheKey(song: SongItem, stream: StreamData): String? {
+        val mime = stream.mimeType.substringBefore(';').trim().lowercase(java.util.Locale.ROOT)
+        if (song.videoId.isNullOrBlank() || !stream.isProgressive || !mime.startsWith("audio/") ||
+            stream.audioQuality.isNullOrBlank()) return null
+        val host = runCatching { java.net.URI(stream.url).host?.lowercase(java.util.Locale.ROOT) }.getOrNull() ?: return null
+        if (host.isBlank()) return null
+        val identity = listOf(song.videoId, stream.audioQuality, mime, stream.codec,
+            stream.bitrate.toString(), stream.contentLength?.toString().orEmpty())
+            .joinToString("|").toByteArray(Charsets.UTF_8)
+        val digest = MessageDigest.getInstance("SHA-256").digest(identity).joinToString("") { "%02x".format(it) }
+        return "lumen:hifi:v1:$digest"
+    }
+
+    @Synchronized private fun cached(key: String): StreamData? {
+        val stableKey = streamAliases[key] ?: return null
+        val value = streamUrls[stableKey] ?: run { streamAliases.remove(key); return null }
+        if (value.second <= System.currentTimeMillis()) { streamUrls.remove(stableKey); streamAliases.remove(key); return null }
+        return value.first.takeIf { usable(it.url) }
+    }
+
+    private fun cacheLookupKey(prefs: SharedPreferences, song: SongItem, prefer: Boolean, forLosslessDownload: Boolean): String =
+        listOf(song.videoId, prefer, forLosslessDownload, prefs.getString("audio_quality", "High"),
+            prefs.getBoolean("force_opus", false), prefs.getBoolean("source_pool_lossless_streaming", true),
+            prefs.getBoolean(PREFER_HIGH_FIDELITY, true), prefs.getString("lossless_priority_order", ""),
+            prefs.getStringSet("lossless_disabled_providers", emptySet()).orEmpty().sorted().joinToString(",")).joinToString("|")
+
+    internal fun cachedStream(context: Context, song: SongItem, forLosslessDownload: Boolean = false): StreamData? {
+        val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("offline_only_mode", false) || prefs.getBoolean("data_saver", false) ||
+            !forLosslessDownload && (!prefs.getBoolean("source_pool_lossless_streaming", true) || prefs.getBoolean("force_opus", false))) return null
+        val prefer = prefs.getBoolean(PREFER_HIGH_FIDELITY, true) && preferHiRes(
+            prefs.getString("audio_quality", "High"), UsbDacManager.state.value.usb, DacSettings.read(prefs).bitPerfect)
+        val key = cacheLookupKey(prefs, song, prefer, forLosslessDownload)
+        return cached(key)
+    }
+
     /** Each provider checks the user's own entitlement. Only complete, directly playable media URLs leave this layer. */
     suspend fun resolve(context: Context, song: SongItem, forLosslessDownload: Boolean = false): StreamData? = withContext(Dispatchers.IO) {
         val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
         if (prefs.getBoolean("offline_only_mode", false) || prefs.getBoolean("data_saver", false) ||
             !forLosslessDownload && (!prefs.getBoolean("source_pool_lossless_streaming", true) || prefs.getBoolean("force_opus", false))) return@withContext null
+        val preferHiRes = prefs.getBoolean(PREFER_HIGH_FIDELITY, true) && preferHiRes(
+            prefs.getString("audio_quality", "High"), UsbDacManager.state.value.usb, DacSettings.read(prefs).bitPerfect
+        )
+        val deferLossyFallback = prefs.getBoolean(PREFER_HIGH_FIDELITY, true)
+        val cacheLookupKey = cacheLookupKey(prefs, song, preferHiRes, forLosslessDownload)
         val disabled = prefs.getStringSet("lossless_disabled_providers", emptySet()).orEmpty()
         val order = HiFiProvider.ordered(prefs.getString("lossless_priority_order", null))
             .filter { it.id !in disabled && !(forLosslessDownload && it == HiFiProvider.SAAVN) }
+            .playbackOrder(preferHiRes)
+        cached(cacheLookupKey)?.let { return@withContext it }
         whileOnline(prefs) {
             val poolRefresh = async(start = CoroutineStart.LAZY) { SourcePoolAccounts.refresh(context) }
             val jobs = order.map { provider -> async {
@@ -89,12 +191,71 @@ internal object HiFiStreams {
                 } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
             } }
             try {
-                jobs.firstNotNullOfOrNull { job ->
-                    job.await()?.current()?.takeIf { stream ->
-                        !prefs.getBoolean("offline_only_mode", false) && usable(stream.url) &&
-                            (!forLosslessDownload || isLosslessDownloadStream(stream))
+                fun StreamChoice.available() = current()?.takeIf { stream ->
+                    !prefs.getBoolean("offline_only_mode", false) && usable(stream.url) &&
+                        (!forLosslessDownload || isLosslessDownloadStream(stream))
+                }
+                val completion = kotlinx.coroutines.channels.Channel<Pair<Int, StreamChoice?>>(jobs.size)
+                val watchers = jobs.mapIndexed { index, job ->
+                    launch {
+                        try {
+                            val choice = job.await()
+                            completion.send(index to choice)
+                        }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { }
                     }
-                }?.also { synchronized(this@HiFiStreams) { recent[it.url] = it.audioQuality.orEmpty() } }
+                }
+                var fallback: StreamChoice? = null
+                var pending = jobs.size
+                var losslessGrace: kotlinx.coroutines.Job? = null
+                val lossyDeadline = CompletableDeferred<Unit>()
+                while (pending > 0) {
+                    val result = select<Pair<Int, StreamChoice?>?> {
+                        completion.onReceiveCatching { it.getOrNull() }
+                        if (fallback != null) lossyDeadline.onAwait { null }
+                    }
+                    if (result == null) break
+                    pending--
+                    val choice = result.second
+                    val candidate = choice?.available() ?: continue
+                    if (candidate.mimeType.contains("flac", true) || !deferLossyFallback) {
+                        val key = cacheKey(song, candidate)
+                        val expiry = minOf(System.currentTimeMillis() + 10 * 60_000L,
+                            com.lumen.audio.data.innertube.StreamCachePolicy.expiresAt(candidate.url, System.currentTimeMillis()))
+                        synchronized(this@HiFiStreams) {
+                            recent[candidate.url] = candidate.audioQuality.orEmpty()
+                            if (key != null && expiry > System.currentTimeMillis()) {
+                                streamUrls[key] = candidate to expiry
+                                streamAliases[cacheLookupKey] = key
+                            }
+                        }
+                        losslessGrace?.cancel()
+                        watchers.forEach { it.cancel() }
+                        completion.close()
+                        return@whileOnline candidate
+                    }
+                    if (fallback == null) {
+                        fallback = choice
+                        losslessGrace = backgroundScope.launch { delay(450L); lossyDeadline.complete(Unit) }
+                    }
+                }
+                losslessGrace?.cancel()
+                watchers.forEach { it.cancel() }
+                completion.close()
+                val selected = fallback?.available()
+                selected?.also {
+                    val key = cacheKey(song, it)
+                    val expiry = minOf(System.currentTimeMillis() + 10 * 60_000L,
+                        com.lumen.audio.data.innertube.StreamCachePolicy.expiresAt(it.url, System.currentTimeMillis()))
+                    synchronized(this@HiFiStreams) {
+                        recent[it.url] = it.audioQuality.orEmpty()
+                        if (key != null && expiry > System.currentTimeMillis()) {
+                            streamUrls[key] = it to expiry
+                            streamAliases[cacheLookupKey] = key
+                        }
+                    }
+                }
             } finally {
                 poolRefresh.cancel()
                 jobs.forEach { it.cancel() }
@@ -189,7 +350,11 @@ internal object HiFiStreams {
         }
         if (enqueue) {
             val url = "https://mls.kouzu.in/api/stream/add".toHttpUrl().newBuilder().addQueryParameter("id", id).build()
-            client.newCall(Request.Builder().url(url).build()).awaitResponseText()
+            backgroundScope.launch {
+                try { client.newCall(Request.Builder().url(url).build()).awaitResponseText() }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { }
+            }
         }
         return null
     }
@@ -241,12 +406,16 @@ internal object HiFiStreams {
             val response = try { json("$api/tracks/${track.getLong("id")}/playbackinfopostpaywall",
                 mapOf("audioquality" to quality, "playbackmode" to "STREAM", "assetpresentation" to "FULL"), headers)
             } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { continue }
-            val manifest = response.optString("manifest").takeIf { it.length in 1..131072 }?.let {
-                val text = String(Base64.decode(it, Base64.DEFAULT), Charsets.UTF_8)
-                if (text.trimStart().startsWith("{")) JSONObject(text) else null
+            val raw = response.optString("manifest").trim()
+            if (raw.length > 131072) continue
+            val text = when {
+                raw.isBlank() || raw.startsWith("<") || raw.startsWith("{") -> raw
+                else -> runCatching { String(Base64.decode(raw, Base64.DEFAULT), Charsets.UTF_8).trim() }.getOrNull() ?: continue
             }
+            val manifest = if (text.startsWith("{")) runCatching { JSONObject(text) }.getOrNull() ?: continue else null
             if (manifest != null && !manifest.optString("encryptionType", "NONE").equals("NONE", true)) continue
-            val value = manifest?.optJSONArray("urls")?.optString(0) ?: response.optString("url")
+            val value = if (text.startsWith("<")) directMpdAudioUrl(text) ?: continue
+                else manifest?.optJSONArray("urls")?.optString(0) ?: response.optString("url")
             val actualQuality = response.optString("audioQuality", quality)
             val flac = manifest?.let { it.optString("codecs").contains("flac", true) || it.optString("mimeType").contains("flac", true) }
                 ?: (actualQuality.contains("LOSSLESS") || actualQuality == "HI_RES")
@@ -384,8 +553,8 @@ internal object HiFiStreams {
         val operation = currentCoroutineContext()
         val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
         fun online() = operation.isActive && !prefs.getBoolean("offline_only_mode", false)
-        fun resolve(arl: String, allowWrapped: Boolean, isCurrent: () -> Boolean): StreamData? {
-            val match = DeezerAudioProvider.resolve(song.title, song.artist, seconds, arl, isCurrent) ?: return null
+        suspend fun resolve(arl: String, allowWrapped: Boolean, isCurrent: () -> Boolean): StreamData? {
+            val match = DeezerAudioProvider.resolveSuspend(song.title, song.artist, seconds, arl, isCurrent) ?: return null
             if (!allowWrapped && match.key != null) return null
             return deezerStream(match)
         }

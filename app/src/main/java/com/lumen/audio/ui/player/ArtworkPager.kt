@@ -1,34 +1,46 @@
 package com.lumen.audio.ui.player
 
 import android.content.Context
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
-import com.lumen.audio.ui.canvas.CanvasTransitionStyle
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
-import coil.compose.AsyncImagePainter
 import coil.request.ImageRequest
-import com.lumen.audio.R
 import com.lumen.audio.model.SongItem
+import com.lumen.audio.ui.canvas.CanvasTransitionStyle
+import com.lumen.audio.ui.canvas.CanvasVideo
+import com.lumen.audio.ui.canvas.LocalPlayerCanvas
 import com.lumen.audio.viewmodel.PlayerSharedViewModel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlin.math.abs
+
+internal val ArtworkShape = RoundedCornerShape(20.dp)
 
 /** SongItem equality is ID-only; a new queue can contain a different file with the same ID. */
 private class ArtworkQueueSource(private val songs: List<SongItem>) {
@@ -46,6 +58,7 @@ private fun artworkPageIdentity(song: SongItem): String {
     return "${song.id}:${source.length}:$source"
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ArtworkPager(
     viewModel: PlayerSharedViewModel,
@@ -55,8 +68,50 @@ fun ArtworkPager(
     context: Context,
     modifier: Modifier = Modifier,
     userScrollEnabled: Boolean = true,
-    transitionStyle: CanvasTransitionStyle = CanvasTransitionStyle.CROSSFADE,
+    transitionStyle: CanvasTransitionStyle = CanvasTransitionStyle.SHUFFLE,
     captureCanvasBackdrop: Boolean = false
+) {
+    val playing by viewModel.isPlaying.collectAsStateWithLifecycle()
+    val expanded by viewModel.isPlayerExpanded.collectAsStateWithLifecycle()
+    val lyrics by viewModel.isLyricsModeEnabled.collectAsStateWithLifecycle()
+    val halfExpanded by remember(viewModel) {
+        viewModel.playerExpansionFraction.map { it >= 0.5f }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = viewModel.playerExpansionFraction.value >= 0.5f)
+    val config = LocalConfiguration.current
+    val fullSizeSlot = (expanded || halfExpanded) && (!lyrics || config.screenWidthDp > config.screenHeightDp)
+    val scaleState = animateFloatAsState(
+        targetValue = if (fullSizeSlot && !playing) 0.85f else 1f,
+        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>(),
+        label = "PlayPauseArtworkScale"
+    )
+    Box(modifier.graphicsLayer {
+        // Consume the animated value in the layer block so scale frames do not
+        // recompose the pager and its artwork content.
+        val scale = scaleState.value
+        scaleX = scale
+        scaleY = scale
+    }) {
+        if (transitionStyle == CanvasTransitionStyle.SLIDE) {
+            SlidingArtwork(currentSong, songList, currentSongIndex, userScrollEnabled, viewModel::playSongAtIndex) { song, active ->
+                ArtworkImage(song, context, active, captureCanvasBackdrop)
+            }
+        } else key(transitionStyle) {
+            TimedArtwork(
+                currentSong, artworkPageIdentity(currentSong), transitionStyle,
+                currentSongIndex, songList.size, userScrollEnabled, viewModel::playSongAtIndex
+            ) { song, active -> ArtworkImage(song, context, active, captureCanvasBackdrop) }
+        }
+    }
+}
+
+@Composable
+private fun SlidingArtwork(
+    currentSong: SongItem,
+    songList: List<SongItem>,
+    currentSongIndex: Int,
+    userScrollEnabled: Boolean,
+    onSelect: (Int) -> Unit,
+    content: @Composable (SongItem, Boolean) -> Unit
 ) {
     val pageKeys = remember(ArtworkQueueSource(songList)) {
         val occurrences = HashMap<String, Int>(songList.size)
@@ -67,105 +122,68 @@ fun ArtworkPager(
             "$identity:$occurrence"
         }
     }
-    val pagerState = rememberPagerState(
-        initialPage = currentSongIndex.coerceAtLeast(0)
-    ) {
+    val pagerState = rememberPagerState(initialPage = currentSongIndex.coerceAtLeast(0)) {
         songList.size.coerceAtLeast(1)
     }
-
-    // Sync Pager Page with VM when active song changes externally
-    LaunchedEffect(currentSongIndex) {
-        if (currentSongIndex >= 0 && currentSongIndex < pagerState.pageCount && pagerState.currentPage != currentSongIndex) {
-            pagerState.animateScrollToPage(currentSongIndex)
+    // Only a settled user swipe can update playback. Queue changes take priority.
+    LaunchedEffect(pagerState, currentSongIndex, pageKeys, userScrollEnabled) {
+        if (currentSongIndex !in songList.indices) return@LaunchedEffect
+        if (pagerState.currentPage != currentSongIndex) pagerState.scrollToPage(currentSongIndex)
+        if (!userScrollEnabled) return@LaunchedEffect
+        var scrolling = false
+        snapshotFlow { pagerState.settledPage to pagerState.isScrollInProgress }.collect { (page, busy) ->
+            if (scrolling && !busy && page != currentSongIndex && page in songList.indices) onSelect(page)
+            scrolling = busy
         }
     }
-
-    // Sync VM when swiped in Pager (only when settling/finished scrolling to avoid race conditions)
-    LaunchedEffect(pagerState.currentPage, pagerState.isScrollInProgress) {
-        if (!pagerState.isScrollInProgress && currentSongIndex >= 0 && pagerState.currentPage != currentSongIndex) {
-            viewModel.playSongAtIndex(pagerState.currentPage)
-        }
+    HorizontalPager(
+        state = pagerState,
+        key = { page -> pageKeys.getOrNull(page) ?: "${artworkPageIdentity(currentSong)}:0" },
+        userScrollEnabled = userScrollEnabled,
+        modifier = Modifier.fillMaxSize()
+    ) { page ->
+        val current = page == currentSongIndex
+        val song = if (current) currentSong else songList.getOrNull(page) ?: currentSong
+        Box(Modifier.fillMaxSize().graphicsLayer {
+            val offset = ArtworkPageTransition.offset(pagerState.currentPage, page, pagerState.currentPageOffsetFraction)
+            val fraction = abs(offset).coerceAtMost(1f)
+            scaleX = ArtworkPageTransition.scale(CanvasTransitionStyle.SLIDE, offset)
+            scaleY = scaleX
+            translationX = ArtworkPageTransition.translation(CanvasTransitionStyle.SLIDE, offset) * size.width
+            rotationX = fraction * 12f
+            rotationY = (-offset * 20f).coerceIn(-30f, 30f)
+            cameraDistance = 16f * density
+            alpha = ArtworkPageTransition.alpha(CanvasTransitionStyle.SLIDE, offset)
+            shape = ArtworkShape
+            shadowElevation = (1f - fraction) * 10.dp.toPx()
+        }) { content(song, current) }
     }
+}
 
+@Composable
+private fun ArtworkImage(song: SongItem, context: Context, active: Boolean, captureCanvasBackdrop: Boolean) {
+    val artwork = remember(context, song.getArtworkCacheKey()) {
+        ImageRequest.Builder(context)
+            .data(song.getArtworkModel())
+            .crossfade(false)
+            .precision(coil.size.Precision.EXACT)
+            .build()
+    }
+    val colors = MaterialTheme.colorScheme
     Box(
-        modifier = modifier,
+        modifier = Modifier.fillMaxSize().clip(ArtworkShape)
+            .background(Brush.verticalGradient(listOf(colors.surfaceVariant, colors.surface))),
         contentAlignment = Alignment.Center
     ) {
-        HorizontalPager(
-            state = pagerState,
-            key = { page -> pageKeys.getOrNull(page) ?: "${artworkPageIdentity(currentSong)}:0" },
-            userScrollEnabled = userScrollEnabled,
-            modifier = Modifier.fillMaxSize()
-        ) { page ->
-            val song = if (page == currentSongIndex) currentSong else (songList.getOrNull(page) ?: currentSong)
-            val artworkKey = song.getArtworkCacheKey()
-            val artwork = remember(context, artworkKey) {
-                ImageRequest.Builder(context)
-                    .data(song.getArtworkModel())
-                    .crossfade(true)
-                    .precision(coil.size.Precision.EXACT)
-                    .build()
-            }
-            var isError by remember(artworkKey) { mutableStateOf(false) }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        val offset = ArtworkPageTransition.offset(
-                            pagerState.currentPage, page, pagerState.currentPageOffsetFraction
-                        )
-                        alpha = ArtworkPageTransition.alpha(transitionStyle, offset)
-                        translationX = ArtworkPageTransition.translation(transitionStyle, offset) * size.width
-                        val rotation = ArtworkPageTransition.rotation(transitionStyle, offset)
-                        rotationY = if (transitionStyle == CanvasTransitionStyle.FLIP) rotation else 0f
-                        rotationZ = if (transitionStyle == CanvasTransitionStyle.SHUFFLE) rotation else 0f
-                        scaleX = ArtworkPageTransition.scale(transitionStyle, offset)
-                        scaleY = scaleX
-                        cameraDistance = 12f * density
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                if (!isError) {
-                    AsyncImage(
-                        model = artwork,
-                        contentDescription = null,
-                        onState = { state ->
-                            if (state is AsyncImagePainter.State.Error) {
-                                isError = true
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        MaterialTheme.colorScheme.surfaceVariant,
-                                        MaterialTheme.colorScheme.surfaceContainerHighest
-                                    )
-                                )
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_music_note),
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                            modifier = Modifier.size(96.dp)
-                        )
-                    }
-                }
-                if (page == currentSongIndex) {
-                    com.lumen.audio.ui.canvas.LocalPlayerCanvas.current?.let { canvas ->
-                        com.lumen.audio.ui.canvas.CanvasVideo(canvas, captureCanvasBackdrop, Modifier.fillMaxSize())
-                    }
-                }
-            }
+        Icon(Icons.Rounded.MusicNote, null, modifier = Modifier.size(64.dp), tint = colors.onSurfaceVariant.copy(alpha = 0.5f))
+        AsyncImage(
+            model = artwork,
+            contentDescription = if (active) song.title else null,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop
+        )
+        if (active) LocalPlayerCanvas.current?.let { canvas ->
+            CanvasVideo(canvas, captureCanvasBackdrop, Modifier.fillMaxSize())
         }
     }
 }

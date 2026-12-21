@@ -2,6 +2,7 @@ package com.lumen.audio.ui.explore
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,21 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Celebration
-import androidx.compose.material.icons.rounded.DirectionsCar
-import androidx.compose.material.icons.rounded.ElectricBolt
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FitnessCenter
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.LocalFireDepartment
-import androidx.compose.material.icons.rounded.Mood
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Nightlight
 import androidx.compose.material.icons.rounded.Radio
-import androidx.compose.material.icons.rounded.SelfImprovement
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -64,40 +51,29 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.lumen.audio.data.innertube.HomeSection
-import com.lumen.audio.data.innertube.InnerTubeClient
-import com.lumen.audio.data.innertube.InnerTubeParser
+import coil.request.ImageRequest
+import com.lumen.audio.data.innertube.GenreCategory
+import com.lumen.audio.data.innertube.GenrePage
+import com.lumen.audio.data.innertube.GenrePages
+import com.lumen.audio.data.innertube.MOODS_AND_GENRES
 import com.lumen.audio.data.innertube.OnlineSong
 import com.lumen.audio.data.innertube.SearchItem
-import com.lumen.audio.data.innertube.path
+import com.lumen.audio.data.innertube.firstGenreArtwork
+import com.lumen.audio.data.innertube.thumbnailUrlOrNull
 import com.lumen.audio.data.personalization.ContentFilterState
 import com.lumen.audio.data.personalization.ContentFilterStore
-import com.google.gson.JsonObject
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.lumen.audio.model.ArtistCredit
 import kotlin.math.abs
-
-private data class GenreCategory(
-    val group: String,
-    val title: String,
-    val id: String,
-    val params: String?,
-    val stripeColor: Long? = null
-)
-
-private data class GenrePage(
-    val categories: List<GenreCategory> = emptyList(),
-    val sections: List<HomeSection> = emptyList()
-)
+import kotlinx.coroutines.CancellationException
 
 private val FallbackMoodGradients = listOf(
     Color(0xFF5D3D38) to Color(0xFF3E2623),
@@ -112,22 +88,6 @@ private val FallbackMoodGradients = listOf(
     Color(0xFF632B78) to Color(0xFF381647)
 )
 
-private fun moodIconFor(title: String) = when {
-    title.contains("sleep", ignoreCase = true) || title.contains("night", ignoreCase = true) -> Icons.Rounded.Nightlight
-    title.contains("chill", ignoreCase = true) || title.contains("relax", ignoreCase = true) || title.contains("focus", ignoreCase = true) -> Icons.Rounded.SelfImprovement
-    title.contains("workout", ignoreCase = true) || title.contains("gym", ignoreCase = true) || title.contains("energ", ignoreCase = true) -> Icons.Rounded.FitnessCenter
-    title.contains("party", ignoreCase = true) || title.contains("celebrat", ignoreCase = true) -> Icons.Rounded.Celebration
-    title.contains("commute", ignoreCase = true) || title.contains("drive", ignoreCase = true) -> Icons.Rounded.DirectionsCar
-    title.contains("romance", ignoreCase = true) || title.contains("love", ignoreCase = true) -> Icons.Rounded.Favorite
-    title.contains("feel good", ignoreCase = true) || title.contains("happy", ignoreCase = true) -> Icons.Rounded.Mood
-    title.contains("metal", ignoreCase = true) || title.contains("rock", ignoreCase = true) || title.contains("hip-hop", ignoreCase = true) || title.contains("rap", ignoreCase = true) -> Icons.Rounded.LocalFireDepartment
-    title.contains("dance", ignoreCase = true) || title.contains("electronic", ignoreCase = true) || title.contains("edm", ignoreCase = true) -> Icons.Rounded.ElectricBolt
-    title.contains("19", ignoreCase = true) || title.contains("20", ignoreCase = true) || title.contains("classic", ignoreCase = true) -> Icons.Rounded.Album
-    title.contains("pop", ignoreCase = true) || title.contains("indie", ignoreCase = true) -> Icons.Rounded.AutoAwesome
-    title.contains("jazz", ignoreCase = true) || title.contains("r&b", ignoreCase = true) || title.contains("soul", ignoreCase = true) -> Icons.Rounded.Headphones
-    else -> Icons.Rounded.GraphicEq
-}
-
 private fun moodGradientFor(category: GenreCategory): Pair<Color, Color> {
     val stripe = category.stripeColor
     if (stripe != null && stripe != 0L) {
@@ -139,29 +99,6 @@ private fun moodGradientFor(category: GenreCategory): Pair<Color, Color> {
     return FallbackMoodGradients[abs(category.title.hashCode()) % FallbackMoodGradients.size]
 }
 
-private fun categories(json: JsonObject): List<GenreCategory> = buildList {
-    val contents = json.path("contents.singleColumnBrowseResultsRenderer.tabs.0.tabRenderer.content.sectionListRenderer.contents")
-    contents?.asJsonArray?.forEach { section ->
-        val group = section.path("gridRenderer.header.gridHeaderRenderer.title.runs.0.text")?.asString
-            ?: section.path("musicCarouselShelfRenderer.header.musicCarouselShelfBasicHeaderRenderer.title.runs.0.text")?.asString ?: "Categories"
-        val items = section.path("gridRenderer.items") ?: section.path("musicCarouselShelfRenderer.contents")
-        for (item in items?.asJsonArray ?: return@forEach) {
-            val button = item.path("musicNavigationButtonRenderer") ?: continue
-            val title = button.path("buttonText.runs.0.text")?.asString ?: continue
-            val id = button.path("clickCommand.browseEndpoint.browseId")?.asString ?: continue
-            val colorVal = button.path("solid.leftStripeColor")?.asLong
-            add(GenreCategory(group, title, id, button.path("clickCommand.browseEndpoint.params")?.asString, colorVal))
-        }
-    }
-}
-
-private fun SearchItem.thumbnailUrlOrNull(): String? = when (this) {
-    is SearchItem.Song -> song.thumbnailUrl
-    is SearchItem.Album -> album.thumbnailUrl
-    is SearchItem.Artist -> artist.thumbnailUrl
-    is SearchItem.Playlist -> playlist.thumbnailUrl
-}
-
 private fun SearchItem.displayTitle(): String = when (this) {
     is SearchItem.Song -> song.title
     is SearchItem.Album -> album.title
@@ -170,14 +107,56 @@ private fun SearchItem.displayTitle(): String = when (this) {
 }
 
 private fun SearchItem.displaySubtitle(): String = when (this) {
-    is SearchItem.Song -> song.artist
+    is SearchItem.Song -> ArtistCredit.display(song.artist)
     is SearchItem.Album -> album.artists.joinToString { it.name }.ifBlank { "Album" }
     is SearchItem.Artist -> artist.subscriberCount ?: "Artist"
     is SearchItem.Playlist -> playlist.author?.name ?: playlist.songCount?.let { "$it songs" } ?: "Playlist"
 }
 
+private val genreCoverShape = RoundedCornerShape(10.dp)
+private val genreCoverBorder = Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.25f), Color.Transparent))
+
+@Composable
+private fun GenreArtwork(
+    category: GenreCategory,
+    pages: GenrePages,
+    filter: ContentFilterState,
+    modifier: Modifier = Modifier
+) {
+    val resolved by produceState<String?>(null, category, filter) {
+        value = pages.artwork(category, filter)
+    }
+    val sources = remember(category, resolved) {
+        listOfNotNull(resolved, category.thumbnailUrl, fallbackGenreArtwork(category.title))
+            .map { it.genreCoverUrl() }.distinct()
+    }
+    var attempt by remember(sources) { mutableIntStateOf(0) }
+    val url = sources.getOrNull(attempt) ?: return
+    val context = LocalContext.current
+    val request = remember(context, url) {
+        ImageRequest.Builder(context).data(url).size(360).crossfade(120).build()
+    }
+    AsyncImage(
+        model = request,
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        onError = { attempt++ },
+        modifier = modifier
+            .offset(x = 10.dp, y = 10.dp)
+            .size(68.dp)
+            .graphicsLayer {
+                rotationZ = -14f
+                shadowElevation = 12f
+                shape = genreCoverShape
+                clip = true
+            }
+            .border(1.dp, genreCoverBorder, genreCoverShape)
+    )
+}
+
 @Composable
 internal fun GenresScreen(
+    pages: GenrePages,
     filter: ContentFilterState,
     playingVideoId: String?,
     onClose: () -> Unit,
@@ -187,12 +166,14 @@ internal fun GenresScreen(
     initialTitle: String? = null,
     onStartRadio: ((String) -> Unit)? = null
 ) {
-    val rootBrowseId = initialBrowseId ?: "FEmusic_moods_and_genres"
+    val rootBrowseId = initialBrowseId ?: MOODS_AND_GENRES
     val rootTitle = initialTitle ?: "Moods & Genres"
-    val isRootMoodGrid = rootBrowseId == "FEmusic_moods_and_genres"
+    val isRootMoodGrid = rootBrowseId == MOODS_AND_GENRES
 
     var id by rememberSaveable(rootBrowseId) { mutableStateOf<String?>(if (isRootMoodGrid) null else rootBrowseId) }
-    var params by rememberSaveable(rootBrowseId) { mutableStateOf<String?>(null) }
+    var params by rememberSaveable(rootBrowseId) {
+        mutableStateOf(if (rootBrowseId == "FEmusic_charts") "ggMGCgQIgAQ%3D" else null)
+    }
     var title by rememberSaveable(rootBrowseId) { mutableStateOf(rootTitle) }
     var attempt by remember { mutableIntStateOf(0) }
 
@@ -205,21 +186,11 @@ internal fun GenresScreen(
     }
     BackHandler { back() }
 
-    val activeBrowseId = id ?: "FEmusic_moods_and_genres"
+    val activeBrowseId = id ?: MOODS_AND_GENRES
     val page by produceState<Result<GenrePage>?>(null, activeBrowseId, params, attempt) {
         value = null
         value = try {
-            withContext(Dispatchers.IO) {
-                val json = InnerTubeClient.browse(activeBrowseId, if (id == null) null else params)
-                val result = if (activeBrowseId == "FEmusic_moods_and_genres") {
-                    GenrePage(categories = categories(json))
-                } else {
-                    val parsedSections = InnerTubeParser.parseHomePage(json).sections
-                        .ifEmpty { listOfNotNull(InnerTubeParser.parseSectionPage(json)) }
-                    GenrePage(categories = categories(json), sections = parsedSections)
-                }
-                Result.success(result)
-            }
+            Result.success(pages.openCategory(activeBrowseId, params, title))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -235,7 +206,7 @@ internal fun GenresScreen(
         filteredSections.flatMap { it.items.filterIsInstance<SearchItem.Song>().map { s -> s.song } }
     }
     val heroArtUrl = remember(filteredSections) {
-        filteredSections.firstOrNull()?.items?.firstOrNull()?.thumbnailUrlOrNull()
+        filteredSections.firstGenreArtwork()
     }
 
     Box(
@@ -269,8 +240,7 @@ internal fun GenresScreen(
                 }
             }
 
-            activeBrowseId == "FEmusic_moods_and_genres" -> {
-                // 2-column vibrant gradient Moods & Genres grid (official 1.8.2 style)
+            id == null -> {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 68.dp, bottom = 140.dp),
@@ -297,7 +267,7 @@ internal fun GenresScreen(
                             }
                         }
                         val rows = entries.chunked(2)
-                        items(rows, key = { row -> row.joinToString("-") { "${it.id}-${it.title}" } }) { row ->
+                        items(rows, key = { row -> "${row.first().id}::${row.first().params.orEmpty()}" }) { row ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -315,7 +285,6 @@ internal fun GenresScreen(
                                                 params = category.params
                                                 id = category.id
                                             }
-                                            .padding(14.dp)
                                     ) {
                                         Text(
                                             text = category.title,
@@ -326,26 +295,14 @@ internal fun GenresScreen(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier
                                                 .align(Alignment.TopStart)
-                                                .padding(end = 42.dp)
+                                                .padding(start = 14.dp, top = 14.dp, end = 64.dp)
                                         )
-                                        // Tilted glossy badge card in bottom-right corner matching official 1.8.2
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .offset(x = 12.dp, y = 14.dp)
-                                                .size(62.dp)
-                                                .rotate(14f)
-                                                .clip(RoundedCornerShape(14.dp))
-                                                .background(Color.White.copy(alpha = 0.16f)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = moodIconFor(category.title),
-                                                contentDescription = null,
-                                                tint = Color.White.copy(alpha = 0.88f),
-                                                modifier = Modifier.size(28.dp)
-                                            )
-                                        }
+                                        GenreArtwork(
+                                            category = category,
+                                            pages = pages,
+                                            filter = filter,
+                                            modifier = Modifier.align(Alignment.BottomEnd)
+                                        )
                                     }
                                 }
                                 if (row.size == 1) {

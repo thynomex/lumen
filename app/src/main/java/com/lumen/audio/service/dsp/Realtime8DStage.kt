@@ -34,6 +34,10 @@ internal class Realtime8DStage {
     private var targetDepth = 0f
     private var wet = 0f
     private var targetWet = 0f
+    private var gainLeft = 1f
+    private var gainRight = 1f
+    private var gainLeftStep = 0f
+    private var gainRightStep = 0f
     var left = 0f
         private set
     var right = 0f
@@ -73,6 +77,10 @@ internal class Realtime8DStage {
         shadowRight = 0f
         stepSine = 0.0
         stepCosine = 1.0
+        gainLeft = 1f
+        gainRight = 1f
+        gainLeftStep = 0f
+        gainRightStep = 0f
     }
 
     fun update(parameters: Realtime8DParameters, incrementSine: Double, incrementCosine: Double) {
@@ -104,6 +112,16 @@ internal class Realtime8DStage {
             cosine *= inverseLength
         }
         val pan = (sine.toFloat() * depth).coerceIn(-1f, 1f)
+        // Equal-power pan gains are recalculated once per 32-frame block and
+        // interpolated between blocks to avoid two square roots per PCM frame.
+        if (cursor and 31 == 0) {
+            val targetGainLeft = sqrt(1f - pan)
+            val targetGainRight = sqrt(1f + pan)
+            gainLeftStep = (targetGainLeft - gainLeft) * INV_GAIN_BLOCK
+            gainRightStep = (targetGainRight - gainRight) * INV_GAIN_BLOCK
+        }
+        gainLeft += gainLeftStep
+        gainRight += gainRightStep
         val position = cursor and earMask
         earLeft[position] = inputLeft
         earRight[position] = inputRight
@@ -118,8 +136,8 @@ internal class Realtime8DStage {
         shadowRight = DspMath.clean(shadowRight + shadowCoefficient * (delayedRight - shadowRight))
         val filteredLeft = delayedLeft + (shadowLeft - delayedLeft) * pan.coerceAtLeast(0f) * 0.45f
         val filteredRight = delayedRight + (shadowRight - delayedRight) * (-pan).coerceAtLeast(0f) * 0.45f
-        val pannedLeft = filteredLeft * sqrt(1f - pan)
-        val pannedRight = filteredRight * sqrt(1f + pan)
+        val pannedLeft = filteredLeft * gainLeft
+        val pannedRight = filteredRight * gainRight
         val tailLeft = ambienceLeft[(cursor - firstTap) and ambienceMask] * 0.65f + ambienceRight[(cursor - secondTap) and ambienceMask] * 0.35f
         val tailRight = ambienceRight[(cursor - firstTap) and ambienceMask] * 0.65f + ambienceLeft[(cursor - secondTap) and ambienceMask] * 0.35f
         ambienceLeft[cursor and ambienceMask] = DspMath.clean((pannedLeft * 0.3f + tailRight * 0.42f).coerceIn(-4f, 4f))
@@ -130,6 +148,8 @@ internal class Realtime8DStage {
     }
 
     companion object {
+        private const val INV_GAIN_BLOCK = 1f / 32f
+
         fun incrementSine(parameters: Realtime8DParameters, rate: Int): Double = sin(2.0 * PI * parameters.speedHz / rate)
         fun incrementCosine(parameters: Realtime8DParameters, rate: Int): Double = cos(2.0 * PI * parameters.speedHz / rate)
     }

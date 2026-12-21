@@ -44,7 +44,6 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -158,6 +157,7 @@ import com.lumen.audio.MainActivity
 import com.lumen.audio.R
 import com.lumen.audio.service.automix.CrossfadePolicy
 import com.lumen.audio.ui.player.SleepTimerBottomSheet
+import com.lumen.audio.update.UpdateManager
 import com.lumen.audio.viewmodel.PlayerSharedViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -357,7 +357,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     // ── Dynamic Album Theme ────────────────────────────────────────────────
-    private val _dynamicAlbumTheme = MutableStateFlow(prefs.getBoolean(KEY_DYNAMIC_ALBUM_THEME, false))
+    private val _dynamicAlbumTheme = MutableStateFlow(prefs.getBoolean(KEY_DYNAMIC_ALBUM_THEME, true))
     val dynamicAlbumTheme: StateFlow<Boolean> = _dynamicAlbumTheme.asStateFlow()
 
     fun setDynamicAlbumTheme(enabled: Boolean) {
@@ -520,7 +520,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         _amoledBlack.value = prefs.getBoolean(KEY_AMOLED_BLACK, false)
         _hideNavLabels.value = prefs.getBoolean("hide_nav_labels", false)
         _dynamicNavStyle.value = prefs.getBoolean("dynamic_nav_style", false)
-        _dynamicAlbumTheme.value = prefs.getBoolean(KEY_DYNAMIC_ALBUM_THEME, false)
+        _dynamicAlbumTheme.value = prefs.getBoolean(KEY_DYNAMIC_ALBUM_THEME, true)
         _ignoreShortAudio.value = prefs.getBoolean(KEY_IGNORE_SHORT_AUDIO, false)
         _ignoreShortAudioDuration.value = prefs.getFloat(KEY_IGNORE_SHORT_AUDIO_DURATION, 30f)
         _libraryPaths.value = prefs.getString(KEY_LIBRARY_PATHS, "").orEmpty().split("||").filter(String::isNotEmpty)
@@ -1235,7 +1235,7 @@ private fun MusicManagementScreen(
                                 androidx.compose.material3.FilterChip(
                                     selected = filterState.defaultLibraryTab == tab,
                                     onClick = { filterStore.setDefaultLibraryTab(tab) },
-                                    label = { Text(tab, maxLines = 1) }
+                                    label = { Text(tab.ifBlank { "Overview" }, maxLines = 1) }
                                 )
                             }
                         }
@@ -1394,9 +1394,14 @@ private fun BackupRestoreScreen(
                             headlineContent = { Text(file.name.removePrefix("lumen_backup_").removePrefix("spatialflow_backup_").removeSuffix(".json"), style = MaterialTheme.typography.bodyMedium) },
                             supportingContent = { Text("${(file.length() / 1024).coerceAtLeast(1)} KB", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
                             trailingContent = {
-                                TextButton(enabled = !busyBackup, onClick = {
-                                    selectedBackup = Uri.fromFile(file)
-                                }) { Text("Restore") }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    TextButton(enabled = !busyBackup, onClick = {
+                                        selectedBackup = Uri.fromFile(file)
+                                    }) { Text("Restore") }
+                                    com.lumen.audio.ui.settings.BackupFileActions(file.name, Uri.fromFile(file)) {
+                                        localBackups = com.lumen.audio.util.AutoBackupManager.listBackups(backupContext)
+                                    }
+                                }
                             },
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                         )
@@ -1575,6 +1580,7 @@ private fun AccountScreen(
             var showLoginDialog by remember { mutableStateOf(false) }
             if (showLoginDialog) {
                 YouTubeMusicLoginDialog(
+                    accountViewModel = accountVm,
                     onDismissRequest = { showLoginDialog = false },
                     onLoginSuccess = { cookies ->
                         onYtCookiesChange(cookies)
@@ -1940,10 +1946,9 @@ private fun AppearanceScreen(
                 appearanceContext.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
             }
             val navStylePref by appearancePrefs.observeKey("nav_style", "")
-            val glassQualityPref by appearancePrefs.observeKey("glass_quality", "balanced")
-            val isFloatingNavbar = remember(navStylePref, glassQualityPref) {
-                if (navStylePref.isBlank()) glassQualityPref != "off" else navStylePref == "floating"
-            }
+            val legacyGlass by appearancePrefs.observeKey("nav_bar_blur_option", "blur")
+            val glassQualityPref by appearancePrefs.observeKey("glass_quality", com.lumen.audio.ui.player.PlayerAppearancePrefs.legacyGlassQuality(legacyGlass))
+            val isFloatingNavbar = com.lumen.audio.ui.components.GlassNavigationDefaults.isFloating(navStylePref, glassQualityPref)
             var glassQualityName by remember(glassQualityPref) { mutableStateOf(glassQualityPref) }
             var canvasStyle by remember {
                 mutableStateOf(com.lumen.audio.ui.canvas.CanvasTransitionStyle.load(appearancePrefs))
@@ -1951,7 +1956,7 @@ private fun AppearanceScreen(
 
             com.lumen.audio.ui.settings.AppIconPreference()
             SettingsHeader("Navigation Bar")
-            com.lumen.audio.ui.settings.ReleaseAppearancePreferences()
+            com.lumen.audio.ui.settings.ReleaseAppearancePreferences(floating = isFloatingNavbar)
             SettingsGroupCard(buildList {
                 add { HideNavLabelsRow(hideNavLabels, onHideNavLabelsChange, isFloatingNavbar = isFloatingNavbar) }
                 add { DynamicNavStyleRow(dynamicNavStyle, onDynamicNavStyleChange) }
@@ -2280,6 +2285,8 @@ private fun AppearanceScreen(
                 add {
                     val filterStore = remember(appearanceContext) { com.lumen.audio.data.personalization.ContentFilterStore.getInstance(appearanceContext) }
                     val filterState by filterStore.state.collectAsStateWithLifecycle()
+                    val providerPriority by appearancePrefs.observeKey("explore_provider_priority",
+                        if (appearancePrefs.getString("explore_section_priority", "") == "spotify") "spotify" else "yt")
                     var showPriorityDialog by remember { mutableStateOf(false) }
                     val defaultSections = remember {
                         listOf("Quick picks", "Listen again", "Song mixes", "From the community", "Trending songs for you", "Albums for you", "Forgotten favorites")
@@ -2290,7 +2297,7 @@ private fun AppearanceScreen(
                         content = { Text("Explore Section Priority", style = MaterialTheme.typography.bodyLarge) },
                         supportingContent = {
                             Text(
-                                activeOrder.take(3).joinToString(" → "),
+                                (if (providerPriority == "spotify") "Spotify first" else "YouTube Music first") + " · " + activeOrder.take(3).joinToString(" → "),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -2300,6 +2307,7 @@ private fun AppearanceScreen(
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                     )
                     if (showPriorityDialog) {
+                        var draftProvider by remember(providerPriority) { mutableStateOf(providerPriority) }
                         var draftOrder by remember(activeOrder) { mutableStateOf(activeOrder) }
                         AlertDialog(
                             onDismissRequest = { showPriorityDialog = false },
@@ -2309,6 +2317,12 @@ private fun AppearanceScreen(
                                     modifier = Modifier.verticalScroll(rememberScrollState()),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
+                                    listOf("yt" to "YouTube Music first", "spotify" to "Spotify first").forEach { (key, title) ->
+                                        androidx.compose.material3.FilterChip(
+                                            selected = draftProvider == key, onClick = { draftProvider = key },
+                                            label = { Text(title) }
+                                        )
+                                    }
                                     Text(
                                         "Reorder which shelves appear first on your Explore feed.",
                                         style = MaterialTheme.typography.bodySmall,
@@ -2341,6 +2355,7 @@ private fun AppearanceScreen(
                             },
                             confirmButton = {
                                 TextButton(onClick = {
+                                    appearancePrefs.edit { putString("explore_provider_priority", draftProvider) }
                                     filterStore.setExploreSectionPriority(draftOrder)
                                     showPriorityDialog = false
                                 }) { Text("Save") }
@@ -2348,6 +2363,7 @@ private fun AppearanceScreen(
                             dismissButton = {
                                 Row {
                                     TextButton(onClick = {
+                                        appearancePrefs.edit { putString("explore_provider_priority", "yt") }
                                         filterStore.setExploreSectionPriority(emptyList())
                                         showPriorityDialog = false
                                     }) { Text("Reset") }
@@ -2660,7 +2676,10 @@ private fun PlaybackScreen(
             SettingsHeader("Crossfade & Audio Engine")
             SettingsGroupCard(listOf(
                 {
-                    CrossfadeRow(
+                    if (com.lumen.audio.ui.player.bitPerfectActive()) {
+                        ListItem(headlineContent = { Text("Crossfade") },
+                            supportingContent = { Text("Unavailable during bit-perfect playback") })
+                    } else CrossfadeRow(
                         crossfadeEnabled, settings::setCrossfadeEnabled, automaticCrossfade,
                         crossfadeDuration, settings::setCrossfadeDuration
                     )
@@ -3157,6 +3176,29 @@ private fun HapticToggleRow(
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 // ── Whats New ───────────────────────────────────────────────────────────────
 
+internal fun releaseImage(line: String): String? {
+    val text = line.trim()
+    val url = Regex("""!\s*\[.*?]\s*\((.*?)\)""").find(text)?.groupValues?.get(1)
+        ?: Regex("""<img.*?src=["'](.*?)["']""", RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1)
+        ?: text.takeIf { Regex("""https://\S+\.(gif|png|jpe?g|webp)(\?\S+)?""", RegexOption.IGNORE_CASE).matches(it) }
+    return url?.takeIf { it.startsWith("https://", ignoreCase = true) }
+}
+
+@Composable
+private fun ReleaseNotesBody(body: String) {
+    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        body.lineSequence().forEach { line ->
+            val image = remember(line) { releaseImage(line) }
+            if (image != null) {
+                coil.compose.AsyncImage(model = image, contentDescription = "Release image",
+                    contentScale = androidx.compose.ui.layout.ContentScale.Fit, modifier = Modifier.fillMaxWidth())
+            } else if (line.isNotBlank()) {
+                Text(line, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
 @Composable
 private fun WhatsNewScreen(navController: androidx.navigation.NavController) {
     val releases by androidx.compose.runtime.produceState<List<com.lumen.audio.update.GitHubReleaseClient.ReleaseInfo>?>(initialValue = null) {
@@ -3258,16 +3300,7 @@ private fun WhatsNewScreen(navController: androidx.navigation.NavController) {
                                     .replace(Regex("# (.*)"), "$1")
                                     .trim()
 
-                                ListItem(
-                                    headlineContent = {
-                                        Text(
-                                            text = cleanedBody,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    },
-                                    colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                                )
+                                ReleaseNotesBody(cleanedBody)
                             }
                         }
                     }
@@ -4062,77 +4095,56 @@ private fun ImageCacheSizeRow(
 
 // ── Credits ─────────────────────────────────────────────────────────────────
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun CreditsCard(onOpenUrl: (String) -> Unit) {
-    Column {
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-            )
+    val maintainer = UpdateManager.GITHUB_OWNER
+    val profileUrl = "https://github.com/$maintainer"
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        )
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Column(
-                modifier = Modifier
-                    .padding(32.dp)
-                    .fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally
+            coil.compose.AsyncImage(
+                model = "$profileUrl.png",
+                contentDescription = null,
+                error = painterResource(R.drawable.ic_github),
+                modifier = Modifier.size(80.dp).clip(CircleShape),
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop
+            )
+            Text(
+                text = "@$maintainer",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(top = 16.dp)
+            )
+            Text(
+                text = "Lumen maintainer",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            OutlinedButton(
+                onClick = { onOpenUrl(profileUrl) },
+                modifier = Modifier.padding(top = 16.dp)
             ) {
-                coil.compose.AsyncImage(
-                    model = "https://github.com/MythicalSHUB.png",
-                    contentDescription = "Shubham Karande",
-                    modifier = Modifier
-                        .size(80.dp)
-                        .clip(CircleShape),
-                    contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                Icon(
+                    painter = painterResource(R.drawable.ic_github),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
                 )
-                
-                Text(
-                    text = "Shubham Karande",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(top = 16.dp)
-                )
-                Text(
-                    text = "Android Developer",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-                
-                Row(
-                    modifier = Modifier.padding(top = 24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    SocialIconButton(icon = R.drawable.ic_github, onClick = { onOpenUrl("https://github.com/MythicalSHUB") })
-                    SocialIconButton(icon = R.drawable.ic_instagram, onClick = { onOpenUrl("https://instagram.com/mythicalshub") })
-                    SocialIconButton(icon = R.drawable.ic_youtube, onClick = { onOpenUrl("https://youtube.com/@8dmusic_s") })
-                }
+                Spacer(Modifier.width(8.dp))
+                Text("GitHub profile")
             }
         }
     }
 }
-
-@Composable
-private fun SocialIconButton(icon: Int, onClick: () -> Unit) {
-    IconButton(
-        onClick = onClick,
-        modifier = Modifier
-            .size(48.dp)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f), CircleShape)
-    ) {
-        Icon(
-            painter = painterResource(id = icon),
-            contentDescription = null,
-            modifier = Modifier.size(24.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-}
-
-// SocialButton is replaced by ButtonGroup clickableItem
 
 // ── App Logo ────────────────────────────────────────────────────────────────
 
@@ -4183,9 +4195,12 @@ private fun AppLogoSection(isLandscape: Boolean) {
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun YouTubeMusicLoginDialog(
+    accountViewModel: com.lumen.audio.viewmodel.AccountViewModel,
     onDismissRequest: () -> Unit,
     onLoginSuccess: (String) -> Unit
 ) {
+    val context = LocalContext.current
+    var showManualCookieSheet by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = {},
@@ -4209,6 +4224,10 @@ fun YouTubeMusicLoginDialog(
                     modifier = Modifier.padding(bottom = 8.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                TextButton(onClick = { showManualCookieSheet = true }, modifier = Modifier.align(Alignment.End)) {
+                    Text("Manual cookie sign-in")
+                }
                 
                 Box(
                     modifier = Modifier
@@ -4248,6 +4267,16 @@ fun YouTubeMusicLoginDialog(
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
         modifier = Modifier.systemBarsPadding().imePadding().padding(horizontal = 24.dp)
     )
+
+    if (showManualCookieSheet) {
+        com.lumen.audio.ui.explore.YouTubeManualCookieSheet(
+            accountViewModel = accountViewModel,
+            onDismissRequest = { showManualCookieSheet = false },
+            onLoginSuccess = {
+                onLoginSuccess(com.lumen.audio.data.innertube.AccountManager.getAuthCookie(context).orEmpty())
+            }
+        )
+    }
 }
 
 // ── Feedback & Bug Reports ──────────────────────────────────────────────────

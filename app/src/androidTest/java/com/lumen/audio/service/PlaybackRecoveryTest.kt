@@ -34,6 +34,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.*
@@ -83,13 +84,14 @@ class PlaybackRecoveryTest {
                 PlaybackStateManager.getLastPosition(context))
         }
         listOf("audio_focus", "crossfade_duration", "crossfade_enabled", "crossfade_mode", "automix_enabled", "automix_performance_mode",
-            "skip_silence_enabled", "volume_normalization_enabled", "offline_only_mode").forEach {
+            "skip_silence_enabled", "volume_normalization_enabled", "offline_only_mode", "autoplay_enabled", "pause_history").forEach {
             previousPreferences[it] = prefs.all[it]
         }
         // Focus is independently configurable. Disable it so no foreground Activity is needed.
         prefs.edit().putBoolean("audio_focus", false).putFloat("crossfade_duration", 0f)
             .putBoolean("crossfade_enabled", false).putBoolean("automix_enabled", false)
             .putBoolean("skip_silence_enabled", false).putBoolean("offline_only_mode", false)
+            .putBoolean("pause_history", false)
             .putBoolean("volume_normalization_enabled", false).commit()
         firstFile = File.createTempFile("playback-first-", ".wav", context.cacheDir).apply { writeBytes(wav()) }
         secondFile = File.createTempFile("playback-second-", ".wav", context.cacheDir).apply { writeBytes(wav()) }
@@ -282,6 +284,96 @@ class PlaybackRecoveryTest {
         }
     }
 
+    @Test fun stalledBufferingRetriesWithoutAPlayerError() {
+        val gate = CountDownLatch(1)
+        val source = AudioServer(wav(), gate).also { server = it }
+        main { service.loadAndPlay(Uri.parse(source.url)) }
+        assertTrue(source.requested.await(5, TimeUnit.SECONDS))
+        await("The eight-second watchdog should reopen the stalled request", 12_000) { source.requests.get() >= 2 }
+        gate.countDown()
+        await("The reloaded item should play") { service.getPlayerInstance().isPlaying }
+        main { assertEquals(0, viewModel.currentSongIndex.value) }
+    }
+
+    @Test fun unreadableContentUriFallsBackToTheSelectedLocalPath() {
+        val selection = song(101L, firstFile).apply { contentUri = Uri.parse("content://invalid.lumen.test/audio/101") }
+        main {
+            viewModel.setSongList(listOf(selection))
+            viewModel.updateSongIndexOnly(0)
+            service.loadAndPlay(selection.contentUri, startPosition = 1200L, song = selection)
+        }
+        await("A readable file should recover the broken content URI") {
+            val player = service.getPlayerInstance()
+            player.currentMediaItem?.localConfiguration?.uri == Uri.fromFile(firstFile) &&
+                player.isPlaying && player.currentPosition >= 1200L
+        }
+    }
+
+    @Test fun autoplayAndOfflinePreferencesGateRecommendationsAndClearPreservesHistory() {
+        val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+        main {
+            prefs.edit().putBoolean("autoplay_enabled", false).apply()
+            assertFalse(viewModel.canExtendQueue())
+            prefs.edit().putBoolean("autoplay_enabled", true).putBoolean("offline_only_mode", true).apply()
+            assertFalse(viewModel.canExtendQueue())
+            prefs.edit().putBoolean("offline_only_mode", false).apply()
+            assertTrue(viewModel.canExtendQueue())
+            viewModel.setSongList(listOf(song(1, firstFile), song(2, secondFile), song(3, firstFile)))
+            viewModel.updateSongIndexOnly(1)
+            val oldRevision = viewModel.queueRevision
+            viewModel.clearQueue(true)
+            assertEquals(listOf(1L, 2L), viewModel.songList.value.map { it.id })
+            assertEquals(1, viewModel.currentSongIndex.value)
+            assertFalse(viewModel.canExtendQueue())
+            assertFalse(viewModel.appendToQueueIfCurrent(oldRevision, listOf(song(4, firstFile))))
+        }
+    }
+
+    @Test fun taskRemovalHandsPlaybackToServiceOwnerAndKeepsQueueControls() {
+        val id = System.currentTimeMillis().coerceAtLeast(1L) + 9_000_000_000L
+        val current = song(id, firstFile)
+        val next = song(id + 1, secondFile)
+        main {
+            viewModel.setSongList(listOf(current, next))
+            viewModel.updateSongIndexOnly(0)
+            service.loadAndPlay(current.contentUri, song = current)
+        }
+        await("Playback should be audible before task removal") {
+            service.getPlayerInstance().isPlaying && service.selectedSong?.sameTrackAs(current) == true &&
+                service.getPlayerInstance().currentPosition >= 2_500L
+        }
+
+        main {
+            // Model the platform's task-removal notification and Activity unbind sequence.
+            service.onTaskRemoved(null)
+            viewModel.audioService = service
+            viewModel.audioService = null
+        }
+        await("The service should keep the selected track playing after UI detachment") {
+            service.getPlayerInstance().isPlaying && service.selectedSong?.sameTrackAs(current) == true
+        }
+
+        main { service.playNext() }
+        await("The adopted queue should still advance") {
+            service.selectedSong?.sameTrackAs(next) == true && service.getPlayerInstance().isPlaying
+        }
+        main { service.pause() }
+        await("The service-owned queue should pause") { !service.getPlayerInstance().isPlaying }
+        main { service.play() }
+        await("The service-owned queue should resume") { service.getPlayerInstance().isPlaying }
+
+        val historyDeadline = SystemClock.elapsedRealtime() + 5_000L
+        var matchingHistoryRows = 0
+        while (SystemClock.elapsedRealtime() < historyDeadline && matchingHistoryRows == 0) {
+            matchingHistoryRows = runBlocking {
+                MusicDatabase.getDatabase(context).playlistDao().getAllHistoryEventsFlow().first()
+                    .count { it.songId == current.storageId }
+            }
+            if (matchingHistoryRows == 0) SystemClock.sleep(50L)
+        }
+        assertEquals("One listening session should be finalized for the outgoing track", 1, matchingHistoryRows)
+    }
+
     @Test fun pauseWhileBufferingPreventsPlaybackWhenTheResponseArrives() {
         val responseGate = CountDownLatch(1)
         val source = AudioServer(wav(), responseGate).also { server = it }
@@ -316,7 +408,10 @@ class PlaybackRecoveryTest {
             resolver.awaitPlaybackConsumer()
             val temporaryCopies = context.cacheDir.listFiles()?.filter { it.name.startsWith("temp_") }?.map { it.name }?.toSet()
             val selected = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", secondFile)
-            main { viewModel.updateSongIndexOnly(1); service.loadAudio(selected, 1_500L) }
+            main {
+                viewModel.updateSongIndexOnly(1)
+                service.loadAudio(selected, 1_500L, viewModel.songList.value[1])
+            }
             await("New local selection should be ready") { service.getPlayerInstance().playbackState == Player.STATE_READY }
             resolver.complete(source.url)
             instrumentation.waitForIdleSync()
@@ -336,7 +431,7 @@ class PlaybackRecoveryTest {
         }
     }
 
-    @Test fun terminalNetworkErrorsRetainTrackAndPositionUntilExplicitRetry() {
+    @Test fun repeatedNetworkErrorsRetryTheTrackThenAutoSkipToTheNextQueuedSong() {
         val source = AudioServer(wav()).also { server = it; it.reject = true }
         val uri = Uri.parse(source.url)
         val errors = AtomicInteger()
@@ -344,34 +439,28 @@ class PlaybackRecoveryTest {
             service.getPlayerInstance().addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) { errors.incrementAndGet() }
             })
-            service.loadAndPlay(uri, 2_500L)
+            viewModel.audioService = service
+            service.loadAndPlay(uri, 2_500L, viewModel.songList.value[0])
         }
-        // One attempt plus three bounded same-song retries at 1, 2 and 4 seconds.
-        await("Network recovery should stop after bounded retries", timeoutMs = 14_000L) {
-            errors.get() >= 4 && !viewModel.isPlaying.value
+        // The failed URL gets two same-selection retries before playback advances after a short delay.
+        await("Repeated network errors should auto-skip to the next queued track", timeoutMs = 10_000L) {
+            errors.get() == 3 && source.requests.get() == 3 && viewModel.currentSongIndex.value == 1 &&
+                service.getPlayerInstance().isPlaying && service.getPlayerInstance().currentPosition > 0L
         }
         main {
             val player = service.getPlayerInstance()
-            assertEquals("Recovery must stop after the initial error and three retries", 4, errors.get())
-            assertEquals("A rejected URL must be refreshed without nested HTTP retries", 4, source.requests.get())
-            assertEquals(uri, service.getCurrentSourceUri())
-            assertEquals("101", player.currentMediaItem?.mediaId)
-            assertEquals(0, viewModel.currentSongIndex.value)
+            assertEquals("Playback should stop retrying after the initial attempt and two retries", 3, errors.get())
+            assertEquals("A rejected URL must be retried without nested HTTP retries", 3, source.requests.get())
+            assertEquals(Uri.fromFile(secondFile), service.getCurrentSourceUri())
+            assertEquals("102", player.currentMediaItem?.mediaId)
+            assertEquals(1, viewModel.currentSongIndex.value)
             assertEquals(listOf(101L, 102L), viewModel.songList.value.map { it.id })
-            assertEquals("Recovery must keep the playback head", 2_500L, player.currentPosition)
-            assertFalse(player.playWhenReady)
-            source.reject = false
-            service.play()
-        }
-        await("Explicit retry should play when the network recovers") { service.getPlayerInstance().isPlaying }
-        main {
-            assertEquals(uri, service.getCurrentSourceUri())
-            assertEquals(0, viewModel.currentSongIndex.value)
-            assertTrue(service.getPlayerInstance().currentPosition >= 2_500L)
+            assertTrue("The next queued song should keep playing", player.playWhenReady)
+            assertTrue("The next queued song should advance beyond the failed track", player.currentPosition > 0L)
         }
     }
 
-    @Test fun resolvedIdentitySurvivesProcessedPlaybackAndOriginalRestore() {
+    @Test fun resolvedIdentitySurvivesRealtimeProcessingChanges() {
         val videoId = "identity-original-" + System.nanoTime()
         val expectedKey = "test-audio-" + videoId
         val source = AudioServer(wav()).also { server = it }
@@ -379,25 +468,18 @@ class PlaybackRecoveryTest {
             streamCache().get(NewPipeStreamExtractor.selectionKey(videoId)) { ResolvedStream(source.url, expectedKey) }
         }
         try {
-            main { service.loadAudio(Uri.parse("innertube://$videoId")) }
+            val onlineSong = SongItem.createOnlineSong(videoId, "Identity test", "Playback test", "", 12_000L, null)
+            main { service.loadAudio(Uri.parse("innertube://$videoId"), song = onlineSong) }
             await("Resolved source should prepare") { service.getPlayerInstance().playbackState == Player.STATE_READY }
             main {
                 assertEquals(expectedKey, service.getPlayerInstance().currentMediaItem?.localConfiguration?.customCacheKey)
-                AudioPlaybackService::class.java.getDeclaredMethod("loadProcessedAudio",
-                    String::class.java, Float::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
-                    .apply { isAccessible = true }.invoke(service, firstFile.absolutePath, 1f, false)
+                service.set8DEnabled(true)
+                service.set8DEnabled(false)
             }
-            await("Processed local file should prepare") { service.getPlayerInstance().playbackState == Player.STATE_READY }
-            main {
-                assertNull("Processed bytes must not use the original encoded key",
-                    service.getPlayerInstance().currentMediaItem?.localConfiguration?.customCacheKey)
-                AudioPlaybackService::class.java.getDeclaredMethod("loadOriginalAudio")
-                    .apply { isAccessible = true }.invoke(service)
-            }
-            await("Original source should prepare again") { service.getPlayerInstance().playbackState == Player.STATE_READY }
             main {
                 assertEquals(source.url, service.getPlayerInstance().currentMediaItem?.localConfiguration?.uri.toString())
                 assertEquals(expectedKey, service.getPlayerInstance().currentMediaItem?.localConfiguration?.customCacheKey)
+                assertEquals(onlineSong.id.toString(), service.getPlayerInstance().currentMediaItem?.mediaId)
             }
         } finally {
             YouTubeMusic.invalidateStream(videoId)
@@ -432,11 +514,8 @@ class PlaybackRecoveryTest {
             }
             main {
                 assertEquals(expectedKey, service.getPlayerInstance().currentMediaItem?.localConfiguration?.customCacheKey)
-                AudioPlaybackService::class.java.getDeclaredMethod("loadOriginalAudio")
-                    .apply { isAccessible = true }.invoke(service)
+                assertEquals(next.id.toString(), service.getPlayerInstance().currentMediaItem?.mediaId)
             }
-            await("Adopted original should retain its identity") { service.getPlayerInstance().playbackState == Player.STATE_READY }
-            main { assertEquals(expectedKey, service.getPlayerInstance().currentMediaItem?.localConfiguration?.customCacheKey) }
         } finally {
             YouTubeMusic.invalidateStream(videoId)
         }

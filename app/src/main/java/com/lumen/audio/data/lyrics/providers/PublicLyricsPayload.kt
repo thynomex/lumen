@@ -49,7 +49,9 @@ internal object PublicLyricsPayload {
 
     private fun structuredLyrics(root: JsonObject, elements: List<JsonElement>): String? {
         val type = string(root, "type")
-        val flatWords = type.equals("Word", true) || type.equals("Syllable", true)
+        // YouLyPlus v2 uses milliseconds and nests syllables under each line.
+        val grouped = elements.any { it.isJsonObject && it.asJsonObject.get("syllabus")?.isJsonArray == true }
+        val flatWords = !grouped && (type.equals("Word", true) || type.equals("Syllable", true))
         return buildString {
             append("<tt><body><div>")
             var openLine = false
@@ -71,8 +73,8 @@ internal object PublicLyricsPayload {
                     append('>')
                     openLine = true
                 }
-                val syllables = (line.get("syllables") ?: line.get("words"))?.takeIf { it.isJsonArray }?.asJsonArray
-                if (syllables != null) {
+                val syllables = (line.get("syllabus") ?: line.get("syllables") ?: line.get("words"))?.takeIf { it.isJsonArray }?.asJsonArray
+                if (syllables != null && syllables.size() > 0) {
                     for (syllable in syllables) {
                         if (!syllable.isJsonObject) continue
                         val word = syllable.asJsonObject

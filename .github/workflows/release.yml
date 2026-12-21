@@ -2,8 +2,14 @@ name: Android Release
 
 on:
   push:
+    branches:
+      - master
     tags:
       - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -13,41 +19,60 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
-          java-version: '17'
+          java-version: '21'
           distribution: 'temurin'
           cache: 'gradle'
 
-      # Use your real Lumen.jks from secrets
-      - name: Decode and write release keystore
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-37 build-tools;37.0.0 ndk;30.0.15729638 cmake;3.22.1'
+
+      # Use your real Lumen.jks from secrets when configured; otherwise release falls back to debug signing.
+      - name: Configure release keystore (optional)
         run: |
-          mkdir -p $HOME/keystores
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > $HOME/keystores/lumen.jks
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_ALIAS_PASSWORD" ]; then
+            mkdir -p "$HOME/keystores"
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$HOME/keystores/lumen.jks"
+            echo "ANDROID_KEYSTORE_PATH=$HOME/keystores/lumen.jks" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS_PASSWORD=$ANDROID_KEY_ALIAS_PASSWORD" >> "$GITHUB_ENV"
+          else
+            echo "ANDROID_KEYSTORE_* secrets not configured; falling back to debug signing."
+          fi
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-
-      - name: Set keystore env vars
-        run: |
-          echo "ANDROID_KEYSTORE_PATH=$HOME/keystores/lumen.jks" >> $GITHUB_ENV
-          echo "ANDROID_KEYSTORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" >> $GITHUB_ENV
-          echo "ANDROID_KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}" >> $GITHUB_ENV
-          echo "ANDROID_KEY_ALIAS_PASSWORD=${{ secrets.ANDROID_KEY_ALIAS_PASSWORD }}" >> $GITHUB_ENV
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_ALIAS_PASSWORD: ${{ secrets.ANDROID_KEY_ALIAS_PASSWORD }}
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
       - name: Build Release APK
-        run: ./gradlew assembleRelease
+        run: ./gradlew :app:assembleRelease --max-workers=2
 
       - name: Generate checksum
         run: |
           cd app/build/outputs/apk/release
           sha256sum app-release.apk > checksum.txt
 
+      - name: Upload Release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumen-release-apk
+          path: |
+            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/apk/release/checksum.txt
+          retention-days: 30
+
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v1
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
         with:
           files: |
             app/build/outputs/apk/release/app-release.apk

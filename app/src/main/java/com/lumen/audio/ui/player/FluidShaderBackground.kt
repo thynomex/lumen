@@ -15,7 +15,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -106,13 +105,15 @@ fun Modifier.fluidShaderBackground(
         }
     }
 
-    val animatedBg by animateColorAsState(backgroundColor, animationSpec = colorSpec, label = "bg_color")
-    val animatedVibrant by animateColorAsState(vibrant, animationSpec = colorSpec, label = "vibrant_color")
-    val animatedDarkVibrant by animateColorAsState(darkVibrant, animationSpec = colorSpec, label = "dark_vibrant_color")
-    val animatedDarkMuted by animateColorAsState(darkMuted, animationSpec = colorSpec, label = "dark_muted_color")
+    // Keep animation State handles in composition. Reading their values happens in
+    // the draw lambda so every animation frame invalidates only the layer drawing.
+    val animatedBgState = animateColorAsState(backgroundColor, animationSpec = colorSpec, label = "bg_color")
+    val animatedVibrantState = animateColorAsState(vibrant, animationSpec = colorSpec, label = "vibrant_color")
+    val animatedDarkVibrantState = animateColorAsState(darkVibrant, animationSpec = colorSpec, label = "dark_vibrant_color")
+    val animatedDarkMutedState = animateColorAsState(darkMuted, animationSpec = colorSpec, label = "dark_muted_color")
 
     val infiniteTransition = rememberInfiniteTransition(label = "fluid_shader_time")
-    val time by if (isAnimated) {
+    val timeState = if (isAnimated) {
         infiniteTransition.animateFloat(
             initialValue = 0f,
             targetValue = (2f * PI).toFloat() * 10f,
@@ -134,6 +135,11 @@ fun Modifier.fluidShaderBackground(
                 val shaderBrush = ShaderBrush(runtimeShader)
 
                 onDrawBehind {
+                    val time = timeState.value
+                    val animatedBg = animatedBgState.value
+                    val animatedVibrant = animatedVibrantState.value
+                    val animatedDarkVibrant = animatedDarkVibrantState.value
+                    val animatedDarkMuted = animatedDarkMutedState.value
                     runtimeShader.setFloatUniform("u_resolution", size.width, size.height)
                     runtimeShader.setFloatUniform("u_time", time)
                     runtimeShader.setFloatUniform(
@@ -156,11 +162,15 @@ fun Modifier.fluidShaderBackground(
                     drawRect(shaderBrush)
                 }
             } else {
-                val colorList1 = listOf(animatedVibrant.copy(alpha = 0.50f), Color.Transparent)
-                val colorList2 = listOf(animatedDarkVibrant.copy(alpha = 0.45f), Color.Transparent)
-                val colorList3 = listOf(animatedDarkMuted.copy(alpha = 0.40f), Color.Transparent)
-
                 onDrawBehind {
+                    val time = timeState.value
+                    val animatedBg = animatedBgState.value
+                    val animatedVibrant = animatedVibrantState.value
+                    val animatedDarkVibrant = animatedDarkVibrantState.value
+                    val animatedDarkMuted = animatedDarkMutedState.value
+                    val colorList1 = listOf(animatedVibrant.copy(alpha = 0.50f), Color.Transparent)
+                    val colorList2 = listOf(animatedDarkVibrant.copy(alpha = 0.45f), Color.Transparent)
+                    val colorList3 = listOf(animatedDarkMuted.copy(alpha = 0.40f), Color.Transparent)
                     drawRect(color = animatedBg)
 
                     val width = size.width

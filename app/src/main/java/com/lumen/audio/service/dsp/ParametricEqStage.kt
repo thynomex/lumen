@@ -76,22 +76,21 @@ internal class ParametricEqStage {
         }
         var sampleLeft = inputLeft * preamp
         var sampleRight = inputRight * preamp
-        var band = 0
         var mask = activeMask
         while (mask != 0) {
-            if (mask and 1 != 0) {
-                val offset = band * STRIDE
-                val filteredLeft = filters[offset] * sampleLeft + filters[offset + 5]
-                val filteredRight = filters[offset] * sampleRight + filters[offset + 7]
-                filters[offset + 5] = DspMath.clean(filters[offset + 1] * sampleLeft - filters[offset + 3] * filteredLeft + filters[offset + 6])
-                filters[offset + 6] = DspMath.clean(filters[offset + 2] * sampleLeft - filters[offset + 4] * filteredLeft)
-                filters[offset + 7] = DspMath.clean(filters[offset + 1] * sampleRight - filters[offset + 3] * filteredRight + filters[offset + 8])
-                filters[offset + 8] = DspMath.clean(filters[offset + 2] * sampleRight - filters[offset + 4] * filteredRight)
-                sampleLeft = DspMath.clean(filteredLeft)
-                sampleRight = DspMath.clean(filteredRight)
-            }
-            mask = mask ushr 1
-            band++
+            // Skip inactive bands in one bit operation rather than walking ten slots
+            // for every sample when a small subset of EQ filters is enabled.
+            val band = Integer.numberOfTrailingZeros(mask)
+            val offset = band * STRIDE
+            val filteredLeft = filters[offset] * sampleLeft + filters[offset + 5]
+            val filteredRight = filters[offset] * sampleRight + filters[offset + 7]
+            filters[offset + 5] = DspMath.clean(filters[offset + 1] * sampleLeft - filters[offset + 3] * filteredLeft + filters[offset + 6])
+            filters[offset + 6] = DspMath.clean(filters[offset + 2] * sampleLeft - filters[offset + 4] * filteredLeft)
+            filters[offset + 7] = DspMath.clean(filters[offset + 1] * sampleRight - filters[offset + 3] * filteredRight + filters[offset + 8])
+            filters[offset + 8] = DspMath.clean(filters[offset + 2] * sampleRight - filters[offset + 4] * filteredRight)
+            sampleLeft = DspMath.clean(filteredLeft)
+            sampleRight = DspMath.clean(filteredRight)
+            mask = mask and (mask - 1)
         }
         left = sampleLeft
         right = sampleRight

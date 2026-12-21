@@ -1,9 +1,8 @@
 package com.lumen.audio.service.sponsorblock
 
-import com.google.gson.JsonElement
-import com.google.gson.JsonObject
 import com.google.gson.JsonParseException
-import com.google.gson.JsonParser
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import com.lumen.audio.data.innertube.InnerTubeHttpException
 import com.lumen.audio.data.innertube.SharedHttpClients
 import com.lumen.audio.data.innertube.awaitResponseText
@@ -20,6 +19,7 @@ import okhttp3.Dispatcher
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import java.io.IOException
+import java.io.StringReader
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToLong
@@ -29,7 +29,7 @@ internal class SponsorBlockClient(
     private val http: Call.Factory = httpClient,
     private val clockMs: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) },
     private val capacity: Int = 256,
-    private val worker: CoroutineDispatcher = Dispatchers.Default
+    private val worker: CoroutineDispatcher = Dispatchers.IO
 ) {
     private data class Key(val videoId: String, val categories: List<String>)
     private data class Entry(val segments: List<SponsorSegment>, val storedAt: Long)
@@ -143,27 +143,30 @@ internal class SponsorBlockClient(
         }
 
         internal fun parseSegments(body: String, videoId: String, categories: Collection<String>): List<SponsorSegment> {
-            val bucket = JsonParser.parseString(body)
-            if (!bucket.isJsonArray) throw JsonParseException("Expected a SponsorBlock hash bucket")
+            val categoryByName = HashMap<String, SponsorCategory>(categories.size * 2)
+            for (entry in SponsorCategory.entries) {
+                if (entry.apiName in categories) categoryByName[entry.apiName] = entry
+            }
             val segments = mutableListOf<SponsorSegment>()
-            for (entry in bucket.asJsonArray) {
-                if (!entry.isJsonObject || entry.asJsonObject.string("videoID") != videoId) continue
-                val rows = entry.asJsonObject.get("segments") ?: continue
-                if (!rows.isJsonArray) continue
-                for (row in rows.asJsonArray) {
-                    if (!row.isJsonObject) continue
-                    val obj = row.asJsonObject
-                    if (obj.string("actionType") != "skip") continue
-                    val name = obj.string("category")
-                    val category = SponsorCategory.entries.firstOrNull { it.apiName == name } ?: continue
-                    if (category.apiName !in categories) continue
-                    val uuid = obj.string("UUID")?.takeIf { it.isNotBlank() } ?: continue
-                    val range = obj.get("segment")?.takeIf { it.isJsonArray }?.asJsonArray ?: continue
-                    if (range.size() != 2) continue
-                    val start = range[0].milliseconds() ?: continue
-                    val end = range[1].milliseconds() ?: continue
-                    if (end - start >= 500L) segments.add(SponsorSegment(start, end, category, uuid))
+            try {
+                JsonReader(StringReader(body)).use { reader ->
+                    if (reader.peek() != JsonToken.BEGIN_ARRAY) {
+                        throw JsonParseException("Expected a SponsorBlock hash bucket")
+                    }
+                    reader.beginArray()
+                    while (reader.hasNext()) {
+                        if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                            reader.skipValue()
+                            continue
+                        }
+                        parseBucketEntry(reader, videoId, categoryByName, segments)
+                    }
+                    reader.endArray()
                 }
+            } catch (e: IOException) {
+                throw JsonParseException(e)
+            } catch (e: IllegalStateException) {
+                throw JsonParseException(e)
             }
             segments.sortWith(compareBy<SponsorSegment> { it.startMs }.thenByDescending { it.endMs }.thenBy { it.uuid })
             val merged = ArrayList<SponsorSegment>(segments.size)
@@ -175,13 +178,108 @@ internal class SponsorBlockClient(
             return merged
         }
 
-        private fun JsonObject.string(name: String): String? =
-            get(name)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+        private fun parseBucketEntry(
+            reader: JsonReader,
+            targetVideoId: String,
+            categoryByName: Map<String, SponsorCategory>,
+            out: MutableList<SponsorSegment>
+        ) {
+            reader.beginObject()
+            var entryVideoId: String? = null
+            var candidateSegments: MutableList<SponsorSegment>? = null
+            while (reader.hasNext()) {
+                when (reader.nextName()) {
+                    "videoID" -> {
+                        if (reader.peek() == JsonToken.STRING) {
+                            entryVideoId = reader.nextString()
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    "segments" -> {
+                        // Fast path: SponsorBlock returns "videoID" before "segments"; skip non-matching entries with zero allocation.
+                        if (entryVideoId != null && entryVideoId != targetVideoId) {
+                            reader.skipValue()
+                        } else if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                            val list = candidateSegments ?: mutableListOf<SponsorSegment>().also { candidateSegments = it }
+                            parseSegmentArray(reader, categoryByName, list)
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    else -> reader.skipValue()
+                }
+            }
+            reader.endObject()
+            if (entryVideoId == targetVideoId && candidateSegments != null) {
+                out.addAll(candidateSegments)
+            }
+        }
 
-        private fun JsonElement.milliseconds(): Long? {
-            if (!isJsonPrimitive || !asJsonPrimitive.isNumber) return null
-            val ms = asDouble * 1000.0
-            return if (ms >= 0 && ms < Long.MAX_VALUE.toDouble()) ms.roundToLong() else null
+        private fun parseSegmentArray(
+            reader: JsonReader,
+            categoryByName: Map<String, SponsorCategory>,
+            out: MutableList<SponsorSegment>
+        ) {
+            reader.beginArray()
+            while (reader.hasNext()) {
+                if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                    reader.skipValue()
+                    continue
+                }
+                reader.beginObject()
+                var actionType: String? = null
+                var category: SponsorCategory? = null
+                var uuid: String? = null
+                var startMs: Long? = null
+                var endMs: Long? = null
+                while (reader.hasNext()) {
+                    when (reader.nextName()) {
+                        "actionType" -> actionType = reader.nextStringOrNull()
+                        "category" -> category = reader.nextStringOrNull()?.let(categoryByName::get)
+                        "UUID" -> uuid = reader.nextStringOrNull()?.takeIf { it.isNotBlank() }
+                        "segment" -> {
+                            if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                                reader.beginArray()
+                                val first = if (reader.hasNext()) reader.nextMillisecondsOrNull() else null
+                                val second = if (reader.hasNext()) reader.nextMillisecondsOrNull() else null
+                                var extra = false
+                                while (reader.hasNext()) {
+                                    extra = true
+                                    reader.skipValue()
+                                }
+                                reader.endArray()
+                                if (!extra && first != null && second != null) {
+                                    startMs = first
+                                    endMs = second
+                                }
+                            } else {
+                                reader.skipValue()
+                            }
+                        }
+                        else -> reader.skipValue()
+                    }
+                }
+                reader.endObject()
+                if (actionType == "skip" && category != null && uuid != null && startMs != null && endMs != null && endMs - startMs >= 500L) {
+                    out.add(SponsorSegment(startMs, endMs, category, uuid))
+                }
+            }
+            reader.endArray()
+        }
+
+        private fun JsonReader.nextStringOrNull(): String? =
+            if (peek() == JsonToken.STRING) nextString() else { skipValue(); null }
+
+        private fun JsonReader.nextMillisecondsOrNull(): Long? {
+            if (peek() != JsonToken.NUMBER) {
+                skipValue()
+                return null
+            }
+            val parsed = nextString().toDoubleOrNull() ?: return null
+            if (!parsed.isFinite()) return null
+            val ms = parsed * 1000.0
+            return if (ms >= 0.0 && ms < Long.MAX_VALUE.toDouble()) ms.roundToLong() else null
         }
     }
 }

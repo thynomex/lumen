@@ -57,6 +57,49 @@ object AccountManager {
         return getPrefs(context).getString(KEY_COOKIE_DATA, null)
     }
 
+    /** Accepts a complete Cookie header, copied cookie pairs, or a raw SAPISID value. */
+    fun parseAndNormalizeCookie(rawInput: String): String {
+        var cleaned = rawInput.trim()
+        if (cleaned.startsWith("Cookie:", ignoreCase = true)) cleaned = cleaned.substringAfter(':').trim()
+        cleaned = cleaned.removeSurrounding("\"").removeSurrounding("'").trim()
+        val pairs = cleaned.lines().flatMap { it.split(';') }
+            .map(String::trim).filter { it.isNotEmpty() && '=' in it }
+        if (pairs.isNotEmpty()) return pairs.joinToString("; ")
+        return if (cleaned.isNotBlank() && '=' !in cleaned) {
+            "SAPISID=$cleaned; __Secure-3PAPISID=$cleaned"
+        } else cleaned
+    }
+
+    fun hasEssentialCookies(cookie: String): Boolean {
+        val names = cookie.split(';').mapNotNull { part ->
+            part.substringBefore('=', "").trim().takeIf { '=' in part }?.uppercase()
+        }.toSet()
+        return names.any { it == "SAPISID" || it == "__SECURE-3PAPISID" || it == "SID" }
+    }
+
+    /** Validate a manually supplied session against the account API before persisting it. */
+    suspend fun testAndSaveCookie(context: Context, rawCookie: String): Result<UserProfile> {
+        val normalized = parseAndNormalizeCookie(rawCookie)
+        if (normalized.isBlank()) return Result.failure(IllegalArgumentException("Cookie input cannot be empty."))
+        if (!hasEssentialCookies(normalized)) {
+            return Result.failure(IllegalArgumentException("Cookie string must include SAPISID, __Secure-3PAPISID, or SID."))
+        }
+        val previousCookie = InnerTubeClient.cookie
+        val previousVisitorData = InnerTubeClient.visitorData
+        return try {
+            InnerTubeClient.cookie = normalized
+            InnerTubeClient.visitorData = null
+            val profile = YouTubeMusic.accountProfile().getOrThrow()
+            saveLoginState(context, normalized)
+            Result.success(profile)
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            InnerTubeClient.cookie = previousCookie
+            InnerTubeClient.visitorData = previousVisitorData
+            Result.failure(error)
+        }
+    }
+
     fun isSyncEnabled(context: Context): Boolean {
         return getPrefs(context).getBoolean(KEY_SYNC_ENABLED, true)
     }

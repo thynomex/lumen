@@ -6,8 +6,12 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
 import androidx.collection.LruCache
+import com.google.gson.JsonObject
+import com.google.gson.JsonParseException
+import com.google.gson.JsonParser
 import com.lumen.audio.domain.error.DataError
 import com.lumen.audio.domain.error.Result
+import com.lumen.audio.model.ArtistCredit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -20,7 +24,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
-import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -31,7 +34,7 @@ import kotlin.coroutines.resumeWithException
 data class SharedSongMetadata(
     val shareId: String,
     val title: String,
-    val artist: String,
+    val artist: String?,
     val album: String?,
     val artworkUrl: String?,
     val duration: Long?, // in seconds
@@ -42,7 +45,7 @@ data class SharedSongMetadata(
 
 data class CreateShareRequest(
     val title: String,
-    val artist: String,
+    val artist: String? = null,
     val album: String? = null,
     val artworkUrl: String? = null,
     val duration: Long? = null, // in seconds
@@ -55,6 +58,38 @@ data class ShareSongResult(
     val url: String
 )
 
+private fun parseObject(text: String): JsonObject? = try {
+    JsonParser.parseString(text).takeIf { it.isJsonObject }?.asJsonObject
+} catch (_: JsonParseException) {
+    null
+}
+
+private fun JsonObject.string(key: String): String? = get(key)
+    ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString?.trim()
+    ?.takeIf { it.isNotEmpty() && it != "null" }
+
+internal fun JsonObject.toSharedSong(shareId: String) = SharedSongMetadata(
+    shareId = string("shareId") ?: shareId,
+    title = string("title") ?: "Unknown Title",
+    artist = ArtistCredit.known(string("artist")),
+    album = string("album"),
+    artworkUrl = string("artwork_url"),
+    duration = get("duration")?.takeIf { it.isJsonPrimitive }?.asString?.toLongOrNull(),
+    provider = string("provider") ?: "youtube",
+    providerId = string("provider_id").orEmpty(),
+    createdAt = string("created_at"),
+)
+
+internal fun CreateShareRequest.toPayload(): JsonObject = JsonObject().apply {
+    addProperty("title", title)
+    ArtistCredit.known(artist)?.let { addProperty("artist", it) }
+    album?.takeIf(String::isNotBlank)?.let { addProperty("album", it) }
+    artworkUrl?.takeIf(String::isNotBlank)?.let { addProperty("artwork_url", it) }
+    duration?.takeIf { it > 0 }?.let { addProperty("duration", it) }
+    addProperty("provider", provider)
+    addProperty("provider_id", providerId)
+}
+
 @EntryPoint
 @InstallIn(SingletonComponent::class)
 internal interface ShareRepositoryEntryPoint {
@@ -62,7 +97,9 @@ internal interface ShareRepositoryEntryPoint {
 }
 
 @Singleton
-class SharedSongRepository @Inject constructor() {
+class SharedSongRepository internal constructor(private val calls: Call.Factory) {
+
+    @Inject constructor() : this(sharedHttpClient)
 
     private val memoryCache = LruCache<String, SharedSongMetadata>(64)
 
@@ -84,7 +121,7 @@ class SharedSongRepository @Inject constructor() {
             .build()
 
         try {
-            sharedHttpClient.newCall(request).awaitResponse().use { response ->
+            calls.newCall(request).awaitResponse().use { response ->
                 val bodyString = response.body.string()
                 if (bodyString.isBlank()) {
                     return@withContext if (response.code == 404) {
@@ -94,15 +131,11 @@ class SharedSongRepository @Inject constructor() {
                     }
                 }
 
-                val json = try {
-                    JSONObject(bodyString)
-                } catch (_: Exception) {
-                    return@withContext Result.Error(DataError.Network.SERIALIZATION)
-                }
+                val json = parseObject(bodyString) ?: return@withContext Result.Error(DataError.Network.SERIALIZATION)
 
-                val success = json.optBoolean("success", false)
+                val success = json.get("success")?.takeIf { it.isJsonPrimitive }?.asBoolean == true
                 if (!response.isSuccessful || !success) {
-                    val errorCode = json.optString("error", "")
+                    val errorCode = json.string("error")
                     return@withContext when {
                         response.code == 404 || errorCode == "song_not_found" -> Result.Error(DataError.Network.NOT_FOUND)
                         response.code == 400 || errorCode == "invalid_share_id" -> Result.Error(DataError.Network.BAD_REQUEST)
@@ -111,20 +144,10 @@ class SharedSongRepository @Inject constructor() {
                     }
                 }
 
-                val songObj = json.optJSONObject("song")
+                val songObj = json.get("song")?.takeIf { it.isJsonObject }?.asJsonObject
                     ?: return@withContext Result.Error(DataError.Network.SERIALIZATION)
 
-                val metadata = SharedSongMetadata(
-                    shareId = songObj.optString("shareId", trimmedId),
-                    title = songObj.optString("title", "Unknown Title"),
-                    artist = songObj.optString("artist", "Unknown Artist"),
-                    album = songObj.optString("album").takeIf { it.isNotBlank() && it != "null" },
-                    artworkUrl = songObj.optString("artwork_url").takeIf { it.isNotBlank() && it != "null" },
-                    duration = if (songObj.has("duration") && !songObj.isNull("duration")) songObj.optLong("duration") else null,
-                    provider = songObj.optString("provider", "youtube"),
-                    providerId = songObj.optString("provider_id", ""),
-                    createdAt = songObj.optString("created_at").takeIf { it.isNotBlank() && it != "null" }
-                )
+                val metadata = songObj.toSharedSong(trimmedId)
 
                 memoryCache.put(trimmedId, metadata)
                 Result.Success(metadata)
@@ -138,18 +161,8 @@ class SharedSongRepository @Inject constructor() {
     }
 
     suspend fun createShare(req: CreateShareRequest): Result<ShareSongResult, DataError.Network> = withContext(Dispatchers.IO) {
-        val payload = JSONObject().apply {
-            put("title", req.title)
-            put("artist", req.artist)
-            req.album?.takeIf { it.isNotBlank() }?.let { put("album", it) }
-            req.artworkUrl?.takeIf { it.isNotBlank() }?.let { put("artwork_url", it) }
-            req.duration?.takeIf { it > 0 }?.let { put("duration", it) }
-            put("provider", req.provider)
-            put("provider_id", req.providerId)
-        }
-
         val mediaType = "application/json; charset=utf-8".toMediaType()
-        val requestBody = payload.toString().toRequestBody(mediaType)
+        val requestBody = req.toPayload().toString().toRequestBody(mediaType)
 
         val request = Request.Builder()
             .url("$BASE_URL/api/share")
@@ -159,21 +172,17 @@ class SharedSongRepository @Inject constructor() {
             .build()
 
         try {
-            sharedHttpClient.newCall(request).awaitResponse().use { response ->
+            calls.newCall(request).awaitResponse().use { response ->
                 val bodyString = response.body.string()
                 if (bodyString.isBlank()) {
                     return@withContext Result.Error(DataError.Network.SERVER_ERROR)
                 }
 
-                val json = try {
-                    JSONObject(bodyString)
-                } catch (_: Exception) {
-                    return@withContext Result.Error(DataError.Network.SERIALIZATION)
-                }
+                val json = parseObject(bodyString) ?: return@withContext Result.Error(DataError.Network.SERIALIZATION)
 
-                val success = json.optBoolean("success", false)
+                val success = json.get("success")?.takeIf { it.isJsonPrimitive }?.asBoolean == true
                 if (!response.isSuccessful || !success) {
-                    val errorCode = json.optString("error", "")
+                    val errorCode = json.string("error")
                     return@withContext when {
                         response.code == 400 || errorCode == "validation_error" -> Result.Error(DataError.Network.BAD_REQUEST)
                         response.code == 429 -> Result.Error(DataError.Network.TOO_MANY_REQUESTS)
@@ -181,12 +190,8 @@ class SharedSongRepository @Inject constructor() {
                     }
                 }
 
-                val shareId = json.optString("shareId")
-                val url = json.optString("url")
-
-                if (shareId.isBlank() || url.isBlank()) {
-                    return@withContext Result.Error(DataError.Network.SERIALIZATION)
-                }
+                val shareId = json.string("shareId") ?: return@withContext Result.Error(DataError.Network.SERIALIZATION)
+                val url = json.string("url") ?: return@withContext Result.Error(DataError.Network.SERIALIZATION)
 
                 Result.Success(ShareSongResult(shareId = shareId, url = url))
             }

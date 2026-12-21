@@ -17,6 +17,7 @@ class DeezerDecryptingDataSource(private val upstream: DataSource) : DataSource 
     private val buffer = ByteArray(DeezerStreamUri.chunkSize)
     private var upstreamOpen = false
     private var blowfish: ByteArray? = null
+    private val cipher: Cipher = Cipher.getInstance("Blowfish/CBC/NoPadding")
     private var chunkIndex: Long = 0
     private var buffered = 0
     private var bufferedOffset = 0
@@ -95,7 +96,6 @@ class DeezerDecryptingDataSource(private val upstream: DataSource) : DataSource 
         if (filled == chunk.size && chunkIndex % 3L == 0L) {
             val key = blowfish ?: return false
             try {
-                val cipher = Cipher.getInstance("Blowfish/CBC/NoPadding")
                 cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "Blowfish"), IvParameterSpec(IV))
                 val blockAligned = filled - (filled % 8)
                 cipher.doFinal(chunk, 0, blockAligned, chunk, 0)

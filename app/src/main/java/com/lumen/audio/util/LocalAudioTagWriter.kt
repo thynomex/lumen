@@ -15,12 +15,23 @@ import java.io.File
 object LocalAudioTagWriter {
     @WorkerThread
     fun write(
-        file: File, title: String, artist: String, album: String? = null,
+        file: File, title: String?, artist: String?, album: String? = null,
         artworkBytes: ByteArray? = null, artworkMimeType: String = "image/jpeg", lyrics: String? = null
     ) {
         check(Looper.myLooper() != Looper.getMainLooper()) { "Audio tags must be written off the main thread" }
+        updateTags(file, LocalTrackMetadata(title, artist, album), artworkBytes, artworkMimeType, lyrics)
+    }
+
+    internal fun updateTags(
+        file: File, metadata: LocalTrackMetadata, artworkBytes: ByteArray? = null,
+        artworkMimeType: String = "image/jpeg", lyrics: String? = null
+    ) {
+        val (title, artist, album) = metadata.withFallback(LocalTrackMetadata())
+        if (title == null && artist == null && album == null && artworkBytes == null && lyrics == null) return
         if (OggOpusTags.isOpus(file)) {
-            val fields = linkedMapOf("TITLE" to title, "ARTIST" to artist)
+            val fields = linkedMapOf<String, String>()
+            title?.let { fields["TITLE"] = it }
+            artist?.let { fields["ARTIST"] = it }
             album?.let { fields["ALBUM"] = it }
             lyrics?.let { fields["LYRICS"] = it }
             artworkBytes?.let { fields["METADATA_BLOCK_PICTURE"] = pictureBlock(it, artworkMimeType).toByteString().base64() }
@@ -29,8 +40,8 @@ object LocalAudioTagWriter {
         }
         val audio = AudioFileIO.read(file)
         val tag = audio.tagOrCreateAndSetDefault
-        tag.setField(FieldKey.TITLE, title)
-        tag.setField(FieldKey.ARTIST, artist)
+        title?.let { tag.setField(FieldKey.TITLE, it) }
+        artist?.let { tag.setField(FieldKey.ARTIST, it) }
         album?.let { tag.setField(FieldKey.ALBUM, it) }
         lyrics?.let { tag.setField(FieldKey.LYRICS, it) }
         artworkBytes?.let {

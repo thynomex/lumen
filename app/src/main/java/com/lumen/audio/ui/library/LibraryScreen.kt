@@ -20,6 +20,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,6 +47,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -104,6 +106,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -146,6 +149,8 @@ import com.lumen.audio.data.innertube.OnlineArtist
 import com.lumen.audio.data.innertube.OnlinePlaylist
 import com.lumen.audio.data.innertube.OnlineSong
 import com.lumen.audio.model.SongItem
+import com.lumen.audio.model.ArtistCredit
+import com.lumen.audio.util.LocalSongResolver
 import com.lumen.audio.model.toSongItem
 import com.lumen.audio.ui.CreateLocalPlaylistDialog
 import com.lumen.audio.ui.LocalPlaylistPickerDialog
@@ -436,6 +441,8 @@ fun LibraryScreen(
                         Text("Go online to browse Spotify", Modifier.padding(16.dp))
                     } else com.lumen.audio.ui.spotify.SpotifyExploreScreen(
                         onPlaySong = { viewModel.playQueue(listOf(it), 0) }, onPlayQueue = viewModel::playQueue,
+                        queueRevision = { viewModel.queueRevision },
+                        onAppend = { rev, songs -> viewModel.appendToQueueIfCurrent(rev, songs) },
                         onOpenPlaylist = onOpenSpotifyPlaylist, onSignIn = onSpotifySignIn, libraryOnly = true
                     )
                     "Playlists" -> PlaylistsTabContent(nestedScrollConnection, viewModel)
@@ -561,6 +568,10 @@ fun LibraryScreen(
             showCreditsForSong?.let { song ->
                 SongCreditsScreen(
                     song = song,
+                    onArtistClick = { name ->
+                        showCreditsForSong = null
+                        mainActivity?.showArtistPage(null, name)
+                    },
                     onBack = { showCreditsForSong = null }
                 )
             }
@@ -629,7 +640,8 @@ private fun DeviceFilesContent(
         })
     }
     val localSongs = filteredSource.songs
-    val currentSource by rememberUpdatedState(localSongs)
+    // Track the wrapper by identity. A raw List can compare equal after ID-preserving metadata edits.
+    val currentSource by rememberUpdatedState(filteredSource)
 
     // Only the text field observes keystrokes. The list observes committed snapshots.
     // Most indexed filters finish before the next frame; obsolete requests are cancelled.
@@ -646,7 +658,7 @@ private fun DeviceFilesContent(
             requests[0] = null
             if (index != null) {
                 fun commit(snapshot: LibrarySnapshot) {
-                    if (snapshot.matches(currentSource, uiState.sortOrder.value, searchInput.value)) {
+                    if (snapshot.matches(currentSource.songs, uiState.sortOrder.value, searchInput.value)) {
                         if (prepared === snapshot) return
                         if (prepared?.searchQuery != query || prepared?.sortOrder != order) {
                             // Override key anchoring even when a filtered list starts at index zero.
@@ -699,7 +711,7 @@ private fun DeviceFilesContent(
     val actions = remember(displayedSnapshot, viewModel, context, fragmentManager, onEditSong, scope) {
         object : LibrarySongActions {
             private fun readySnapshot() = displayedSnapshot?.takeIf {
-                it.matches(currentSource, uiState.sortOrder.value, searchInput.value)
+                it.matches(currentSource.songs, uiState.sortOrder.value, searchInput.value)
             }
             override fun onClick(rowIndex: Int) {
                 val snapshot = readySnapshot() ?: return
@@ -794,7 +806,7 @@ private fun DeviceFilesContent(
                 snapshot = displayedSnapshot,
                 actions = actions,
                 onPlay = { queue, index ->
-                    if (displayedSnapshot?.matches(currentSource, uiState.sortOrder.value, searchInput.value) == true) viewModel.playQueue(queue, index)
+                    if (displayedSnapshot?.matches(currentSource.songs, uiState.sortOrder.value, searchInput.value) == true) viewModel.playQueue(queue, index)
                 },
                 selectedSortOrder = uiState.sortOrder.value,
                 onSortOrderChange = requestSort
@@ -884,16 +896,29 @@ private fun DeviceFilesSongs(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)
                         )
-                        is LibraryRow.Song -> LibrarySongRow(
-                            song = row.song,
-                            rowIndex = index,
-                            isPlaying = currentSong?.id == row.song.id,
-                            isFavorite = row.song.id in favoriteIds,
-                            localIndex = row.localIndex,
-                            localCount = row.groupSize,
-                            actions = actions,
-                            artworkPlaceholder = artworkPlaceholder
-                        )
+                        is LibraryRow.Song -> {
+                            val metadata = LibrarySongRowMetadata(
+                                title = row.song.title,
+                                artist = row.song.artist,
+                                isExplicit = row.song.isExplicit,
+                                artworkKey = row.song.getArtworkCacheKey()
+                            )
+                            // Keep the stable LazyColumn key but replace retained row state when
+                            // ID-equal SongItem metadata changes.
+                            key(metadata) {
+                                LibrarySongRow(
+                                    song = row.song,
+                                    metadata = metadata,
+                                    rowIndex = index,
+                                    isPlaying = currentSong?.id == row.song.id,
+                                    isFavorite = row.song.id in favoriteIds,
+                                    localIndex = row.localIndex,
+                                    localCount = row.groupSize,
+                                    actions = actions,
+                                    artworkPlaceholder = artworkPlaceholder
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1015,11 +1040,21 @@ private fun UnifiedLibraryContent(
                 .fillMaxSize()
                 .nestedScroll(nestedScrollConnection)
         ) {
-            items(unifiedItems) { item ->
+            itemsIndexed(
+                items = unifiedItems,
+                key = { index, item -> "${index}-${item.isCircle}-${item.title}-${item.subtitle}" },
+                contentType = { _, item -> if (item.isCircle) "unified_artist" else "unified_card" }
+            ) { _, item ->
                 UnifiedLibraryCard(item)
             }
         }
     }
+}
+
+private object RecapHeroColorCache {
+    private val cache = android.util.LruCache<String, Int>(64)
+    fun get(key: String): Int? = cache.get(key)
+    fun put(key: String, color: Int) { cache.put(key, color) }
 }
 
 private interface UnifiedLibraryItem {
@@ -1049,11 +1084,17 @@ private fun UnifiedLibraryCard(item: UnifiedLibraryItem) {
             contentAlignment = Alignment.Center
         ) {
             if (item.thumbnailUrl?.isNotEmpty() == true) {
-                AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
+                val context = LocalContext.current
+                val cardRequest = remember(context, item.thumbnailUrl) {
+                    ImageRequest.Builder(context)
                         .data(item.thumbnailUrl)
+                        .size(384)
+                        .allowRgb565(true)
                         .crossfade(false)
-                        .build(),
+                        .build()
+                }
+                AsyncImage(
+                    model = cardRequest,
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
@@ -1115,6 +1156,10 @@ private fun PlaylistsTabContent(
 
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var selectedLocalPlaylist by remember { mutableStateOf<PlaylistEntity?>(null) }
+    var optionsFor by remember { mutableStateOf<PlaylistEntity?>(null) }
+    optionsFor?.let { playlist ->
+        LocalPlaylistOptions(playlist, viewModel) { optionsFor = null }
+    }
 
     LaunchedEffect(Unit) {
         accountViewModel?.refreshAll()
@@ -1214,12 +1259,12 @@ private fun PlaylistsTabContent(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                items(localPlaylists) { playlist ->
+                items(localPlaylists, key = { it.id }, contentType = { "local_playlist" }) { playlist ->
                     Column(
                         modifier = Modifier
                             .width(120.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable { selectedLocalPlaylist = playlist }
+                            .combinedClickable(onClick = { selectedLocalPlaylist = playlist }, onLongClick = { optionsFor = playlist })
                             .padding(8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
@@ -1285,7 +1330,7 @@ private fun PlaylistsTabContent(
                     .weight(1f)
                     .nestedScroll(nestedScrollConnection)
             ) {
-                items(onlinePlaylists) { playlist ->
+                items(onlinePlaylists, key = { it.playlistId }, contentType = { "online_playlist" }) { playlist ->
                     OnlinePlaylistCard(playlist, onClick = {
                         exploreViewModel?.cameFromLibrary = true
                         exploreViewModel?.loadPlaylist(playlist.playlistId)
@@ -1342,6 +1387,7 @@ private fun LocalPlaylistDetailsBottomSheet(
                     )
                 }
 
+                LocalPlaylistMenuButton(playlist, viewModel, onDismiss)
                 // Delete entire playlist button
                 IconButton(
                     onClick = {
@@ -1477,7 +1523,7 @@ private fun LocalPlaylistDetailsBottomSheet(
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        song.artist,
+                                        ArtistCredit.display(song.artist),
                                         style = MaterialTheme.typography.bodySmall,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -1740,7 +1786,7 @@ private fun SongsTabContent(nestedScrollConnection: androidx.compose.ui.input.ne
                     }
                     ListItem(
                         headlineContent = { Text(song.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        supportingContent = { Text(song.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = { Text(ArtistCredit.display(song.artist), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         leadingContent = {
                             Box(
                                 modifier = Modifier
@@ -1825,7 +1871,7 @@ private fun AlbumsTabContent(nestedScrollConnection: androidx.compose.ui.input.n
                     .weight(1f)
                     .nestedScroll(nestedScrollConnection)
             ) {
-                items(onlineAlbums) { album ->
+                items(onlineAlbums, key = { it.browseId }, contentType = { "online_album" }) { album ->
                     OnlineAlbumCard(album, onClick = {
                         exploreViewModel?.cameFromLibrary = true
                         exploreViewModel?.loadAlbum(album.browseId)
@@ -1857,11 +1903,17 @@ private fun OnlineAlbumCard(
                     .weight(1f)
             ) {
                 if (album.thumbnailUrl?.isNotEmpty() == true) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current)
+                    val context = LocalContext.current
+                    val albumArtRequest = remember(context, album.thumbnailUrl) {
+                        ImageRequest.Builder(context)
                             .data(album.thumbnailUrl)
+                            .size(384)
+                            .allowRgb565(true)
                             .crossfade(false)
-                            .build(),
+                            .build()
+                    }
+                    AsyncImage(
+                        model = albumArtRequest,
                         contentDescription = null,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
@@ -1892,7 +1944,7 @@ private fun OnlineAlbumCard(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    album.artists.firstOrNull()?.name ?: "Unknown Artist",
+                    ArtistCredit.display(album.artists.firstOrNull()?.name),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
@@ -1954,7 +2006,7 @@ private fun ArtistsTabContent(nestedScrollConnection: androidx.compose.ui.input.
                     .weight(1f)
                     .nestedScroll(nestedScrollConnection)
             ) {
-                items(onlineArtists) { artist ->
+                items(onlineArtists, key = { it.browseId }, contentType = { "online_artist" }) { artist ->
                     OnlineArtistCard(artist, onClick = {
                         exploreViewModel?.cameFromLibrary = true
                         exploreViewModel?.loadArtist(artist.browseId, artist.thumbnailUrl)
@@ -1988,11 +2040,17 @@ private fun OnlineArtistCard(
             contentAlignment = Alignment.Center
         ) {
             if (artist.thumbnailUrl?.isNotEmpty() == true) {
-                AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
+                val context = LocalContext.current
+                val artistArtRequest = remember(context, artist.thumbnailUrl) {
+                    ImageRequest.Builder(context)
                         .data(artist.thumbnailUrl)
+                        .size(320)
+                        .allowRgb565(true)
                         .crossfade(false)
-                        .build(),
+                        .build()
+                }
+                AsyncImage(
+                    model = artistArtRequest,
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
@@ -2094,42 +2152,46 @@ private fun RecapTabContent(
 
         val heroSong = remember(data.topSongs) { data.topSongs.firstOrNull() }
         val heroArtworkModel = rankedSongs.firstOrNull()?.getArtworkModel()
-        var topSongColor by remember(heroArtworkModel) { mutableStateOf<Color?>(null) }
-        LaunchedEffect(heroArtworkModel) {
-            if (heroArtworkModel != null) {
-                withContext(Dispatchers.IO) {
-                    try {
-                        val loader = context.imageLoader
+        val heroCacheKey = remember(heroArtworkModel) { heroArtworkModel?.toString() }
+        var topSongColor by remember(heroCacheKey) {
+            mutableStateOf(heroCacheKey?.let(RecapHeroColorCache::get)?.let(::Color))
+        }
+        LaunchedEffect(heroCacheKey) {
+            if (heroArtworkModel != null && heroCacheKey != null && topSongColor == null) {
+                try {
+                    val bitmap = withContext(Dispatchers.IO) {
                         val request = ImageRequest.Builder(context)
                             .data(heroArtworkModel)
-                            .size(128)
+                            .size(112)
                             .allowHardware(false)
                             .build()
-                        val result = loader.execute(request)
-                        if (result is SuccessResult) {
-                            val bitmap = (result.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
-                            if (bitmap != null) {
-                                val palette = Palette.from(bitmap).generate()
-                                val vibrantColor = palette.getVibrantColor(0)
-                                val dominantColor = palette.getDominantColor(0)
-                                val darkVibrantColor = palette.getDarkVibrantColor(0)
-                                val mutedColor = palette.getMutedColor(0)
-                                val lightVibrantColor = palette.getLightVibrantColor(0)
-                                
-                                val extractedInt = if (vibrantColor != 0) vibrantColor
-                                                   else if (dominantColor != 0) dominantColor
-                                                   else if (darkVibrantColor != 0) darkVibrantColor
-                                                   else if (mutedColor != 0) mutedColor
-                                                   else if (lightVibrantColor != 0) lightVibrantColor
-                                                   else 0
-                                if (extractedInt != 0) {
-                                    topSongColor = Color(extractedInt)
-                                }
+                        val result = context.imageLoader.execute(request)
+                        ((result as? SuccessResult)?.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                    }
+                    if (bitmap != null) {
+                        val extractedInt = withContext(Dispatchers.Default) {
+                            val palette = Palette.from(bitmap).generate()
+                            val vibrantColor = palette.getVibrantColor(0)
+                            val dominantColor = palette.getDominantColor(0)
+                            val darkVibrantColor = palette.getDarkVibrantColor(0)
+                            val mutedColor = palette.getMutedColor(0)
+                            val lightVibrantColor = palette.getLightVibrantColor(0)
+                            when {
+                                vibrantColor != 0 -> vibrantColor
+                                dominantColor != 0 -> dominantColor
+                                darkVibrantColor != 0 -> darkVibrantColor
+                                mutedColor != 0 -> mutedColor
+                                lightVibrantColor != 0 -> lightVibrantColor
+                                else -> 0
                             }
                         }
-                    } catch (e: Exception) {
-                        android.util.Log.e("RecapColor", "Failed to extract color: ${e.message}")
+                        if (extractedInt != 0) {
+                            RecapHeroColorCache.put(heroCacheKey, extractedInt)
+                            topSongColor = Color(extractedInt)
+                        }
                     }
+                } catch (e: Exception) {
+                    android.util.Log.e("RecapColor", "Failed to extract color: ${e.message}")
                 }
             }
         }
@@ -2493,7 +2555,7 @@ private fun RecapTabContent(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = heroSong.artist,
+                                    text = ArtistCredit.display(heroSong.artist),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = artistColor
                                 )
@@ -2516,7 +2578,7 @@ private fun RecapTabContent(
                     val rankedPlaceholder = painterResource(R.drawable.ic_music_note)
                     ListItem(
                         headlineContent = { Text(song.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        supportingContent = { Text(song.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = { Text(ArtistCredit.display(song.artist), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         leadingContent = {
                             Box(
                                 modifier = Modifier
@@ -2600,7 +2662,7 @@ private fun RecapTabContent(
                                 }
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = item.artist,
+                                    text = ArtistCredit.display(item.artist),
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
@@ -2630,6 +2692,7 @@ internal suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedVie
             val proj = arrayOf(
                 android.provider.MediaStore.Audio.Media._ID,
                 android.provider.MediaStore.Audio.Media.TITLE,
+                android.provider.MediaStore.Audio.Media.DISPLAY_NAME,
                 android.provider.MediaStore.Audio.Media.ARTIST,
                 android.provider.MediaStore.Audio.Media.ALBUM_ID,
                 android.provider.MediaStore.Audio.Media.ALBUM,
@@ -2638,7 +2701,8 @@ internal suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedVie
                 android.provider.MediaStore.Audio.Media.DATE_ADDED,
                 android.provider.MediaStore.Audio.Media.DATE_MODIFIED,
                 android.provider.MediaStore.Audio.Media.SIZE
-            )
+            ) + if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                arrayOf(android.provider.MediaStore.MediaColumns.RELATIVE_PATH) else emptyArray()
             val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
             val hiddenFoldersSetting = prefs.getString("hidden_folders", "") ?: ""
             val hiddenFolders = hiddenFoldersSetting.split("||").filter { it.isNotEmpty() }
@@ -2658,6 +2722,8 @@ internal suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedVie
             )?.use { c ->
                 val idCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media._ID)
                 val titleCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.TITLE)
+                val nameCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.DISPLAY_NAME)
+                val relativeCol = c.getColumnIndex(android.provider.MediaStore.MediaColumns.RELATIVE_PATH)
                 val artistCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.ARTIST)
                 val albumCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.ALBUM_ID)
                 val albumNameCol = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.ALBUM)
@@ -2672,15 +2738,20 @@ internal suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedVie
                     if (path != null && hiddenFolders.any { path.startsWith(it) }) {
                         continue
                     }
+                    val id = c.getLong(idCol)
+                    val uri = android.content.ContentUris.withAppendedId(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+                    val tags = LocalSongResolver.libraryMetadata(context, uri, c.getString(titleCol),
+                        c.getString(artistCol), path ?: relativeCol.takeIf { it >= 0 }?.let(c::getString), c.getString(nameCol))
                     songs.add(
                         SongItem(
-                            c.getLong(idCol),
-                            c.getString(titleCol),
-                            c.getString(artistCol),
+                            id,
+                            tags.title ?: "Unknown Title",
+                            tags.artist.orEmpty(),
                             c.getLong(albumCol),
-                            c.getString(dataCol),
+                            path,
                             c.getLong(durCol),
-                            c.getLong(dateCol)
+                            c.getLong(dateCol),
+                            path
                         ).apply {
                             artworkVersion = 31L * c.getLong(modifiedCol) + c.getLong(sizeCol)
                             albumName = c.getString(albumNameCol)
@@ -2731,7 +2802,7 @@ private fun getActivityFromContext(context: Context): Activity? {
 }
 
 private fun navigateToExplore(activity: Activity?) {
-    (activity as? MainActivity)?.showArtistPage(null, null)
+    (activity as? MainActivity)?.showExplore()
 }
 
 /** SongItem equality compares IDs, so list publication must retain snapshot identity. */

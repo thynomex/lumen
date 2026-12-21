@@ -54,6 +54,11 @@ object OfflineLyricsStorage {
             val lines = result.prepareParsedLines().parsedLines.orEmpty()
             val bytes = gson.toJson(Snapshot(result = result, lines = encodeLines(lines))).toByteArray(Charsets.UTF_8)
             if (bytes.size > MAX_BYTES) return
+            // A cache hit should not rewrite and fsync the same snapshot on every lyrics request.
+            if (target.isFile && target.length() == bytes.size.toLong()) {
+                val existing = target.inputStream().use { it.readBytes() }
+                if (existing.contentEquals(bytes)) return
+            }
             FileOutputStream(temp).use { it.write(bytes); it.fd.sync() }
             Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } finally { temp.delete() }

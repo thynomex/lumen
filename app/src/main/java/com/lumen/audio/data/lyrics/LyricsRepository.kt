@@ -41,6 +41,7 @@ class LyricsRepository private constructor(context: Context) {
      * New extended callback with full lifecycle support.
      */
     interface ExtendedLyricsCallback {
+        fun onMetadataRepaired(title: String?, artist: String?) {}
         fun onLyricsFound(result: LyricsResult)
         fun onLyricsUpgraded(betterResult: LyricsResult)
         fun onLyricsNotFound(reason: String)
@@ -110,6 +111,8 @@ class LyricsRepository private constructor(context: Context) {
     ) {
         fetchManager.fetchLyrics(title, artist, album, durationMs, filePath,
             object : LyricsFetchManager.LyricsCallback {
+                override fun onMetadataRepaired(title: String?, artist: String?) = callback.onMetadataRepaired(title, artist)
+
                 override fun onLyricsFound(result: LyricsResult) {
                     callback.onLyricsFound(result)
                 }
@@ -152,6 +155,8 @@ class LyricsRepository private constructor(context: Context) {
     ) {
         fetchManager.retryLyrics(title, artist, album, durationMs, filePath,
             object : LyricsFetchManager.LyricsCallback {
+                override fun onMetadataRepaired(title: String?, artist: String?) = callback.onMetadataRepaired(title, artist)
+
                 override fun onLyricsFound(result: LyricsResult) {
                     callback.onLyricsFound(result)
                 }

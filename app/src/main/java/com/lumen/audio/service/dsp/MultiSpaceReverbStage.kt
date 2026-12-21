@@ -24,7 +24,11 @@ class MultiSpaceReverbStage {
     private var wet = 0f
     private var feedback = 0f
     private var damping = 0f
-    private var width = 0f
+    private var feedbackInput = 0.18f
+    private var dampingInput = 1f
+    private var dryMix = 1f
+    private var wetSame = 0f
+    private var wetCross = 0f
     var left = 0f; private set
     var right = 0f; private set
 
@@ -47,7 +51,11 @@ class MultiSpaceReverbStage {
         wet = parameters.wet
         feedback = (parameters.space.roomSize + (parameters.decay - 0.5f) * 0.16f).coerceIn(0f, 0.96f)
         damping = parameters.space.damping
-        width = parameters.space.width
+        feedbackInput = 0.18f
+        dampingInput = 1f - damping
+        dryMix = 1f - wet
+        wetSame = wet * (1f + parameters.space.width) * 0.5f
+        wetCross = wet * (1f - parameters.space.width) * 0.5f
     }
     fun processSample(inputLeft: Float, inputRight: Float) {
         if (!enabled || combs.isEmpty()) { left = inputLeft; right = inputRight; return }
@@ -58,9 +66,9 @@ class MultiSpaceReverbStage {
             val line = combs[i]
             val index = combIndex[i]
             val delayed = line[index]
-            val filtered = DspMath.clean(delayed * (1f - damping) + dampingState[i] * damping)
+            val filtered = DspMath.clean(delayed * dampingInput + dampingState[i] * damping)
             dampingState[i] = filtered
-            line[index] = DspMath.clean((if (i and 1 == 0) inputLeft else inputRight) * 0.18f + filtered * feedback)
+            line[index] = DspMath.clean((if (i and 1 == 0) inputLeft else inputRight) * feedbackInput + filtered * feedback)
             combIndex[i] = if (index + 1 == line.size) 0 else index + 1
             if (i and 1 == 0) sumLeft += delayed else sumRight += delayed
             i++
@@ -77,9 +85,7 @@ class MultiSpaceReverbStage {
             allpassIndex[i] = if (index + 1 == line.size) 0 else index + 1
             i++
         }
-        val same = (1f + width) * 0.5f
-        val cross = (1f - width) * 0.5f
-        left = DspMath.clean(inputLeft * (1f - wet) + wet * (sumLeft * same + sumRight * cross))
-        right = DspMath.clean(inputRight * (1f - wet) + wet * (sumRight * same + sumLeft * cross))
+        left = DspMath.clean(inputLeft * dryMix + sumLeft * wetSame + sumRight * wetCross)
+        right = DspMath.clean(inputRight * dryMix + sumRight * wetSame + sumLeft * wetCross)
     }
 }

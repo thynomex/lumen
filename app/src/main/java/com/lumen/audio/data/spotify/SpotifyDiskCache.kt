@@ -30,15 +30,19 @@ class SpotifyDiskCache(
     private val memory = object : LinkedHashMap<String, SpotifyCacheEntry>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SpotifyCacheEntry>?): Boolean = size > 32
     }
-    private val ioMutex = Mutex()
+    private val keyLocks = Array(16) { Mutex() }
+    private val pruneLock = Mutex()
+    private val writesSincePrune = java.util.concurrent.atomic.AtomicInteger(0)
     private val gson = Gson()
+
+    private fun lockFor(key: String): Mutex = keyLocks[(key.hashCode() and Int.MAX_VALUE) % keyLocks.size]
 
     fun peek(key: String): SpotifyCacheEntry? = synchronized(memory) { memory[key] }
 
     suspend fun read(key: String): SpotifyCacheEntry? {
         peek(key)?.let { return it }
         return withContext(dispatcher) {
-            ioMutex.withLock {
+            lockFor(key).withLock {
                 peek(key)?.let { return@withLock it }
                 val file = fileFor(key)
                 val entry = try {
@@ -58,35 +62,55 @@ class SpotifyDiskCache(
     }
 
     suspend fun write(key: String, payload: JsonElement, etag: String? = null): SpotifyCacheEntry = withContext(dispatcher) {
-        ioMutex.withLock {
-            val entry = SpotifyCacheEntry(payload, clock(), etag)
-            SpotifyAtomicFiles.write(fileFor(key), gson.toJson(entry).toByteArray(Charsets.UTF_8))
-            synchronized(memory) { memory[key] = entry }
-            prune()
-            entry
+        val entry = lockFor(key).withLock {
+            val created = SpotifyCacheEntry(payload, clock(), etag)
+            SpotifyAtomicFiles.write(fileFor(key), gson.toJson(created).toByteArray(Charsets.UTF_8))
+            synchronized(memory) { memory[key] = created }
+            created
         }
+        if (writesSincePrune.incrementAndGet() >= 8) {
+            pruneLock.withLock {
+                if (writesSincePrune.getAndSet(0) >= 8) prune()
+            }
+        }
+        entry
     }
 
     suspend fun clear() = withContext(dispatcher) {
-        ioMutex.withLock {
-            synchronized(memory) { memory.clear() }
-            directory.listFiles()?.filter { it.isFile && (it.extension == "json" || it.extension == "tmp") }
-                ?.forEach { if (!it.delete() && it.exists()) throw java.io.IOException("Cannot clear Spotify cache") }
+        pruneLock.withLock {
+            suspend fun clearFrom(index: Int) {
+                if (index == keyLocks.size) {
+                    synchronized(memory) { memory.clear() }
+                    writesSincePrune.set(0)
+                    directory.listFiles()?.filter { it.isFile && (it.extension == "json" || it.extension == "tmp") }
+                        ?.forEach { if (!it.delete() && it.exists()) throw java.io.IOException("Cannot clear Spotify cache") }
+                } else {
+                    keyLocks[index].withLock { clearFrom(index + 1) }
+                }
+            }
+            clearFrom(0)
         }
     }
 
     private fun fileFor(key: String): File {
-        val hash = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-        return File(directory, "$hash.json")
+        val bytes = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
+        val chars = CharArray(bytes.size * 2)
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            chars[i * 2] = HEX[v ushr 4]
+            chars[i * 2 + 1] = HEX[v and 0x0F]
+        }
+        return File(directory, "${String(chars)}.json")
     }
 
     private fun prune() {
-        directory.listFiles()?.filter { it.extension == "json" }?.sortedByDescending(File::lastModified)
-            ?.drop(32)?.forEach(File::delete)
+        val files = directory.listFiles { f -> f.isFile && f.extension == "json" } ?: return
+        if (files.size <= 32) return
+        files.sortedByDescending(File::lastModified).drop(32).forEach(File::delete)
     }
 
     companion object {
+        private val HEX = "0123456789abcdef".toCharArray()
         const val HOME_TTL_MS = 5 * 60 * 1000L
         const val PLAYLISTS_TTL_MS = 10 * 60 * 1000L
         const val LIKED_TTL_MS = 5 * 60 * 1000L

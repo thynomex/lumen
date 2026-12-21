@@ -61,6 +61,7 @@ import com.lumen.audio.data.spotify.SpotifyAuthState
 import com.lumen.audio.data.spotify.SpotifyHomeSection
 import com.lumen.audio.data.spotify.SpotifyPlaylist
 import com.lumen.audio.data.spotify.SpotifyTrack
+import com.lumen.audio.model.ArtistCredit
 import com.lumen.audio.model.SongItem
 import com.lumen.audio.viewmodel.SpotifyPlaylistViewModel
 import com.lumen.audio.viewmodel.SpotifyViewModel
@@ -71,6 +72,8 @@ fun SpotifyExploreScreen(
     onPlayQueue: (List<SongItem>, Int) -> Unit,
     onOpenPlaylist: (String) -> Unit,
     onSignIn: () -> Unit,
+    queueRevision: () -> Long = { 0L },
+    onAppend: ((Long, List<SongItem>) -> Unit)? = null,
     viewModel: SpotifyViewModel = viewModel(),
     libraryOnly: Boolean = false,
 ) {
@@ -86,8 +89,8 @@ fun SpotifyExploreScreen(
     val matching by viewModel.matchingTrackId.collectAsState()
     val playlistRows = remember(playlists) { playlists.chunked(2) }
     var spotifyLibrarySubTab by remember { mutableIntStateOf(0) } // 0 = Playlists, 1 = Liked Songs
-    val play: (SpotifyTrack, List<SpotifyTrack>) -> Unit = remember(viewModel, onPlaySong, onPlayQueue) {
-        { track, queue -> viewModel.resolveAndPlayTrack(track, queue) { songs, index ->
+    val play: (SpotifyTrack, List<SpotifyTrack>) -> Unit = remember(viewModel, onPlaySong, onPlayQueue, queueRevision, onAppend) {
+        { track, queue -> viewModel.resolveAndPlayTrack(track, queue, queueRevision = queueRevision, onAppend = onAppend) { songs, index ->
             if (songs.size == 1) onPlaySong(songs.single()) else onPlayQueue(songs, index)
         } }
     }
@@ -193,7 +196,7 @@ fun SpotifyExploreScreen(
                                     SpotifyArtwork(track.imageUrl, Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)))
                                     Column(Modifier.weight(1f)) {
                                         Text(track.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(track.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(spotifyArtistLabel(track, viewModel), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     if (matching == track.id) {
                                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -225,7 +228,7 @@ fun SpotifyExploreScreen(
                     }
                 }
                 if (!libraryOnly) itemsIndexed(home, key = { index, section -> "home:${section.id}:$index" }, contentType = { _, _ -> "home-section" }) { _, section ->
-                    SpotifyHomeCarousel(section, matching, onOpenPlaylist, play, viewModel::prefetchMatches)
+                    SpotifyHomeCarousel(section, matching, onOpenPlaylist, play, viewModel)
                 }
                 if (playlists.isNotEmpty()) {
                     item(key = "playlist-heading", contentType = "heading") { Text("Your playlists", style = MaterialTheme.typography.headlineSmall) }
@@ -259,17 +262,24 @@ internal fun SpotifyExploreBanner(onClick: () -> Unit) {
 }
 
 @Composable
+private fun spotifyArtistLabel(track: SpotifyTrack, viewModel: SpotifyViewModel): String {
+    ArtistCredit.known(track.artist)?.let { return it }
+    val revision by viewModel.matchCacheRevision.collectAsState()
+    return remember(track, revision) { ArtistCredit.display(viewModel.cachedMatch(track)?.artist) }
+}
+
+@Composable
 internal fun SpotifyHomeCarousel(
     section: SpotifyHomeSection,
     matchingTrackId: String?,
     onOpenPlaylist: (String) -> Unit,
     onPlay: (SpotifyTrack, List<SpotifyTrack>) -> Unit,
-    prefetch: (List<SpotifyTrack>, Int) -> kotlinx.coroutines.Job,
+    viewModel: SpotifyViewModel,
 ) {
     val state = rememberLazyListState()
     val firstVisible by remember { derivedStateOf { state.firstVisibleItemIndex } }
     LaunchedEffect(firstVisible, section.tracks) {
-        if (section.tracks.isNotEmpty()) prefetch(section.tracks.drop(firstVisible).take(8), 8)
+        if (section.tracks.isNotEmpty()) viewModel.prefetchMatches(section.tracks.drop(firstVisible).take(8), 8)
     }
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text(section.title, style = MaterialTheme.typography.headlineSmall)
@@ -282,7 +292,7 @@ internal fun SpotifyHomeCarousel(
                     }
                     Spacer(Modifier.height(10.dp))
                     Text(track.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(track.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(spotifyArtistLabel(track, viewModel), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             itemsIndexed(section.playlists, key = { index, playlist -> "playlist:${playlist.id}:$index" }, contentType = { _, _ -> "playlist" }) { _, playlist ->

@@ -2,11 +2,15 @@
  
 package com.lumen.audio.ui.explore
  
+import com.lumen.audio.model.ArtistCredit
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -85,6 +89,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -113,6 +119,15 @@ import com.lumen.audio.data.personalization.ContentFilterStore
 import com.lumen.audio.util.SongDownloader
 import com.lumen.audio.viewmodel.ExploreViewModel
 import com.lumen.audio.viewmodel.PlayerSharedViewModel
+
+private fun Modifier.onTouchDown(key: Any?, onTouchDown: () -> Unit): Modifier =
+    pointerInput(key) {
+        awaitEachGesture {
+            awaitFirstDown(pass = PointerEventPass.Initial, requireUnconsumed = false)
+            onTouchDown()
+            waitForUpOrCancellation(pass = PointerEventPass.Initial)
+        }
+    }
 
 /**
  * Standard UI Shimmer Modifier to render placeholder skeleton states efficiently.
@@ -272,11 +287,12 @@ fun SearchResultItem(
     isCurrentlyPlaying: Boolean,
     isLoading: Boolean,
     onSongMenuClick: ((OnlineSong) -> Unit)? = null,
+    onSongTouchDown: ((OnlineSong) -> Unit)? = null,
     showTypeBadge: Boolean = true,
     onClick: () -> Unit
 ) {
     com.lumen.audio.ui.components.SwipeOnlineSong((item as? SearchItem.Song)?.song) {
-        SearchResultRow(item, isCurrentlyPlaying, isLoading, onSongMenuClick, showTypeBadge, onClick)
+        SearchResultRow(item, isCurrentlyPlaying, isLoading, onSongMenuClick, onSongTouchDown, showTypeBadge, onClick)
     }
 }
 
@@ -286,6 +302,7 @@ private fun SearchResultRow(
     isCurrentlyPlaying: Boolean,
     isLoading: Boolean,
     onSongMenuClick: ((OnlineSong) -> Unit)? = null,
+    onSongTouchDown: ((OnlineSong) -> Unit)? = null,
     showTypeBadge: Boolean = true,
     onClick: () -> Unit
 ) {
@@ -309,9 +326,12 @@ private fun SearchResultRow(
         is SearchItem.Playlist -> item.playlist.playlistId
     }
     val imageShape = if (isCircle) CircleShape else RoundedCornerShape(4.dp) // Match YT Music sharp rounded corner
+    val touchDownModifier = (item as? SearchItem.Song)?.let { songItem ->
+        onSongTouchDown?.let { callback -> Modifier.onTouchDown(songItem.song.videoId) { callback(songItem.song) } }
+    } ?: Modifier
 
     Row(
-        modifier = Modifier
+        modifier = touchDownModifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 2.dp) // Perfect gap between items
             .clip(containerShape)
@@ -329,8 +349,9 @@ private fun SearchResultRow(
     ) {
         // Thumbnail Image
         Box(modifier = Modifier.size(48.dp)) {
+            val thumbRequest = rememberExploreArtRequest(thumbnailUrl, 192)
             AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current).data(thumbnailUrl).crossfade(false).build(),
+                model = thumbRequest,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize().clip(imageShape).sharedElementIfAvailable("image-$itemId"),
                 contentScale = ContentScale.Crop
@@ -391,7 +412,7 @@ private fun SearchResultRow(
                 Text(
                     text = when (item) {
                         is SearchItem.Song -> listOfNotNull(
-                            item.song.artist.takeIf { it.isNotBlank() && it != item.song.duration },
+                            ArtistCredit.known(item.song.artist)?.takeUnless { it == item.song.duration },
                             item.song.duration?.takeIf { it.isNotBlank() }
                         ).joinToString(" • ").ifBlank { "Song" }
                         is SearchItem.Album -> "Album • ${item.album.artists.joinToString { it.name }}${item.album.year?.let { " • $it" } ?: ""}"
@@ -477,7 +498,7 @@ fun BentoCell(
         is SearchItem.Playlist -> item.playlist.title
     }
     val subtitle = when (item) {
-        is SearchItem.Song -> item.song.artist
+        is SearchItem.Song -> ArtistCredit.display(item.song.artist)
         is SearchItem.Album -> item.album.artists.joinToString { it.name }
         is SearchItem.Artist -> "Artist"
         is SearchItem.Playlist -> item.playlist.author?.name ?: "Playlist"
@@ -496,8 +517,9 @@ fun BentoCell(
         elevation = CardDefaults.cardElevation(0.dp)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
+            val cardArtRequest = rememberExploreArtRequest(thumbnailUrl, if (isFeature) 512 else 320)
             AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current).data(thumbnailUrl).crossfade(true).build(),
+                model = cardArtRequest,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
@@ -560,12 +582,15 @@ fun HomeSectionRow(
     onArtistClick: (OnlineArtist) -> Unit,
     onPlaylistClick: (OnlinePlaylist) -> Unit,
     onSongMenuClick: (OnlineSong) -> Unit,
+    onCommunityRadio: (SearchItem) -> Unit,
+    onCommunitySave: (SearchItem) -> Unit,
+    onSongTouchDown: (OnlineSong) -> Unit = {},
     onSectionClick: (browseId: String, params: String?, title: String) -> Unit = { _, _, _ -> }
 ) {
     val layout = remember(section) { homeSectionLayout(section) }
     val hasSongsOnly = remember(section) { section.items.isNotEmpty() && section.items.all { it is SearchItem.Song } }
 
-    Column(modifier = Modifier.padding(vertical = 4.dp).animateContentSize()) {
+    Column(modifier = Modifier.padding(vertical = 4.dp)) {
         // Universal Section Header
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
@@ -717,8 +742,9 @@ fun HomeSectionRow(
                                             }
                                         }
                                 ) {
+                                    val gridArtRequest = rememberExploreArtRequest(thumbnailUrl, 320)
                                     AsyncImage(
-                                        model = ImageRequest.Builder(LocalContext.current).data(thumbnailUrl).crossfade(true).build(),
+                                        model = gridArtRequest,
                                         contentDescription = null,
                                         modifier = Modifier.fillMaxSize(),
                                         contentScale = ContentScale.Crop
@@ -768,7 +794,8 @@ fun HomeSectionRow(
                                 is SearchItem.Playlist -> "discover-playlist-${item.playlist.playlistId}"
                             }
                             "$index-$baseKey"
-                        }
+                        },
+                        contentType = { _, _ -> "discover_card" }
                     ) { _, item ->
                         val title = when (item) {
                             is SearchItem.Song -> item.song.title
@@ -777,7 +804,7 @@ fun HomeSectionRow(
                             is SearchItem.Playlist -> item.playlist.title
                         }
                         val subtitle = when (item) {
-                            is SearchItem.Song -> item.song.artist
+                            is SearchItem.Song -> ArtistCredit.display(item.song.artist)
                             is SearchItem.Album -> item.album.artists.joinToString { it.name }
                             is SearchItem.Artist -> item.artist.subscriberCount ?: "Artist"
                             is SearchItem.Playlist -> item.playlist.author?.name ?: "Playlist"
@@ -789,7 +816,7 @@ fun HomeSectionRow(
                             is SearchItem.Playlist -> item.playlist.thumbnailUrl
                         }
                         val promptText = when (item) {
-                            is SearchItem.Song -> "Because you liked ${item.song.artist}"
+                            is SearchItem.Song -> "Because you liked ${ArtistCredit.known(item.song.artist) ?: item.song.title}"
                             else -> "Handpicked based on your interests"
                         }
 
@@ -805,8 +832,9 @@ fun HomeSectionRow(
                                     }
                                 }
                         ) {
+                            val discoverArtRequest = rememberExploreArtRequest(thumbnailUrl, 640)
                             AsyncImage(
-                                model = ImageRequest.Builder(LocalContext.current).data(thumbnailUrl).crossfade(true).build(),
+                                model = discoverArtRequest,
                                 contentDescription = null,
                                 modifier = Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Crop
@@ -871,7 +899,8 @@ fun HomeSectionRow(
                                 is SearchItem.Playlist -> "community-playlist-${item.playlist.playlistId}"
                             }
                             "$index-$baseKey"
-                        }
+                        },
+                        contentType = { _, _ -> "community_card" }
                     ) { _, item ->
                         val title = when (item) {
                             is SearchItem.Song -> item.song.title
@@ -880,7 +909,7 @@ fun HomeSectionRow(
                             is SearchItem.Playlist -> item.playlist.title
                         }
                         val author = when (item) {
-                            is SearchItem.Song -> item.song.artist
+                            is SearchItem.Song -> ArtistCredit.display(item.song.artist)
                             is SearchItem.Album -> item.album.artists.firstOrNull()?.name ?: ""
                             is SearchItem.Artist -> "Artist"
                             is SearchItem.Playlist -> item.playlist.author?.name ?: "Community Curator"
@@ -938,8 +967,9 @@ fun HomeSectionRow(
                                 }
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
+                                    val communityArtRequest = rememberExploreArtRequest(thumbnailUrl, 256)
                                     AsyncImage(
-                                        model = ImageRequest.Builder(LocalContext.current).data(thumbnailUrl).crossfade(true).build(),
+                                        model = communityArtRequest,
                                         contentDescription = null,
                                         modifier = Modifier.size(72.dp).clip(RoundedCornerShape(12.dp)),
                                         contentScale = ContentScale.Crop
@@ -983,14 +1013,7 @@ fun HomeSectionRow(
                                         Text("Play", fontWeight = FontWeight.Bold)
                                     }
                                     IconButton(
-                                        onClick = {
-                                            when (item) {
-                                                is SearchItem.Song -> onSongClick(item.song)
-                                                is SearchItem.Playlist -> onPlaylistClick(item.playlist)
-                                                is SearchItem.Album -> onAlbumClick(item.album)
-                                                is SearchItem.Artist -> onArtistClick(item.artist)
-                                            }
-                                        },
+                                        onClick = { onCommunityRadio(item) },
                                         modifier = Modifier
                                             .size(44.dp)
                                             .background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape)
@@ -1003,14 +1026,7 @@ fun HomeSectionRow(
                                         )
                                     }
                                     IconButton(
-                                        onClick = {
-                                            when (item) {
-                                                is SearchItem.Playlist -> onPlaylistClick(item.playlist)
-                                                is SearchItem.Album -> onAlbumClick(item.album)
-                                                is SearchItem.Song -> onSongMenuClick(item.song)
-                                                is SearchItem.Artist -> onArtistClick(item.artist)
-                                            }
-                                        },
+                                        onClick = { onCommunitySave(item) },
                                         modifier = Modifier
                                             .size(44.dp)
                                             .background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape)
@@ -1044,7 +1060,8 @@ fun HomeSectionRow(
                                         song = item.song,
                                         isPlaying = item.song.videoId == currentOnlineSong?.videoId,
                                         onClick = { onSongClick(item.song) },
-                                        onMenuClick = { onSongMenuClick(item.song) }
+                                        onMenuClick = { onSongMenuClick(item.song) },
+                                        onTouchDown = { onSongTouchDown(item.song) }
                                     )
                                 }
                             }
@@ -1080,7 +1097,8 @@ fun HomeSectionRow(
                                         is SearchItem.Artist -> onArtistClick(item.artist)
                                         is SearchItem.Playlist -> onPlaylistClick(item.playlist)
                                     }
-                                }
+                                },
+                                onSongTouchDown = onSongTouchDown
                             )
                         }
                     }
@@ -1097,6 +1115,7 @@ fun HomeCarouselItem(
     item: SearchItem,
     isPlaying: Boolean,
     onClick: () -> Unit,
+    onSongTouchDown: (OnlineSong) -> Unit = {},
     modifier: Modifier = Modifier.width(160.dp)
 ) {
     val isCircle = item is SearchItem.Artist
@@ -1120,14 +1139,18 @@ fun HomeCarouselItem(
         is SearchItem.Playlist -> item.playlist.title
     }
     val subtitle = when (item) {
-        is SearchItem.Song -> item.song.artist
+        is SearchItem.Song -> ArtistCredit.display(item.song.artist)
         is SearchItem.Album -> item.album.artists.joinToString { it.name }
         is SearchItem.Artist -> item.artist.subscriberCount ?: ""
         is SearchItem.Playlist -> item.playlist.author?.name ?: ""
     }
+    val touchDownModifier = (item as? SearchItem.Song)?.let { songItem ->
+        Modifier.onTouchDown(songItem.song.videoId) { onSongTouchDown(songItem.song) }
+    } ?: Modifier
 
     Column(
         modifier = modifier
+            .then(touchDownModifier)
             .clickable(onClick = onClick),
         horizontalAlignment = Alignment.Start
     ) {
@@ -1142,8 +1165,9 @@ fun HomeCarouselItem(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
+                    val cardThumbRequest = rememberExploreArtRequest(thumbnailUrl, 384)
                     AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current).data(thumbnailUrl).crossfade(false).build(),
+                        model = cardThumbRequest,
                         contentDescription = null,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
@@ -1193,9 +1217,10 @@ fun HomeSongListItem(
     song: OnlineSong,
     isPlaying: Boolean,
     onClick: () -> Unit,
-    onMenuClick: () -> Unit
+    onMenuClick: () -> Unit,
+    onTouchDown: () -> Unit = {}
 ) {
-    com.lumen.audio.ui.components.SwipeOnlineSong(song) { HomeSongRow(song, isPlaying, onClick, onMenuClick) }
+    com.lumen.audio.ui.components.SwipeOnlineSong(song) { HomeSongRow(song, isPlaying, onClick, onMenuClick, onTouchDown) }
 }
 
 @Composable
@@ -1203,10 +1228,12 @@ private fun HomeSongRow(
     song: OnlineSong,
     isPlaying: Boolean,
     onClick: () -> Unit,
-    onMenuClick: () -> Unit
+    onMenuClick: () -> Unit,
+    onTouchDown: () -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.onTouchDown(song.videoId, onTouchDown)
+            .fillMaxWidth()
             .background(MaterialTheme.colorScheme.background)
             .combinedClickable(
                 onClick = onClick,
@@ -1216,8 +1243,9 @@ private fun HomeSongRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(modifier = Modifier.size(56.dp)) {
+            val rowThumbRequest = rememberExploreArtRequest(song.thumbnailUrl, 224)
             AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current).data(song.thumbnailUrl).crossfade(false).build(),
+                model = rowThumbRequest,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(4.dp)),
                 contentScale = ContentScale.Crop
@@ -1247,7 +1275,7 @@ private fun HomeSongRow(
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = song.artist,
+                text = ArtistCredit.display(song.artist),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -1257,6 +1285,19 @@ private fun HomeSongRow(
         IconButton(onClick = onMenuClick) {
             Icon(Icons.Default.MoreVert, "More", tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+}
+
+@Composable
+internal fun rememberExploreArtRequest(url: String?, sizePx: Int): ImageRequest {
+    val context = LocalContext.current
+    return remember(context, url, sizePx) {
+        ImageRequest.Builder(context)
+            .data(url)
+            .size(sizePx)
+            .allowRgb565(true)
+            .crossfade(false)
+            .build()
     }
 }
 
@@ -1358,7 +1399,7 @@ fun OnlineSongBottomSheet(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = song.artist,
+                        text = ArtistCredit.display(song.artist),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -1440,7 +1481,8 @@ fun OnlineSongBottomSheet(
                         .clickable {
                             val shareIntent = android.content.Intent().apply {
                                 action = android.content.Intent.ACTION_SEND
-                                putExtra(android.content.Intent.EXTRA_TEXT, "Check out ${song.title} by ${song.artist}: https://music.youtube.com/watch?v=${song.videoId}")
+                                val credit = ArtistCredit.known(song.artist)?.let { " by $it" }.orEmpty()
+                                putExtra(android.content.Intent.EXTRA_TEXT, "Check out ${song.title}$credit: https://music.youtube.com/watch?v=${song.videoId}")
                                 type = "text/plain"
                             }
                             context.startActivity(android.content.Intent.createChooser(shareIntent, "Share via"))
@@ -1471,7 +1513,8 @@ fun OnlineSongBottomSheet(
             Spacer(modifier = Modifier.height(2.dp))
 
             // Optimized 2-Pane Actions for Landscape Width
-            val menuItems = listOf(
+            val artistName = ArtistCredit.known(song.artist)
+            val menuItems = listOfNotNull(
                 Triple("Start mix", Icons.Default.Radio) {
                     exploreViewModel.playOnlineSongWithQueue(song, listOf(song), 0)
                     com.lumen.audio.ui.SnackbarController.showMessage("Starting mix based on ${song.title}")
@@ -1500,19 +1543,19 @@ fun OnlineSongBottomSheet(
                         exploreViewModel.loadAlbum(id)
                         onDismissRequest()
                     } else {
-                        com.lumen.audio.ui.SnackbarController.showMessage("Album information unavailable")
+                        exploreViewModel.loadAlbumForSong(song.title, song.artist, song.albumName, song.videoId)
+                        onDismissRequest()
                     }
                 },
-                Triple("Go to artist", Icons.Default.Person) {
+                if (ArtistCredit.canNavigate(song.artistId, artistName)) Triple("Go to artist", Icons.Default.Person) {
                     val aId = song.artistId
                     if (!aId.isNullOrBlank()) {
                         exploreViewModel.loadArtist(aId)
-                        onDismissRequest()
-                    } else {
-                        exploreViewModel.search(song.artist)
-                        onDismissRequest()
+                    } else if (artistName != null) {
+                        exploreViewModel.loadArtistByName(artistName)
                     }
-                },
+                    onDismissRequest()
+                } else null,
                 Triple("View song credits", Icons.Default.Groups) {
                     onViewCreditsClick(song)
                     onDismissRequest()
@@ -1532,11 +1575,11 @@ fun OnlineSongBottomSheet(
                     com.lumen.audio.ui.SnackbarController.showMessage("Song marked as not interested")
                     onDismissRequest()
                 },
-                Triple("Hide Artist (" + song.artist + ")", Icons.Default.Block) {
-                    ContentFilterStore.getInstance(context).blockArtist(song.artist)
-                    com.lumen.audio.ui.SnackbarController.showMessage("Hidden artist: " + song.artist)
+                if (artistName != null) Triple("Hide Artist ($artistName)", Icons.Default.Block) {
+                    ContentFilterStore.getInstance(context).blockArtist(artistName)
+                    com.lumen.audio.ui.SnackbarController.showMessage("Hidden artist: $artistName")
                     onDismissRequest()
-                }
+                } else null
             )
 
             val menuColumns = if (isLandscape) 2 else 1

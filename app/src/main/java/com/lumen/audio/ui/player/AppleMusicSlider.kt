@@ -90,7 +90,8 @@ fun AppleMusicSlider(
     semanticsLabel: String? = "Playback Seek Bar",
     transitionWindow: com.lumen.audio.service.automix.AutoMixTransitionWindow? = null,
     mixing: Boolean = false,
-    showSponsorBlock: Boolean = true
+    showSponsorBlock: Boolean = true,
+    positionProvider: (() -> Float)? = null
 ) {
     val segments = if (showSponsorBlock) SponsorBlockUiState.segments.collectAsStateWithLifecycle() else null
     val upcomingSponsorColor = activeTrackColor.copy(alpha = 0.36f)
@@ -106,7 +107,7 @@ fun AppleMusicSlider(
         else -> restingHeight
     }
 
-    val currentTrackHeight by animateDpAsState(
+    val currentTrackHeightState = animateDpAsState(
         targetValue = targetTrackHeight,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
@@ -116,14 +117,14 @@ fun AppleMusicSlider(
     )
 
     // Fill factor for smooth morph down to 0 during automix/crossfade
-    val fillFactor by animateFloatAsState(
+    val fillFactorState = animateFloatAsState(
         targetValue = if (mixing) 0f else 1f,
         animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
         label = "AppleMusicSeekFillFactor"
     )
 
     // 2. Thumb appears only during active dragging/scrubbing and when not mixing
-    val thumbScale by animateFloatAsState(
+    val thumbScaleState = animateFloatAsState(
         targetValue = if (isDragged && !mixing) 1f else 0f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
@@ -214,7 +215,7 @@ fun AppleMusicSlider(
                 .drawWithCache {
                     val canvasWidth = size.width
                     val canvasHeight = size.height
-                    val trackHeightPx = currentTrackHeight.toPx()
+                    val trackHeightPx = currentTrackHeightState.value.toPx()
                     val thumbWidthPx = thumbWidth.toPx()
                     val thumbHeightPx = thumbHeight.toPx()
                     val topOffset = (canvasHeight - trackHeightPx) / 2f
@@ -236,7 +237,9 @@ fun AppleMusicSlider(
                     }
 
                     onDrawWithContent {
-                        val progressPx = (canvasWidth * normalizedProgress).coerceIn(0f, canvasWidth)
+                        val renderProgress = if (isDragged) normalizedProgress
+                            else positionProvider?.invoke()?.coerceIn(0f, 1f) ?: normalizedProgress
+                        val progressPx = (canvasWidth * renderProgress).coerceIn(0f, canvasWidth)
 
                         // 1. Inactive Track (Full Rounded Capsule)
                         drawRoundRect(
@@ -264,7 +267,7 @@ fun AppleMusicSlider(
                         }
 
                         // 2. Active Track (Clipped inside capsule path with smooth rounded tip)
-                        val filledProgressPx = (progressPx * fillFactor).coerceIn(0f, canvasWidth)
+                        val filledProgressPx = (progressPx * fillFactorState.value).coerceIn(0f, canvasWidth)
                         if (filledProgressPx > 0f) {
                             clipPath(capsulePath) {
                                 drawRoundRect(
@@ -299,6 +302,7 @@ fun AppleMusicSlider(
                         }
 
                         // 3. Apple-style Vertical Pill Grab Indicator on Drag
+                        val thumbScale = thumbScaleState.value
                         if (thumbScale > 0.01f) {
                             val scaledThumbWidth = thumbWidthPx * thumbScale
                             val scaledThumbHeight = thumbHeightPx * thumbScale
@@ -343,7 +347,7 @@ fun AppleMusicSlider(
                 .align(Alignment.Center)
         ) {
             MixSheen(
-                trackHeight = currentTrackHeight,
+                trackHeight = currentTrackHeightState.value,
                 color = activeTrackColor
             )
         }
@@ -351,7 +355,7 @@ fun AppleMusicSlider(
 }
 
 @Composable
-private fun MixSheen(trackHeight: Dp, color: Color) {
+internal fun MixSheen(trackHeight: Dp, color: Color) {
     val transition = rememberInfiniteTransition(label = "appleMusicMixSheen")
     val phase by transition.animateFloat(
         initialValue = -0.34f,

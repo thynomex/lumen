@@ -61,141 +61,160 @@ class LibraryScreenBenchmarkTest {
             .put("scope", "Production LibraryScreen in MainActivity; real accessibility input, filter/sort/group, lazy composition, local content artwork requests and window frames. Seeded metadata, no audio playback or remote network. Debug build.")
             .put("songs", 5000)
             .put("samples_per_operation", 5)
+            .put("content_filters_isolated", true)
             .put("measurements", measurements)
         val savedSongs = mutableListOf<SongItem>()
         val savedQueue = mutableListOf<SongItem>()
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            scenario.onActivity { activity ->
-                viewModel = ViewModelProvider(activity)[PlayerSharedViewModel::class.java]
-                savedSongs.addAll(viewModel.localSongs.value)
-                savedQueue.addAll(viewModel.songList.value)
-                if (phase == "before") {
-                    // The baseline screen collects with an empty initial value and launches a
-                    // scan even with preloaded songs. Detect completion before seeding metadata.
-                    viewModel.setLocalSongs(listOf(SongItem(-777, "Initial scan sentinel", "",
-                        0, null, 0, 0, null)))
-                } else viewModel.setLocalSongs(songsFor(0))
-                activity.setContent { LumenTheme { LibraryScreen(viewModel) } }
-                collector.attach(activity.window)
-            }
-            try {
-                openDeviceFiles()
-                if (phase == "before") {
-                    awaitCondition("Initial production MediaStore scan completed") {
-                        viewModel.localSongs.value.none { it.id == -777L }
-                    }
-                    val initialSongs = songsFor(0)
-                    scenario.onActivity { viewModel.setLocalSongs(initialSongs) }
+        val filterPreferenceGuard = LibraryFilterPreferenceGuard(context)
+        File(context.filesDir, "performance/library-screen-failure.json").delete()
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    viewModel = ViewModelProvider(activity)[PlayerSharedViewModel::class.java]
+                    savedSongs.addAll(viewModel.localSongs.value)
+                    savedQueue.addAll(viewModel.songList.value)
+                    if (phase == "before") {
+                        // The baseline screen collects with an empty initial value and launches a
+                        // scan even with preloaded songs. Detect completion before seeding metadata.
+                        viewModel.setLocalSongs(listOf(SongItem(-777, "Initial scan sentinel", "",
+                            0, null, 0, 0, null)))
+                    } else viewModel.setLocalSongs(songsFor(0))
+                    activity.setContent { LumenTheme { LibraryScreen(viewModel) } }
+                    collector.attach(activity.window)
                 }
-                awaitText("A Track 00000 run0")
-                // Let entry transitions and artwork settle outside the timed actions.
-                SystemClock.sleep(700)
-                repeat(5) { sample ->
-                    measure("sort_ARTIST", sample, collector, { clickText("ARTIST") }) {
-                        // Artist 000 is also the first song's supporting text in every mode.
-                        // Require its section header too, so background preparation cannot
-                        // finish this measurement against an old row.
-                        awaitCondition("Artist section and first song committed") {
-                            var matches = 0
-                            findNode {
-                                if (it.text?.toString() == "Artist 000") matches++
-                                false
+                try {
+                    openDeviceFiles()
+                    if (phase == "before") {
+                        awaitCondition("Initial production MediaStore scan completed") {
+                            viewModel.localSongs.value.none { it.id == -777L }
+                        }
+                        val initialSongs = songsFor(0)
+                        scenario.onActivity { viewModel.setLocalSongs(initialSongs) }
+                    }
+                    awaitText("A Track 00000 run0")
+                    // Let entry transitions and artwork settle outside the timed actions.
+                    SystemClock.sleep(700)
+                    repeat(5) { sample ->
+                        measure("sort_ARTIST", sample, collector, { selectDeviceSort("Artist") }) {
+                            // Artist 000 is also the first song's supporting text in every mode.
+                            // Require its section header too, so background preparation cannot
+                            // finish this measurement against an old row.
+                            awaitCondition("Artist section and first song committed") {
+                                var matches = 0
+                                findNode {
+                                    if (it.text?.toString() == "Artist 000") matches++
+                                    false
+                                }
+                                matches >= 2
                             }
-                            matches >= 2
+                        }
+                        measure("sort_DURATION", sample, collector, { selectDeviceSort("Duration") }) {
+                            awaitText("Over 10 min")
+                        }
+                        measure("sort_DATE_ADDED", sample, collector, { selectDeviceSort("Date Added") }) {
+                            awaitText("Today")
+                        }
+                        measure("sort_A_Z", sample, collector, { selectDeviceSort("A Z") }) {
+                            awaitText("A")
+                            awaitText("A Track 00000 run0")
                         }
                     }
-                    measure("sort_DURATION", sample, collector, { clickText("DURATION") }) {
-                        awaitText("Over 10 min")
+                    measure("search_exact_title", 0, collector, { setSearch("Z Track 04991") }) {
+                        awaitText("Z Track 04991 run0")
                     }
-                    measure("sort_DATE_ADDED", sample, collector, { clickText("DATE ADDED") }) {
-                        awaitText("Today")
+                    assertTrue("Filtered list keeps its section header", findText("Z") != null)
+                    // Keep correctness work outside measure(): seeing the target alone could pass
+                    // while the old, unfiltered rows are still displayed around it.
+                    awaitCondition("Exact search hides nonmatching visible songs") {
+                        visibleFixtureTitles() == setOf("Z Track 04991 run0")
                     }
-                    measure("sort_A_Z", sample, collector, { clickText("A Z") }) {
-                        awaitText("A")
-                        awaitText("A Track 00000 run0")
+                    report.put("search_hides_nonmatching_visible_songs", true)
+                    setSearch("")
+                    awaitText("A")
+                    // Stable lazy keys can preserve the searched Z song as a scroll anchor.
+                    // Require the same unfiltered first-song viewport as the baseline before
+                    // timing the unchanged gestures; a stale cached A header is insufficient.
+                    awaitScrollStart(report)
+                    measure("scroll_12_gestures", 0, collector, {
+                        repeat(6) { dragList(up = true) }
+                        repeat(6) { dragList(up = false) }
+                    }) { instrumentation.waitForIdleSync() }
+                    // Six forward/back gestures can finish at their starting position. Verify
+                    // movement with extra untimed gestures instead of changing that timed path.
+                    verifyScrollMovement(report)
+                    if (phase == "before") {
+                        // The baseline first row retains remembered Z-song content after clearing
+                        // search. Keep its measured sort/search/scroll data and require the repaired
+                        // build to pass both real swipe assertions below.
+                        report.put("known_recycled_first_row_after_clear", true)
+                        report.put("swipe_left_queue_and_right_next_after_filter", JSONObject.NULL)
+                        report.put("benchmark_times_gateable", traceOperation == null)
+                        return@use
                     }
-                }
-                measure("search_exact_title", 0, collector, { setSearch("Z Track 04991") }) {
-                    awaitText("Z Track 04991 run0")
-                }
-                assertTrue("Filtered list keeps its section header", findText("Z") != null)
-                // Keep correctness work outside measure(): seeing the target alone could pass
-                // while the old, unfiltered rows are still displayed around it.
-                awaitCondition("Exact search hides nonmatching visible songs") {
-                    visibleFixtureTitles() == setOf("Z Track 04991 run0")
-                }
-                report.put("search_hides_nonmatching_visible_songs", true)
-                setSearch("")
-                awaitText("A")
-                // Stable lazy keys can preserve the searched Z song as a scroll anchor.
-                // Require the same unfiltered first-song viewport as the baseline before
-                // timing the unchanged gestures; a stale cached A header is insufficient.
-                awaitScrollStart(report)
-                measure("scroll_12_gestures", 0, collector, {
-                    repeat(6) { dragList(up = true) }
-                    repeat(6) { dragList(up = false) }
-                }) { instrumentation.waitForIdleSync() }
-                // Six forward/back gestures can finish at their starting position. Verify
-                // movement with extra untimed gestures instead of changing that timed path.
-                verifyScrollMovement(report)
-                if (phase == "before") {
-                    // The baseline first row retains remembered Z-song content after clearing
-                    // search. Keep its measured sort/search/scroll data and require the repaired
-                    // build to pass both real swipe assertions below.
-                    report.put("known_recycled_first_row_after_clear", true)
-                    report.put("swipe_left_queue_and_right_next_after_filter", JSONObject.NULL)
-                    report.put("benchmark_times_gateable", traceOperation == null)
-                    return@use
-                }
-                verifySortResetsScroll(report)
-                // Re-enter to guarantee a deterministic first row after scrolling.
-                setSearch("A Track 00000")
-                scenario.onActivity { viewModel.setSongList(emptyList()) }
-                swipeRow(awaitSwipeTarget("A Track 00000 run0"), toRight = false)
-                awaitCondition("Swipe left adds the displayed song to queue") {
-                    viewModel.songList.value.singleOrNull()?.title == "A Track 00000 run0"
-                }
-                setSearch("Z Track 04991")
-                swipeRow(awaitSwipeTarget("Z Track 04991 run0"), toRight = true)
-                awaitCondition("Swipe right queues the newly displayed song next") {
-                    viewModel.songList.value.firstOrNull()?.title == "Z Track 04991 run0"
-                }
-                assertEquals(listOf("Z Track 04991 run0", "A Track 00000 run0"),
-                    viewModel.songList.value.map { it.title })
-                report.put("swipe_left_queue_and_right_next_after_filter", true)
-                report.put("headers_after_filter", true)
+                    verifySortResetsScroll(report)
+                    // Re-enter to guarantee a deterministic first row after scrolling.
+                    setSearch("A Track 00000")
+                    scenario.onActivity { viewModel.setSongList(emptyList()) }
+                    swipeRow(awaitSwipeTarget("A Track 00000 run0"), toRight = false)
+                    awaitCondition("Swipe left adds the displayed song to queue") {
+                        viewModel.songList.value.singleOrNull()?.title == "A Track 00000 run0"
+                    }
+                    setSearch("Z Track 04991")
+                    swipeRow(awaitSwipeTarget("Z Track 04991 run0"), toRight = true)
+                    awaitCondition("Swipe right queues the newly displayed song next") {
+                        viewModel.songList.value.firstOrNull()?.title == "Z Track 04991 run0"
+                    }
+                    assertEquals(listOf("Z Track 04991 run0", "A Track 00000 run0"),
+                        viewModel.songList.value.map { it.title })
+                    report.put("swipe_left_queue_and_right_next_after_filter", true)
+                    report.put("headers_after_filter", true)
 
-                // Keep the same source identity/key and mounted dismiss state while replacing
-                // metadata. SongItem's id-only equality previously hid this refresh entirely.
-                val refreshedSongs = songsFor(0).map { song ->
-                    if (song.id == 4991L) SongItem(song.id, "Z Track 04991 refreshed",
-                        "Updated artist", song.albumId, song.path, song.duration,
-                        song.dateAdded, song.data) else song
+                    // Keep the same source identity/key and mounted dismiss state while replacing
+                    // metadata. SongItem's id-only equality previously hid this refresh entirely.
+                    val originalSong = songsFor(0).single { it.id == 4991L }
+                    val refreshedSong = originalSong.copy(
+                        title = "Z Track 04991 refreshed",
+                        artist = "Updated artist"
+                    )
+                    val refreshedSongs = songsFor(0).map { song ->
+                        if (song.id == originalSong.id && song.path == originalSong.path) refreshedSong else song
+                    }
+                    measure("same_id_metadata_refresh", 0, collector, {
+                        scenario.onActivity { viewModel.setLocalSongs(refreshedSongs) }
+                    }) {
+                        awaitCondition("library source snapshot publishes the same-track metadata update") {
+                            (viewModel.librarySourceSnapshot.value.songs.singleOrNull { it.id == originalSong.id }
+                                ?.let { it === refreshedSong && it.title == refreshedSong.title && it.artist == refreshedSong.artist }) == true
+                        }
+                        awaitCondition("localSongs publishes same-ID metadata for the same track") {
+                            (viewModel.localSongs.value.singleOrNull { it.id == originalSong.id }
+                                ?.let { it === refreshedSong && it.title == refreshedSong.title && it.artist == refreshedSong.artist }) == true
+                        }
+                        awaitText("Z Track 04991 refreshed")
+                    }
+                    awaitText("Updated artist")
+                    scenario.onActivity { viewModel.setSongList(emptyList()) }
+                    swipeRow(awaitSwipeTarget("Z Track 04991 refreshed"), toRight = false)
+                    awaitCondition("Remembered swipe callback queues the refreshed source instance") {
+                        viewModel.songList.value.singleOrNull() === refreshedSong
+                    }
+                    report.put("same_id_metadata_and_remembered_swipe_refresh", true)
+                    report.put("benchmark_times_gateable", traceOperation == null)
+                } finally {
+                    scenario.onActivity {
+                        collector.detach(it.window)
+                        viewModel.setLocalSongs(savedSongs)
+                        viewModel.setSongList(savedQueue)
+                    }
+                    collector.close()
+                    val file = File(context.filesDir, "performance/library-screen-$phase.json")
+                    check(file.parentFile!!.isDirectory || file.parentFile!!.mkdirs())
+                    file.writeText(report.toString(2))
+                    Log.i(TAG, report.toString())
                 }
-                val refreshedSong = refreshedSongs.single { it.id == 4991L }
-                measure("same_id_metadata_refresh", 0, collector, {
-                    scenario.onActivity { viewModel.setLocalSongs(refreshedSongs) }
-                }) { awaitText("Z Track 04991 refreshed") }
-                awaitText("Updated artist")
-                scenario.onActivity { viewModel.setSongList(emptyList()) }
-                swipeRow(awaitSwipeTarget("Z Track 04991 refreshed"), toRight = false)
-                awaitCondition("Remembered swipe callback queues the refreshed source instance") {
-                    viewModel.songList.value.singleOrNull() === refreshedSong
-                }
-                report.put("same_id_metadata_and_remembered_swipe_refresh", true)
-                report.put("benchmark_times_gateable", traceOperation == null)
-            } finally {
-                scenario.onActivity {
-                    collector.detach(it.window)
-                    viewModel.setLocalSongs(savedSongs)
-                    viewModel.setSongList(savedQueue)
-                }
-                collector.close()
-                val file = File(context.filesDir, "performance/library-screen-$phase.json")
-                check(file.parentFile!!.isDirectory || file.parentFile!!.mkdirs())
-                file.writeText(report.toString(2))
-                Log.i(TAG, report.toString())
             }
+        } finally {
+            filterPreferenceGuard.close()
         }
     }
 
@@ -273,7 +292,7 @@ class LibraryScreenBenchmarkTest {
         repeat(4) {
             val node = findText("Device Files")
             if (node != null && click(node)) {
-                awaitText("A Z")
+                awaitText("Sort and View Options")
                 return
             }
             val anchor = findText("Playlists") ?: findText("Songs")
@@ -286,7 +305,19 @@ class LibraryScreenBenchmarkTest {
             } else SystemClock.sleep(100)
         }
         clickText("Device Files")
-        awaitText("A Z")
+        awaitText("Sort and View Options")
+    }
+
+    /** Uses the production Device Files sort sheet, which replaced the old inline chips. */
+    private fun selectDeviceSort(option: String) {
+        clickText("Sort and View Options")
+        clickText(option)
+        instrumentation.waitForIdleSync()
+        // The sort sheet intentionally stays open so several settings can be changed at once.
+        // Dismiss it to give every measured sort action the same interaction path.
+        check(automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)) {
+            "Could not dismiss Device Files sort options after selecting '$option'"
+        }
     }
 
     private fun setSearch(value: String) {
@@ -354,11 +385,17 @@ class LibraryScreenBenchmarkTest {
             false
         }
         val context = instrumentation.targetContext
+        val localTarget = viewModel.localSongs.value.firstOrNull { it.id == 4991L }
+        val libraryTarget = viewModel.librarySourceSnapshot.value.songs.firstOrNull { it.id == 4991L }
         val file = File(context.filesDir, "performance/library-screen-failure.json")
         file.parentFile?.mkdirs()
         file.writeText(JSONObject().put("waiting_for", message)
             .put("source_songs", viewModel.localSongs.value.size)
             .put("first_source_title", viewModel.localSongs.value.firstOrNull()?.title)
+            .put("local_target_title", localTarget?.title)
+            .put("local_target_artist", localTarget?.artist)
+            .put("library_target_title", libraryTarget?.title)
+            .put("library_target_artist", libraryTarget?.artist)
             .put("nodes", nodes).toString(2))
         automation.takeScreenshot()?.let { screenshot ->
             File(context.filesDir, "performance/library-screen-failure.png").outputStream().use {
@@ -366,7 +403,7 @@ class LibraryScreenBenchmarkTest {
             }
             screenshot.recycle()
         }
-        error("Timed out: $message")
+        error("Timed out: $message. Visible accessibility nodes: $nodes")
     }
 
     private fun dragList(up: Boolean) {
@@ -526,13 +563,13 @@ class LibraryScreenBenchmarkTest {
 
     /** Cached sort changes must reset the viewport even when the previous order was scrolled. */
     private fun verifySortResetsScroll(report: JSONObject) {
-        for (order in listOf("ARTIST", "DURATION", "DATE ADDED", "A Z")) {
+        for (order in listOf("Artist", "Duration", "Date Added", "A Z")) {
             repeat(2) { dragList(up = true) }
             awaitCondition("Scrolled away from first song before changing to $order") {
                 val titles = visibleFixtureTitles()
                 titles.isNotEmpty() && "A Track 00000 run0" !in titles
             }
-            clickText(order)
+            selectDeviceSort(order)
             awaitScrollStart(JSONObject())
         }
         report.put("sort_changes_return_to_first_song", true)
@@ -609,6 +646,24 @@ class LibraryScreenBenchmarkTest {
         fun attach(window: Window) = window.addOnFrameMetricsAvailableListener(listener, Handler(thread.looper))
         fun detach(window: Window) = window.removeOnFrameMetricsAvailableListener(listener)
         fun close() { thread.quitSafely() }
+    }
+
+    /** Device Files fixture results should not depend on filters saved by prior app sessions. */
+    private class LibraryFilterPreferenceGuard(context: android.content.Context) : AutoCloseable {
+        private val preferences = context.getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE)
+        private val blockedArtists = preferences.getStringSet("blocked_artists", null)?.toSet()
+        private val notInterestedIds = preferences.getStringSet("not_interested_ids", null)?.toSet()
+
+        init {
+            preferences.edit().remove("blocked_artists").remove("not_interested_ids").apply()
+        }
+
+        override fun close() {
+            preferences.edit().apply {
+                if (blockedArtists == null) remove("blocked_artists") else putStringSet("blocked_artists", blockedArtists)
+                if (notInterestedIds == null) remove("not_interested_ids") else putStringSet("not_interested_ids", notInterestedIds)
+            }.apply()
+        }
     }
 
     private companion object {

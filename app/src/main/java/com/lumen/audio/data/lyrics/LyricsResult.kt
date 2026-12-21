@@ -36,8 +36,19 @@ data class LyricsResult(
         val xmlPlain = plainLyrics?.takeIf { TtmlParser.isTtml(it) }
         if (xmlPlain != null && syncedLyrics.isNullOrBlank()) syncedLyrics = xmlPlain
         val content = syncedLyrics
-        if (xmlPlain != null) plainLyrics = TtmlParser.parse(xmlPlain).joinToString("\n") { it.content }
         if (parsedLines != null && parsedContent == content) return this
+        if (xmlPlain != null) {
+            // TTML used to be parsed once for plain text and again through LrcParser.
+            // Keep the single parsed line list and derive the plain fallback from it.
+            val lines = TtmlParser.parse(xmlPlain)
+            isSynced = lines.any { it.startTimeMs > 0L || it.endTimeMs > 0L || it.words.isNotEmpty() }
+            isWordByWord = isSynced && lines.any { it.isWordByWord && it.words.isNotEmpty() }
+            parsedContent = content
+            parsedLines = lines
+            plainLyrics = lines.joinToString("\n") { it.content }
+            if (lines.isEmpty()) syncedLyrics = null
+            return this
+        }
         if (content.isNullOrBlank()) {
             isSynced = false
             isWordByWord = false

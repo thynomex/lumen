@@ -75,8 +75,7 @@ class UpdateCheckWorker(
 
                 WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                     WORK_NAME,
-                    // Refresh the persisted worker class after the namespace migration.
-                    ExistingPeriodicWorkPolicy.UPDATE,
+                    ExistingPeriodicWorkPolicy.KEEP,
                     request
                 )
                 Log.d(TAG, "Scheduled 24h periodic background update check")

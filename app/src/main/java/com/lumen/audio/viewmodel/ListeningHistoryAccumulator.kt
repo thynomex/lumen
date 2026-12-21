@@ -9,20 +9,20 @@ internal class ListeningHistoryAccumulator(
     private var elapsedMs = 0L
     private var persistedMs = 0L
 
-    fun setPlaying(playing: Boolean, nowMs: Long) {
+    @Synchronized fun setPlaying(playing: Boolean, nowMs: Long) {
         playingSince?.let { elapsedMs += (nowMs - it).coerceAtLeast(0L) }
         playingSince = nowMs.takeIf { playing }
     }
 
-    fun totalElapsedMs(nowMs: Long): Long =
+    @Synchronized fun totalElapsedMs(nowMs: Long): Long =
         elapsedMs + (playingSince?.let { (nowMs - it).coerceAtLeast(0L) } ?: 0L)
 
-    fun pendingDuration(nowMs: Long, force: Boolean = false): Long? {
+    @Synchronized fun pendingDuration(nowMs: Long, force: Boolean = false): Long? {
         val total = totalElapsedMs(nowMs)
         return total.takeIf {
             it >= minimumMs && it > persistedMs && (force || it - persistedMs >= flushIntervalMs)
         }
     }
 
-    fun markPersisted(durationMs: Long) { persistedMs = durationMs }
+    @Synchronized fun markPersisted(durationMs: Long) { persistedMs = durationMs }
 }

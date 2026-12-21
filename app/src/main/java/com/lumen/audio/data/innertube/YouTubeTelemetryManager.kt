@@ -1,6 +1,9 @@
 package com.lumen.audio.data.innertube
 
 import android.util.Log
+import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,9 +20,16 @@ import okhttp3.Request
 
 /** Account telemetry reads cached WEB_REMIX metadata without resolving an audio stream. */
 class YouTubeTelemetryManager(
+    context: Context?,
     private val httpClient: OkHttpClient,
     private val clientProvider: () -> InnerTubeClient
 ) {
+    internal constructor(httpClient: OkHttpClient, clientProvider: () -> InnerTubeClient) :
+        this(null, httpClient, clientProvider)
+
+    private val settings = context?.applicationContext?.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+    private val historyPaused get() = settings?.getBoolean("pause_history", false) == true
+
     private class Session(val videoId: String, @Volatile var durationMs: Long, val cookie: String) {
         val cpn = (1..16).map { "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".random() }.joinToString("")
         val startedAtMs = System.currentTimeMillis()
@@ -35,13 +45,24 @@ class YouTubeTelemetryManager(
     @Volatile private var isPlaying = false
     @Volatile private var destroyed = false
 
+    private val historyListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if ((key == null || key == "pause_history") && historyPaused) {
+            // Drop unfinished events as well as the final watch-time ping for this session.
+            current = null
+            scope.coroutineContext.cancelChildren()
+        }
+    }
+
+    init { settings?.registerOnSharedPreferenceChangeListener(historyListener) }
+
     fun onSongChanged(videoId: String, durationMs: Long) {
-        if (destroyed || current?.videoId == videoId) return
+        if (destroyed || historyPaused || current?.videoId == videoId) return
         stopTelemetry()
         val cookie = clientProvider().cookie?.takeIf { it.isNotBlank() } ?: return
         val session = Session(videoId, durationMs, cookie)
         current = session
         fetchJob = scope.launch {
+            if (historyPaused) return@launch
             val metadata = YouTubeMusic.playbackMetadata(videoId).getOrNull()
             ensureActive()
             if (current !== session || clientProvider().cookie != session.cookie) return@launch
@@ -58,6 +79,7 @@ class YouTubeTelemetryManager(
     }
 
     fun updateProgress(positionMs: Long, durationMs: Long = 0) {
+        if (historyPaused) return
         val session = current ?: return
         if (kotlin.math.abs(positionMs - session.positionMs) > 2_000L) {
             if (session.positionMs / 1000 > session.reportedMs / 1000) {
@@ -111,11 +133,11 @@ class YouTubeTelemetryManager(
     private fun elapsedSeconds(session: Session) = (System.currentTimeMillis() - session.startedAtMs) / 1000
 
     private fun sendPing(session: Session, url: HttpUrl) {
-        if (destroyed) return
+        if (destroyed || historyPaused) return
         scope.launch {
             try {
                 val client = clientProvider()
-                if (client.cookie != session.cookie) return@launch
+                if (historyPaused || client.cookie != session.cookie) return@launch
                 val request = Request.Builder().url(url).get().apply {
                     client.buildHeaders(InnerTubeClient.ClientType.WEB_REMIX).forEach { (key, value) -> header(key, value) }
                     header("Cookie", session.cookie)
@@ -143,6 +165,7 @@ class YouTubeTelemetryManager(
     /** Idempotent and cancels pending metadata, ping headers, and response-body reads. */
     fun destroy() {
         destroyed = true
+        settings?.unregisterOnSharedPreferenceChangeListener(historyListener)
         current = null
         fetchJob?.cancel()
         fetchJob = null

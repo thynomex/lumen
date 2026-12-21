@@ -211,6 +211,31 @@ class LastFmRepository private constructor(context: Context) {
         val commit: () -> Unit = { loved.value = result }
         commit
     }
+    /** A direct Last.fm action is independent of the optional player-favorites sync setting. */
+    suspend fun setLoved(track: LastFmTrack, value: Boolean) {
+        val expected = revision
+        refresh { credentials, username ->
+            val session = authMutex.withLock {
+                check(expected == revision)
+                checkNotNull(store().session()?.takeIf { it.username == username })
+            }
+            check(!preferences.getBoolean("offline_only_mode", false) && network.state.value.permits(options.value.wifiOnly)) {
+                "Connect to an allowed network to update loved tracks."
+            }
+            api.setLoved(credentials, session, track.name, track.artist, value)
+            val commit: () -> Unit = {
+                fun update(items: List<LastFmTrack>) = items.map { if (it.sameRecording(track)) it.copy(isLoved = value) else it }
+                recent.value = update(recent.value)
+                cachedTop = cachedTop.mapValues { update(it.value) }
+                top.value = update(top.value)
+                val rest = loved.value.filterNot { it.sameRecording(track) }
+                loved.value = if (value) (listOf(track.copy(isLoved = true, isNowPlaying = false, playedAtSec = null)) + rest).take(50)
+                    else rest
+            }
+            commit
+        }
+    }
+
     suspend fun refreshTopTracks() = refresh { credentials, username ->
         val selected = period.value
         val result = api.getTopTracks(credentials, username, selected)

@@ -12,6 +12,8 @@ import android.media.audiofx.BassBoost
 import android.media.audiofx.EnvironmentalReverb
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Binder
 import android.os.Build
@@ -51,6 +53,7 @@ import com.lumen.audio.data.innertube.ResolvedStream
 import com.lumen.audio.data.innertube.YouTubeMusic
 import com.lumen.audio.data.sourcepool.HiFiStreams
 import com.lumen.audio.model.SongItem
+import com.lumen.audio.model.ArtistCredit
 import com.lumen.audio.audio.dolby.SpatialAudioRouting
 import com.lumen.audio.service.automix.*
 import com.lumen.audio.service.dac.*
@@ -85,6 +88,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import java.io.File
 import java.lang.ref.WeakReference
 import java.util.concurrent.ExecutorService
@@ -115,12 +121,16 @@ class AudioPlaybackService : MediaSessionService() {
         private const val KEY_CROSSFADE_DURATION = "crossfade_duration"
         private const val KEY_AUDIO_FOCUS = "audio_focus"
         private const val EXTRA_YOUTUBE_VIDEO_ID = "resolved_youtube_video_id"
+        private const val STREAM_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
+        private const val PREVIOUS_TRACK_WARMUP_BYTES = 512L * 1024L
 
         val CMD_TOGGLE_LOOP = SessionCommand(ACTION_TOGGLE_LOOP, Bundle.EMPTY)
         val CMD_CYCLE_PLAYBACK_MODE = SessionCommand(ACTION_CYCLE_PLAYBACK_MODE, Bundle.EMPTY)
         val CMD_TOGGLE_FAV = SessionCommand(ACTION_TOGGLE_FAV, Bundle.EMPTY)
 
         private var cache: SimpleCache? = null
+        private val cacheInitLock = Any()
+        @Volatile private var cacheReady: SimpleCache? = null
 
         @Synchronized
         fun getCache(context: Context): SimpleCache {
@@ -133,10 +143,21 @@ class AudioPlaybackService : MediaSessionService() {
             }
             return cache!!
         }
+
+        suspend fun initializeCache(context: Context): SimpleCache = withContext(Dispatchers.IO) {
+            cacheReady ?: synchronized(cacheInitLock) {
+                cacheReady ?: getCache(context.applicationContext).also { cacheReady = it }
+            }
+        }
     }
 
     private val binder: IBinder = LocalBinder()
     private val serviceScope = MainScope()
+    private val backgroundModels = androidx.lifecycle.ViewModelStore()
+    private var backgroundPlayer: PlayerSharedViewModel? = null
+    private val listeningSession by lazy {
+        ListeningSession(applicationContext, com.lumen.audio.data.db.MusicDatabase.getDatabase(applicationContext).playlistDao(), serviceScope)
+    }
     internal lateinit var player: ExoPlayer
     private var mediaSession: MediaSession? = null
     private var viewModel: PlayerSharedViewModel? = null
@@ -152,13 +173,19 @@ class AudioPlaybackService : MediaSessionService() {
     private var currentSourceContentLengthBytes: Long? = null
     private var lastLocalSizedUri: Uri? = null
     private var lastLocalFileBytes: Long? = null
+    private var lastLocalProbeAttemptUri: Uri? = null
+    private var localSizeProbeJob: Job? = null
+    private var localSizeProbeUri: Uri? = null
+    private val nextPreparationAllowed = kotlinx.coroutines.flow.MutableStateFlow(false)
     private var originalSourceUri: Uri? = null
-    private var currentSongName = "Lumen"
+    private val selection = PlaybackSelection()
+    internal val selectedSong: SongItem? get() = selection.song
     private var currentAlbumArt: Bitmap? = null
     private var is8DEnabled = false
     private var pendingSeekPos: Long = -1
     private var positionRevision = 0L
     private val playbackRequest = PlaybackRequestState()
+    private val playbackFailurePolicy = PlaybackFailurePolicy()
     private val sponsorBlockClient by lazy { SponsorBlockClient(serviceScope) }
     private val sponsorBlockEngine = SponsorBlockEngine()
     private var sponsorBlockJob: Job? = null
@@ -168,15 +195,15 @@ class AudioPlaybackService : MediaSessionService() {
     private var unresolvedManualSeekMs = -1L
     private var resolveJob: Job? = null
     private var recoveryJob: Job? = null
+    private var previousWarmupJob: Job? = null
+    private var previousWarmupVideoId: String? = null
+    private var bufferWatchdog: Job? = null
     private var positionSyncJob: Job? = null
     private var nextPreparationJob: Job? = null
     private var nextPreparationRetryJob: Job? = null
     private var nextPreparationFailures = 0
-    private var relatedSongsJob: Job? = null
     private var normalizationJob: Job? = null
     private var artworkJob: Job? = null
-    private var metadataEncodingJob: Job? = null
-    private var metadataRevision = 0L
     private var currentArtworkData: ByteArray? = null
     private data class EncodedArtwork(val bitmap: Bitmap, val bytes: ByteArray)
     private val encodedArtwork = object : android.util.LruCache<String, EncodedArtwork>(8) {}
@@ -291,7 +318,7 @@ class AudioPlaybackService : MediaSessionService() {
         override fun onMediaMetadataChanged(mediaMetadata: androidx.media3.common.MediaMetadata) = updateAudioDetails()
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             viewModel?.postIsPlaying(playbackRequest.playWhenReady)
-            viewModel?.setPlaybackActive(isPlaying)
+            listeningSession.setPlaybackActive(isPlaying)
             if (isPlaying) livePresence.onPlaybackStarted() else livePresence.onPlaybackStopped()
             telemetryManager.onPlaybackStateChanged(isPlaying)
             if (isPlaying) {
@@ -315,12 +342,15 @@ class AudioPlaybackService : MediaSessionService() {
 
         @RequiresApi(Build.VERSION_CODES.O)
         override fun onPlaybackStateChanged(state: Int) {
+            updateBufferWatchdog()
+            nextPreparationAllowed.value = canPrepareNext()
             viewModel?.postIsPlaying(playbackRequest.playWhenReady)
             viewModel?.setPlaybackReady(state == Player.STATE_READY)
-            viewModel?.setPlaybackActive(player.isPlaying)
+            listeningSession.setPlaybackActive(player.isPlaying)
             updateProgressTracking()
 
             if (state == Player.STATE_READY) {
+                playbackFailurePolicy.onPlaybackReady()
                 viewModel?.setPlaybackReady(true)
                 if (pendingSeekPos >= 0) {
                     player.seekTo(pendingSeekPos)
@@ -337,6 +367,15 @@ class AudioPlaybackService : MediaSessionService() {
             }
         }
 
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            updateBufferWatchdog()
+            nextPreparationAllowed.value = canPrepareNext()
+        }
+
+        override fun onIsLoadingChanged(isLoading: Boolean) {
+            nextPreparationAllowed.value = canPrepareNext()
+        }
+
         override fun onPlayerError(error: PlaybackException) {
             Log.e(TAG, "ExoPlayer error: ${error.message}", error)
             if (manualTransition || isCrossfading) {
@@ -345,7 +384,11 @@ class AudioPlaybackService : MediaSessionService() {
             }
             pendingSeekPos = player.currentPosition.coerceAtLeast(0L)
             val providerFailure = currentSourceUri?.toString()?.let(HiFiStreams::rejectIfResolved) == true
-            scheduleRecovery(providerFailure || isRecoverablePlaybackError(error))
+            if (currentSourceUri.isRemotePlaybackUri()) {
+                handleStreamPlaybackFailure()
+            } else {
+                recoverSource(providerFailure || isRecoverablePlaybackError(error))
+            }
         }
 
         override fun onPositionDiscontinuity(
@@ -368,8 +411,9 @@ class AudioPlaybackService : MediaSessionService() {
                 (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK && player.currentMediaItemIndex > 0)) {
                 Log.d(TAG, "⚡ NATIVE GAPLESS TRANSITION COMPLETED! Resynchronizing UI.")
                 
-                // Sleep Timer Interception flags
-                val interceptForSleepTimer = viewModel?.sleepAtTrackEnd() == true
+                // Sleep Timer Interception flags (only on automatic track-end transitions, never manual skips)
+                val interceptForSleepTimer = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+                    viewModel?.sleepAtTrackEnd() == true
 
                 // Maintain a 2-item sliding window queue: 
                 // Safely excise the deprecated previous item to purge expired URL reference and free heap memory.
@@ -387,7 +431,6 @@ class AudioPlaybackService : MediaSessionService() {
                         
                         songs.getOrNull(nextIdx)?.let { song ->
                             originalSourceUri = song.videoId?.let { "innertube://$it".toUri() } ?: song.contentUri
-                            currentSongName = song.title
                             setSongMetadataForSong(song)
                             notifyTelemetryWhenReady()
                         }
@@ -441,6 +484,7 @@ class AudioPlaybackService : MediaSessionService() {
 
         livePresence = com.lumen.audio.service.live.LumenLiveManager(applicationContext)
         telemetryManager = com.lumen.audio.data.innertube.YouTubeTelemetryManager(
+            applicationContext,
             httpClient = com.lumen.audio.data.innertube.InnerTubeClient.httpClient,
             clientProvider = { com.lumen.audio.data.innertube.InnerTubeClient }
         )
@@ -448,19 +492,14 @@ class AudioPlaybackService : MediaSessionService() {
         dspConfig = DspPreferences.load(getSharedPreferences(PREFS_NAME, MODE_PRIVATE))
         UsbDacManager.settings = DacSettings.read(audioPrefs)
         loadAudioPreferences()
+        serviceScope.launch(Dispatchers.IO) { initializeCache(applicationContext) }
         mainDspProcessor.setConfig(dspConfig)
         initializePlayer()
         spatialRouting.start()
-        UsbDacManager.start(this) {
-            applyOutputRoute()
-            if (UsbDacManager.device != null && UsbDacManager.settings?.banner == true) {
-                android.widget.Toast.makeText(this, "USB DAC · " + UsbDacManager.device?.productName, android.widget.Toast.LENGTH_SHORT).show()
-            }
-        }
+        UsbDacManager.start(this, ::applyOutputRoute)
         applyOutputRoute()
         registerHeadsetResume()
         setupMediaSession()
-        loadAudioPreferences()
         setupPreferenceListener()
         setupProgressTracking()
 
@@ -516,7 +555,8 @@ class AudioPlaybackService : MediaSessionService() {
         }
         headsetResumeReceiver = null
         persistPosition()
-        viewModel?.setPlaybackActive(false)
+        listeningSession.setPlaybackActive(false)
+        listeningSession.close()
         livePresence.release()
         telemetryManager.destroy()
         spatialRouting.close()
@@ -541,7 +581,10 @@ class AudioPlaybackService : MediaSessionService() {
         
         viewModelJobs.forEach { it.cancel() }
         viewModelJobs.clear()
+        if (viewModel?.audioService === this) viewModel?.setAudioServiceFromService(null)
         viewModel = null
+        backgroundPlayer = null
+        backgroundModels.clear()
         player.removeListener(mainPlayerListener)
         serviceScope.cancel()
         player.release()
@@ -581,14 +624,8 @@ class AudioPlaybackService : MediaSessionService() {
         val httpDataSourceFactory = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(
             com.lumen.audio.data.innertube.SharedHttpClients.streaming
         )
-            .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0") // CRITICAL: Prevent ExoPlayer 403 blocks
+            .setUserAgent(STREAM_USER_AGENT) // CRITICAL: Prevent ExoPlayer 403 blocks
             
-        val upstreamFactory = androidx.media3.datasource.DefaultDataSource.Factory(this, httpDataSourceFactory)
-
-        val cacheDataSourceFactory = androidx.media3.datasource.cache.CacheDataSource.Factory()
-            .setCache(getCache(this))
-            .setUpstreamDataSourceFactory(upstreamFactory)
-            .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
         // Stream URLs are resolved before media enters the player. A scheme-routed factory keeps
         // encrypted deezer:// URIs streaming through in-memory Blowfish decryption.
@@ -597,9 +634,7 @@ class AudioPlaybackService : MediaSessionService() {
                 com.lumen.audio.data.innertube.SharedHttpClients.streaming
             ).setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
         )
-        val routingFactory = DataSource.Factory {
-            PlaybackDataSource(cacheDataSourceFactory.createDataSource(), deezerFactory.createDataSource())
-        }
+        val routingFactory = createCacheDataSourceFactory(httpDataSourceFactory, deezerFactory)
 
         val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(this)
             .setDataSourceFactory(routingFactory)
@@ -623,7 +658,8 @@ class AudioPlaybackService : MediaSessionService() {
                 750,
                 3_000
             )
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setTargetBufferBytes(64 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
         filter.isDspBypassed = autoMix == null || UsbDacManager.bypass
@@ -658,22 +694,37 @@ class AudioPlaybackService : MediaSessionService() {
             }
     }
 
+    internal fun onPlayerUiCleared(owner: PlayerSharedViewModel) {
+        if (serviceDestroyed || viewModel !== owner || backgroundPlayer != null ||
+            (player.currentMediaItem == null && !playbackRequest.playWhenReady)) return
+        val model = owner.newBackgroundPlayer()
+        backgroundPlayer = model
+        backgroundModels.put("playback", model)
+        model.audioService = this
+    }
+
     fun setViewModel(vm: PlayerSharedViewModel) {
-        if (viewModel === vm) return
+        if (serviceDestroyed || viewModel === vm) return
         viewModelJobs.forEach { it.cancel() }
         viewModelJobs.clear()
         val oldVm = this.viewModel
         if (oldVm != null && oldVm !== vm) {
-            // Memory Leak Extermination: 
-            // The old ViewModel instance became a zombie when the Activity was destroyed.
-            // Before discarding it, copy its queue and playback state to the new UI ViewModel.
+            // Transfer a live queue before disposing the previous owner's jobs.
             vm.restoreStateFrom(oldVm)
             oldVm.cleanupBgScope()
             oldVm.hapticManager?.release()
             oldVm.hapticManager = null
+            if (oldVm.audioService === this) oldVm.setAudioServiceFromService(null)
+            if (oldVm === backgroundPlayer) {
+                backgroundPlayer = null
+                backgroundModels.clear()
+            }
         }
         this.viewModel = vm
-        vm.setPlaybackActive(player.isPlaying)
+        listeningSession.setPlaybackActive(player.isPlaying)
+        viewModelJobs += serviceScope.launch {
+            vm.currentSong.collect { listeningSession.select(it) }
+        }
         if (player.playbackState == Player.STATE_READY) initializeHapticManager()
         setBalance(vm.balance.value)
         refreshHapticsProcessing()
@@ -708,17 +759,23 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     @JvmOverloads
-    fun loadAudio(uri: Uri, startPosition: Long = -1) {
-        beginSelection(uri, startPosition, autoPlay = false)
+    fun loadAudio(uri: Uri, startPosition: Long = -1, song: SongItem? = songForUri(uri)) {
+        beginSelection(uri, startPosition, autoPlay = false, song)
     }
 
     @JvmOverloads
-    fun loadAndPlay(uri: Uri, startPosition: Long = -1) {
-        beginSelection(uri, startPosition, autoPlay = true)
+    fun loadAndPlay(uri: Uri, startPosition: Long = -1, song: SongItem? = songForUri(uri)) {
+        beginSelection(uri, startPosition, autoPlay = true, song)
     }
 
-    private fun beginSelection(uri: Uri, startPosition: Long, autoPlay: Boolean) {
+    private fun songForUri(uri: Uri): SongItem? {
+        fun matches(song: SongItem) = song.contentUri == uri || uri.scheme == "innertube" && song.videoId == uri.host
+        return viewModel?.currentSong?.value?.takeIf(::matches) ?: selectedSong?.takeIf(::matches)
+    }
+
+    private fun beginSelection(uri: Uri, startPosition: Long, autoPlay: Boolean, song: SongItem?) {
         playbackRequest.begin(autoPlay)
+        playbackFailurePolicy.onTrackSelected()
         positionRevision += 1
         cancelSelectionWork()
         invalidateNextPreparation()
@@ -729,7 +786,7 @@ class AudioPlaybackService : MediaSessionService() {
         currentSourceCacheKey = null
         currentSourceBitrateBps = null
         currentSourceContentLengthBytes = null
-        currentSongName = viewModel?.currentSong?.value?.title ?: currentSongName
+        selection.select(song)
         currentAlbumArt = null
         currentArtworkData = null
         widgetProgressGate.reset()
@@ -741,19 +798,22 @@ class AudioPlaybackService : MediaSessionService() {
         viewModel?.setPlaybackReady(false)
         viewModel?.setIsPlaying(autoPlay)
         resolveAndLoad(uri)
+        selectedSong?.let(::refreshArtwork)
     }
 
     private fun cancelSelectionWork() {
+        bufferWatchdog?.cancel()
+        viewModel?.cancelRadioRequest()
         clearSponsorBlock()
         unresolvedManualSeekMs = -1L
         resolveJob?.cancel()
         recoveryJob?.cancel()
+        previousWarmupJob?.cancel()
+        previousWarmupJob = null
+        previousWarmupVideoId = null
         positionSyncJob?.cancel()
         normalizationJob?.cancel()
         artworkJob?.cancel()
-        metadataEncodingJob?.cancel()
-        metadataRevision += 1
-        relatedSongsJob?.cancel()
     }
 
     private fun sponsorVideoId(item: MediaItem?): String? {
@@ -853,11 +913,11 @@ class AudioPlaybackService : MediaSessionService() {
         return true
     }
 
-    private fun resolveAndLoad(uri: Uri) {
+    private fun resolveAndLoad(uri: Uri, isRetry: Boolean = false) {
         resolveJob?.cancel()
         val generation = playbackRequest.generation
         val positionVersion = positionRevision
-        val selectedSong = viewModel?.currentSong?.value
+        val song = selectedSong
         val allowPositionSync = pendingSeekPos < 0 && hasAuthenticatedSession()
         if (uri.scheme != "innertube") {
             loadAudioInternal(uri)
@@ -865,20 +925,29 @@ class AudioPlaybackService : MediaSessionService() {
         }
         val videoId = uri.host
         if (videoId.isNullOrBlank()) {
-            scheduleRecovery(retryable = false)
+            handleResolutionFailure(generation)
             return
         }
         resolveJob = serviceScope.launch {
             try {
-                val resolved = resolveStream(videoId, selectedSong)
+                val resolved = resolveStream(videoId, song, isRetry)
                 ensureActive()
                 if (!playbackRequest.isCurrent(generation)) return@launch
                 if (resolved == null) {
                     Log.w(TAG, "Unable to resolve selected track $videoId; retaining the selection")
-                    scheduleRecovery(retryable = true)
+                    handleResolutionFailure(generation)
                     return@launch
                 }
                 recoveryNeeded = false
+                if (song != null && song.videoId == videoId) {
+                    val current = selectedSong
+                    if (current != null && current.sameTrackAs(song)) {
+                        val credit = resolved.musicArtist.takeIf { resolved.youtubeVideoId == videoId }
+                            ?: YouTubeMusic.knownMusicArtist(videoId)
+                        selection.select(current.withRecoveredMetadata(credit))
+                        viewModel?.applyArtistCredit(current, credit)
+                    }
+                }
                 val resolvedUri = resolved.url.toUri()
                 loadAudioInternal(resolvedUri, resolved)
                 if (allowPositionSync && positionVersion == positionRevision && resolvedUri.isRemotePlaybackUri()) {
@@ -889,25 +958,76 @@ class AudioPlaybackService : MediaSessionService() {
             } catch (error: Exception) {
                 if (playbackRequest.isCurrent(generation)) {
                     Log.w(TAG, "Unable to load selected stream", error)
-                    scheduleRecovery(retryable = true)
+                    handleResolutionFailure(generation)
                 }
             }
         }
     }
 
-    private suspend fun resolveStream(videoId: String, song: SongItem?): ResolvedStream? = withContext(Dispatchers.IO) {
+    private suspend fun resolveStream(videoId: String, song: SongItem?, isRetry: Boolean = false): ResolvedStream? = withContext(Dispatchers.IO) {
+        initializeCache(applicationContext)
         val selected = song?.takeIf { it.videoId == videoId }
         fun downloaded() = (selected?.let { SongDownloader.getDownloadedUri(applicationContext, it) }
             ?: SongDownloader.getDownloadedUri(applicationContext, videoId)
         )?.let { ResolvedStream(it.toString()) }
         downloaded()?.let { return@withContext it }
         if (playbackQol.offlineOnlyMode) return@withContext null
-        val hifi = selected?.let { HiFiStreams.resolve(applicationContext, it) }
-        if (playbackQol.offlineOnlyMode) return@withContext downloaded()
-        val resolved = hifi?.let {
-            ResolvedStream(it.url, bitrateBps = it.bitrate.takeIf { bps -> bps > 0 }, contentLengthBytes = it.contentLength?.takeIf { len -> len > 0L })
+        val selectedSong = selected?.takeIf { PlaybackPolicy.shouldResolveLosslessOnRetry(isRetry) }
+        selectedSong?.let { HiFiStreams.cachedStream(applicationContext, it) }?.let { cached ->
+            return@withContext ResolvedStream(cached.url, cacheKey = HiFiStreams.cacheKey(selectedSong, cached),
+                bitrateBps = cached.bitrate.takeIf { it > 0 }, contentLengthBytes = cached.contentLength?.takeIf { it > 0L })
         }
-            ?: YouTubeMusic.getResolvedStream(videoId).getOrNull()?.takeIf { it.url.isNotBlank() }
+        val resolved = kotlinx.coroutines.coroutineScope {
+            val hifi = selectedSong?.let { song -> async(Dispatchers.IO) { HiFiStreams.resolve(applicationContext, song) } }
+            val youtube = async {
+                delay(if (hifi == null) 0L else 400L)
+                YouTubeMusic.getResolvedStream(videoId).getOrNull()?.takeIf { it.url.isNotBlank() }
+            }
+            try {
+                var hifiResult: com.lumen.audio.data.innertube.StreamData? = null
+                var youtubeResult: ResolvedStream? = null
+                var hifiDone = hifi == null
+                var youtubeDone = false
+                while (!hifiDone || !youtubeDone) {
+                    val result = kotlinx.coroutines.selects.select<Pair<Boolean, Any?>> {
+                        hifi?.takeIf { !hifiDone }?.onAwait { true to it }
+                        if (!youtubeDone) youtube.onAwait { false to it }
+                    }
+                    if (result.first) {
+                        hifiDone = true
+                        hifiResult = result.second as? com.lumen.audio.data.innertube.StreamData
+                        if (hifiResult?.mimeType?.contains("flac", true) == true) {
+                            return@coroutineScope ResolvedStream(hifiResult!!.url,
+                                cacheKey = selectedSong?.let { HiFiStreams.cacheKey(it, hifiResult!!) },
+                                bitrateBps = hifiResult!!.bitrate.takeIf { it > 0 },
+                                contentLengthBytes = hifiResult!!.contentLength?.takeIf { it > 0L })
+                        }
+                    } else {
+                        youtubeDone = true
+                        youtubeResult = result.second as? ResolvedStream
+                        if (youtubeResult != null && !hifiDone) {
+                            val grace = kotlinx.coroutines.withTimeoutOrNull(450L) {
+                                hifi!!.await()?.takeIf { it.mimeType.contains("flac", true) }
+                            }
+                            hifiDone = true
+                            if (grace?.mimeType?.contains("flac", true) != true) return@coroutineScope youtubeResult
+                            hifiResult = grace
+                        }
+                    }
+                    if (hifiDone && hifiResult != null) {
+                        return@coroutineScope ResolvedStream(hifiResult!!.url,
+                            cacheKey = selectedSong?.let { HiFiStreams.cacheKey(it, hifiResult!!) },
+                            bitrateBps = hifiResult!!.bitrate.takeIf { it > 0 },
+                            contentLengthBytes = hifiResult!!.contentLength?.takeIf { it > 0L })
+                    }
+                    if (hifiDone && youtubeDone) return@coroutineScope youtubeResult
+                }
+                youtubeResult
+            } finally {
+                hifi?.cancel()
+                youtube.cancel()
+            }
+        }
         if (playbackQol.offlineOnlyMode) downloaded() else resolved
     }
 
@@ -949,7 +1069,115 @@ class AudioPlaybackService : MediaSessionService() {
         else -> false
     }
 
-    private fun scheduleRecovery(retryable: Boolean) {
+    private fun updateBufferWatchdog() {
+        bufferWatchdog?.cancel()
+        if (serviceDestroyed || player.playbackState != Player.STATE_BUFFERING ||
+            !player.playWhenReady || !playbackRequest.playWhenReady) return
+        val generation = playbackRequest.generation
+        bufferWatchdog = serviceScope.launch {
+            delay(8_000L)
+            if (serviceDestroyed || !playbackRequest.isCurrent(generation) || !playbackRequest.playWhenReady ||
+                player.playbackState != Player.STATE_BUFFERING || !player.playWhenReady || manualTransition || isCrossfading) return@launch
+            bufferWatchdog = null
+            pendingSeekPos = player.currentPosition.coerceAtLeast(0L)
+            currentSourceUri?.toString()?.let(HiFiStreams::rejectIfResolved)
+            player.stop()
+            if (currentSourceUri.isRemotePlaybackUri()) handleStreamPlaybackFailure()
+            else recoverSource(retryable = true, immediate = true)
+        }
+    }
+
+    /** A MediaStore row may outlive its URI. Only try the file path from this same local selection. */
+    private fun recoverSource(retryable: Boolean, immediate: Boolean = false) {
+        val uri = currentSourceUri
+        val path = selectedSong?.path
+        if (uri?.scheme != "content" || originalSourceUri != uri || path.isNullOrBlank() || !File(path).isAbsolute) {
+            scheduleRecovery(retryable, immediate)
+            return
+        }
+        recoveryJob?.cancel()
+        val generation = playbackRequest.generation
+        recoveryJob = serviceScope.launch {
+            val local = withContext(Dispatchers.IO) {
+                runCatching { File(path).takeIf { it.isFile && it.canRead() } }.getOrNull()
+            }
+            if (!playbackRequest.isCurrent(generation) || currentSourceUri != uri) return@launch
+            recoveryJob = null
+            if (local == null) {
+                scheduleRecovery(retryable, immediate)
+                return@launch
+            }
+            invalidateNextPreparation()
+            loadAudioInternal(Uri.fromFile(local))
+        }
+    }
+
+    private fun handleResolutionFailure(generation: Long) {
+        if (!playbackRequest.isCurrent(generation)) return
+        applyPlaybackFailureDecision(playbackFailurePolicy.onResolutionFailure(), generation)
+    }
+
+    private fun handleStreamPlaybackFailure() {
+        val generation = playbackRequest.generation
+        val decision = playbackFailurePolicy.onStreamFailure(hasInternetConnection())
+        applyPlaybackFailureDecision(decision, generation)
+    }
+
+    private fun applyPlaybackFailureDecision(decision: PlaybackFailureDecision, generation: Long) {
+        if (!playbackRequest.isCurrent(generation)) return
+        recoveryJob?.cancel()
+        positionSyncJob?.cancel()
+        viewModel?.setPlaybackReady(false)
+        viewModel?.setIsPlaying(false)
+        when (decision.action) {
+            PlaybackFailureAction.RETRY_SAME_TRACK -> retryFailedTrack(generation, decision.delayMs)
+            PlaybackFailureAction.SKIP_TRACK -> skipFailedTrack(generation, decision.delayMs)
+            PlaybackFailureAction.PAUSE -> pauseAfterPlaybackFailures()
+        }
+    }
+
+    private fun retryFailedTrack(generation: Long, delayMs: Long) {
+        val uri = originalSourceUri ?: return pauseAfterPlaybackFailures()
+        recoveryNeeded = true
+        player.stop()
+        player.clearMediaItems()
+        recoveryJob = serviceScope.launch {
+            if (delayMs > 0L) delay(delayMs)
+            if (!playbackRequest.isCurrent(generation) || !playbackRequest.playWhenReady) return@launch
+            uri.takeIf { it.scheme == "innertube" }?.host?.let(YouTubeMusic::invalidateStream)
+            resolveAndLoad(uri, isRetry = true)
+        }
+    }
+
+    private fun skipFailedTrack(generation: Long, delayMs: Long) {
+        recoveryNeeded = true
+        player.stop()
+        player.clearMediaItems()
+        recoveryJob = serviceScope.launch {
+            if (delayMs > 0L) delay(delayMs)
+            if (!playbackRequest.isCurrent(generation) || !playbackRequest.playWhenReady) return@launch
+            recoveryJob = null
+            viewModel?.playNextSong(force = true) ?: pauseAfterPlaybackFailures()
+        }
+    }
+
+    private fun pauseAfterPlaybackFailures() {
+        playbackRequest.setPlaybackIntent(false)
+        player.pause()
+        viewModel?.setIsPlaying(false)
+        updateWidgetState(false)
+        SnackbarController.showMessage(
+            if (!hasInternetConnection()) "No internet connection" else "Playback paused: Unable to stream tracks"
+        )
+    }
+
+    private fun hasInternetConnection(): Boolean {
+        val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val network = connectivity.activeNetwork ?: return false
+        return connectivity.getNetworkCapabilities(network)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    }
+
+    private fun scheduleRecovery(retryable: Boolean, immediate: Boolean = false) {
         recoveryNeeded = true
         stablePlaybackSinceMs = 0L
         viewModel?.setPlaybackReady(false)
@@ -967,7 +1195,7 @@ class AudioPlaybackService : MediaSessionService() {
         val generation = playbackRequest.generation
         val uri = originalSourceUri ?: return
         recoveryJob = serviceScope.launch {
-            delay(delayMs)
+            if (!immediate) delay(delayMs)
             if (!playbackRequest.isCurrent(generation) || !playbackRequest.playWhenReady) return@launch
             uri.takeIf { it.scheme == "innertube" }?.host?.let(YouTubeMusic::invalidateStream)
             resolveAndLoad(uri)
@@ -1013,7 +1241,6 @@ class AudioPlaybackService : MediaSessionService() {
             (!player.isPlaying && !manualTransition && !isCrossfading)) return false
 
         positionSyncJob?.cancel()
-        relatedSongsJob?.cancel()
         AutoMixUiState.transitionWindow.value = null
         if (index == vm.currentSongIndex.value && song.id == vm.currentSong.value?.id && player.playerError == null) {
             invalidateNextPreparation()
@@ -1037,18 +1264,132 @@ class AudioPlaybackService : MediaSessionService() {
     private fun preloadNextSongIntoQueue() {
         val vm = viewModel ?: return
         val current = vm.currentSong.value ?: return
+        if (canPrepareNext()) preloadPreviousSong(vm, current)
         if (manualTransition || preparedForSongId == current.id) return
         if (vm.sleepTimerMode.value == PlayerSharedViewModel.SleepTimerMode.END_OF_SONG ||
             (vm.sleepTimerMode.value == PlayerSharedViewModel.SleepTimerMode.END_OF_QUEUE &&
                 vm.currentSongIndex.value == vm.songList.value.lastIndex)) return
+        vm.prefetchRadioForQueueProgress()
         val nextIndex = vm.getNextSongIndex()
         val song = vm.songList.value.getOrNull(nextIndex)
         if (song == null) {
             preparedForSongId = current.id
-            current.videoId?.let(::fetchAndAppendRelatedSongsProactively)
         } else {
             prepareQueueTarget(QueueTransitionTarget(song, nextIndex))
         }
+    }
+
+    private fun preloadPreviousSong(vm: PlayerSharedViewModel, current: SongItem) {
+        val previousIndex = PlaybackPolicy.previousWarmupIndex(vm.currentSongIndex.value) ?: return
+        val previous = vm.songList.value.getOrNull(previousIndex) ?: return
+        val videoId = previous.videoId?.takeIf { it.isNotBlank() } ?: return
+        val settings = getSharedPreferences("AppSettings", MODE_PRIVATE)
+        val dataSaver = settings.getBoolean("data_saver", false) ||
+            settings.getString("audio_quality", "High").equals("Data Saver", ignoreCase = true)
+        if (!PlaybackPolicy.mayWarmPreviousTrack(
+                vm.currentSongIndex.value, isUnmeteredNetworkAvailable(), playbackQol.offlineOnlyMode, dataSaver
+            )) return
+        if (previousWarmupVideoId == videoId) return
+
+        previousWarmupJob?.cancel()
+        previousWarmupVideoId = videoId
+        val selectionGeneration = playbackRequest.generation
+        val queueRevision = vm.queueRevision
+        previousWarmupJob = serviceScope.launch {
+            var cached = false
+            try {
+                val source = HiFiStreams.cachedStream(applicationContext, previous)?.let { cached ->
+                    ResolvedStream(cached.url, cacheKey = HiFiStreams.cacheKey(previous, cached),
+                        bitrateBps = cached.bitrate.takeIf { it > 0 },
+                        contentLengthBytes = cached.contentLength?.takeIf { it > 0L })
+                } ?: resolveStream(videoId, previous) ?: return@launch
+                val cache = initializeCache(applicationContext)
+                ensureActive()
+                if (!isCurrentPreviousWarmup(vm, current, previous, previousIndex, selectionGeneration, queueRevision)) {
+                    return@launch
+                }
+                val specBuilder = androidx.media3.datasource.DataSpec.Builder()
+                    .setUri(source.url)
+                    .setLength(PREVIOUS_TRACK_WARMUP_BYTES)
+                source.cacheKey?.let(specBuilder::setKey)
+                val httpFactory = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(
+                    com.lumen.audio.data.innertube.SharedHttpClients.streaming
+                ).setUserAgent(STREAM_USER_AGENT)
+                val upstreamFactory: DataSource.Factory =
+                    if (com.lumen.audio.data.deezer.DeezerStreamUri.isStreamUri(source.url.toUri())) {
+                        com.lumen.audio.data.deezer.DeezerDecryptingDataSource.factory(httpFactory)
+                    } else {
+                        androidx.media3.datasource.DefaultDataSource.Factory(this@AudioPlaybackService, httpFactory)
+                    }
+                val cacheDataSource = androidx.media3.datasource.cache.CacheDataSource.Factory()
+                    .setCache(cache)
+                    .setUpstreamDataSourceFactory(upstreamFactory)
+                    .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                    .createDataSource()
+                withContext(Dispatchers.IO) {
+                    val coroutineContext = currentCoroutineContext()
+                    androidx.media3.datasource.cache.CacheWriter(cacheDataSource, specBuilder.build(), null) { _, _, _ ->
+                        coroutineContext.ensureActive()
+                    }.cache()
+                }
+                cached = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.d(TAG, "Previous track warmup skipped for ${previous.id}", error)
+            } finally {
+                if (!cached && previousWarmupVideoId == videoId) previousWarmupVideoId = null
+            }
+        }
+    }
+
+    private fun isCurrentPreviousWarmup(
+        vm: PlayerSharedViewModel,
+        current: SongItem,
+        previous: SongItem,
+        previousIndex: Int,
+        selectionGeneration: Long,
+        queueRevision: Long
+    ): Boolean = !serviceDestroyed && playbackRequest.isCurrent(selectionGeneration) &&
+        vm.queueRevision == queueRevision && vm.currentSong.value?.sameTrackAs(current) == true &&
+        vm.songList.value.getOrNull(previousIndex)?.sameTrackAs(previous) == true
+
+    private fun createCacheDataSourceFactory(
+        httpFactory: androidx.media3.datasource.okhttp.OkHttpDataSource.Factory,
+        deezerFactory: DataSource.Factory? = null
+    ): DataSource.Factory = DataSource.Factory {
+        val cache = cacheReady
+        val networkFactory = androidx.media3.datasource.DefaultDataSource.Factory(this, httpFactory)
+        val httpCache = if (cache == null) networkFactory
+            else androidx.media3.datasource.cache.CacheDataSource.Factory().setCache(cache)
+                .setUpstreamDataSourceFactory(networkFactory)
+                .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        val deezerUpstream = deezerFactory ?: DataSource.Factory { networkFactory.createDataSource() }
+        val deezerCache = if (cache == null) deezerUpstream
+            else androidx.media3.datasource.cache.CacheDataSource.Factory().setCache(cache)
+                .setUpstreamDataSourceFactory(deezerUpstream)
+                .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        PlaybackDataSource(httpCache.createDataSource(), deezerUpstream.createDataSource(), deezerCache.createDataSource())
+    }
+
+    internal fun tryAdvanceToQueueIndex(index: Int, song: SongItem): Boolean {
+        if (overlapEnabled || !player.hasNextMediaItem() || player.nextMediaItemIndex < 0) return false
+        val next = player.getMediaItemAt(player.nextMediaItemIndex)
+        val queuedIndex = next.localConfiguration?.tag as? Int
+        val matches = if (queuedIndex != null) queuedIndex == index && next.mediaId == song.id.toString()
+            else next.mediaId == song.id.toString() && next.localConfiguration?.uri == song.contentUri
+        if (!matches) return false
+        player.seekToNextMediaItem()
+        if (!player.playWhenReady) play()
+        return true
+    }
+
+    private fun isUnmeteredNetworkAvailable(): Boolean {
+        val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val network = connectivity.activeNetwork ?: return false
+        val capabilities = connectivity.getNetworkCapabilities(network) ?: return false
+        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
     }
 
     private fun prepareQueueTarget(target: QueueTransitionTarget) {
@@ -1066,9 +1407,10 @@ class AudioPlaybackService : MediaSessionService() {
         nextPreparationJob = serviceScope.launch {
             try {
                 while (!manualTransition && !canPrepareNext()) {
-                    delay(250L)
-                    if (!currentRequest()) return@launch
+                    nextPreparationAllowed.value = false
+                    nextPreparationAllowed.first { it || canPrepareNext() }
                 }
+                if (!currentRequest()) return@launch
                 val uri = song.contentUri
                 val videoId = song.videoId?.takeIf { it.isNotBlank() } ?: uri.host.takeIf { uri.scheme == "innertube" }
                 val source = if (videoId.isNullOrBlank()) ResolvedStream(uri.toString()) else
@@ -1078,7 +1420,11 @@ class AudioPlaybackService : MediaSessionService() {
                 check(source != null && source.url.isNotBlank()) { "No playable source for ${song.id}" }
                 val resolved = source.url.toUri()
                 check(resolved.scheme != "innertube") { "Unresolved standby URI" }
-                val item = buildMediaItem(resolved, song.title, song.artist, song.id.toString(), source.cacheKey,
+                val artist = source.musicArtist.takeIf { videoId != null && source.youtubeVideoId == videoId }
+                    ?: YouTubeMusic.knownMusicArtist(videoId)
+                viewModel?.applyArtistCredit(song, artist)
+                val queuedSong = viewModel?.songList?.value?.getOrNull(queueIndex(target)) ?: song
+                val item = buildMediaItem(resolved, queuedSong, source.cacheKey,
                     queueIndex(target), fromYouTube = !videoId.isNullOrBlank(), bitrateBps = source.bitrateBps,
                     contentLengthBytes = source.contentLengthBytes, youtubeVideoId = source.youtubeVideoId)
                 prefetchSponsorBlock(item)
@@ -1189,36 +1535,14 @@ class AudioPlaybackService : MediaSessionService() {
                 return
             }
         }
+        val vm = viewModel
+        val previous = nextTarget
+        val nextIndex = vm?.getNextSongIndex() ?: -1
+        val nextSong = vm?.songList?.value?.getOrNull(nextIndex)
+        if (!rebuildStandby && (previous == null && nextSong == null ||
+                previous != null && nextSong != null && queueIndex(previous) == nextIndex && previous.song.sameTrackAs(nextSong))) return
         invalidateNextPreparation()
         preloadNextSongIntoQueue()
-    }
-
-    private fun fetchAndAppendRelatedSongsProactively(videoId: String) {
-        if (relatedSongsJob?.isActive == true) return
-        val generation = playbackRequest.generation
-        relatedSongsJob = serviceScope.launch {
-            while (!canPrepareNext()) {
-                delay(500L)
-                if (!playbackRequest.isCurrent(generation)) return@launch
-            }
-            val related = withContext(Dispatchers.IO) { YouTubeMusic.relatedSongs(videoId).getOrNull() }
-                ?: return@launch
-            ensureActive()
-            if (!playbackRequest.isCurrent(generation) || viewModel?.currentSong?.value?.videoId != videoId) return@launch
-            val vm = viewModel ?: return@launch
-            val existingIds = vm.songList.value.map { it.id }.toSet()
-            val newSongs = related.map { onlineSong ->
-                com.lumen.audio.model.SongItem.createOnlineSong(
-                    onlineSong.videoId, onlineSong.title, onlineSong.artist, "",
-                    onlineSong.durationMs, onlineSong.thumbnailUrl, onlineSong.artistId
-                )
-            }.filter { it.id !in existingIds }
-            if (newSongs.isNotEmpty()) {
-                vm.setSongList(vm.songList.value + newSongs)
-                preparedForSongId = null
-                preloadNextSongIntoQueue()
-            }
-        }
     }
 
     fun play() {
@@ -1235,7 +1559,7 @@ class AudioPlaybackService : MediaSessionService() {
             return
         }
         if (player.currentMediaItem == null) {
-            val uri = viewModel?.songUri?.value ?: originalSourceUri
+            val uri = originalSourceUri ?: viewModel?.songUri?.value
             if (uri != null) {
                 val pos = pendingSeekPos.takeIf { it >= 0 } ?: viewModel?.currentPosition?.value?.toLong() ?: 0L
                 loadAndPlay(uri, pos)
@@ -1259,6 +1583,8 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     fun pause() {
+        bufferWatchdog?.cancel()
+        viewModel?.cancelRadioRequest()
         playbackRequest.setPlaybackIntent(false)
         positionRevision += 1
         isPausedByFocusLoss = false
@@ -1307,26 +1633,25 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     fun playPrevious() = viewModel?.playPreviousSong()
-    fun playNext() = viewModel?.playNextSong()
+    fun playNext() { viewModel?.playNextSong(force = true) }
 
     private fun buildMediaItem(uri: Uri, youtubeVideoId: String?): MediaItem {
-        val songId = viewModel?.currentSong?.value?.id?.toString() ?: ""
         val cacheKey = currentSourceCacheKey.takeIf { uri == currentSourceUri }
         val bitrateBps = currentSourceBitrateBps.takeIf { uri == currentSourceUri }
         val contentLengthBytes = currentSourceContentLengthBytes.takeIf { uri == currentSourceUri }
-        return buildMediaItem(uri, currentSongName, viewModel?.currentSong?.value?.artist ?: "Unknown Artist", songId, cacheKey,
+        return buildMediaItem(uri, selectedSong, cacheKey,
             bitrateBps = bitrateBps, contentLengthBytes = contentLengthBytes, youtubeVideoId = youtubeVideoId)
     }
 
     private fun PlayerSharedViewModel.queueIndexOf(item: MediaItem?): Int =
         songList.value.indexOfQueueEntry(item?.mediaId?.toLongOrNull(), item?.localConfiguration?.tag as? Int)
 
-    private fun buildMediaItem(uri: Uri, title: String, artist: String, songId: String = "", cacheKey: String? = null,
+    private fun buildMediaItem(uri: Uri, song: SongItem?, cacheKey: String? = null,
         queueIndex: Int? = null, fromYouTube: Boolean = originalSourceUri?.scheme == "innertube",
         bitrateBps: Int? = null, contentLengthBytes: Long? = null, youtubeVideoId: String? = null): MediaItem {
         val metadataBuilder = androidx.media3.common.MediaMetadata.Builder()
-            .setTitle(title)
-            .setArtist(artist)
+            .setTitle(song?.title ?: "Lumen")
+            .setArtist(ArtistCredit.display(song?.artist))
             .setExtras(Bundle().apply {
                 val provider = HiFiStreams.providerFor(uri.toString()) ?: when (uri.scheme) {
                     "file", "content" -> "Local file"
@@ -1339,7 +1664,7 @@ class AudioPlaybackService : MediaSessionService() {
                 contentLengthBytes?.takeIf { it > 0L }?.let { putLong("stream_content_length_bytes", it) }
             })
         
-        if (songId == viewModel?.currentSong?.value?.id?.toString()) {
+        if (song != null && selectedSong?.sameTrackAs(song) == true) {
             currentArtworkData?.let { metadataBuilder.setArtworkData(it, androidx.media3.common.MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
         }
 
@@ -1347,26 +1672,23 @@ class AudioPlaybackService : MediaSessionService() {
             .setUri(uri)
             .setTag(queueIndex)
             .setCustomCacheKey(cacheKey.takeIf { uri.scheme == "http" || uri.scheme == "https" })
-            .setMediaId(songId) // Stable ID for shuffle-mode resync
+            .setMediaId(song?.id?.toString().orEmpty())
             .setMediaMetadata(metadataBuilder.build())
             .build()
     }
 
-    fun setSongMetadata(songName: String?, albumArt: Bitmap?) {
-        currentSongName = songName ?: "Lumen"
-        val key = viewModel?.currentSong?.value?.getArtworkCacheKey()
-            ?: "$currentSongName:${albumArt?.generationId}"
-        metadataEncodingJob?.cancel()
-        val revision = ++metadataRevision
-        if (albumArt == null || albumArt.isRecycled || albumArt.width <= 0 || albumArt.height <= 0) {
-            currentAlbumArt = null
-            currentArtworkData = null
-            publishSongMetadata()
+    private fun refreshArtwork(song: SongItem) {
+        artworkJob?.cancel()
+        val key = song.getArtworkCacheKey()
+        encodedArtwork.get(key)?.let {
+            publishArtwork(it)
             return
         }
+        publishArtwork(null)
         val generation = playbackRequest.generation
-        metadataEncodingJob = serviceScope.launch {
-            val artwork = encodedArtwork.get(key) ?: withContext(Dispatchers.Default) {
+        artworkJob = serviceScope.launch {
+            val albumArt = LocalArtwork.loadBitmap(applicationContext, song.getArtworkModel(), 256) ?: return@launch
+            val artwork = withContext(Dispatchers.Default) {
                 val safeSource = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && albumArt.config == Bitmap.Config.HARDWARE) {
                     albumArt.copy(Bitmap.Config.ARGB_8888, false)
                 } else albumArt
@@ -1378,54 +1700,48 @@ class AudioPlaybackService : MediaSessionService() {
                 val stream = java.io.ByteArrayOutputStream()
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 85, stream)
                 EncodedArtwork(bitmap, stream.toByteArray())
-            }?.also { encodedArtwork.put(key, it) } ?: return@launch
+            } ?: return@launch
             ensureActive()
-            if (revision != metadataRevision || !playbackRequest.isCurrent(generation)) return@launch
-            currentAlbumArt = artwork.bitmap
-            currentArtworkData = artwork.bytes
-            publishSongMetadata()
+            if (!playbackRequest.isCurrent(generation) || selectedSong?.sameTrackAs(song) != true) return@launch
+            encodedArtwork.put(key, artwork)
+            publishArtwork(artwork)
         }
     }
 
-    private fun publishSongMetadata() {
+    private fun publishArtwork(artwork: EncodedArtwork?) {
+        currentAlbumArt = artwork?.bitmap
+        currentArtworkData = artwork?.bytes
         val item = player.currentMediaItem ?: return
         val index = player.currentMediaItemIndex
-        if (index !in 0 until player.mediaItemCount) return
-        val metadata = item.mediaMetadata.buildUpon().setTitle(currentSongName)
-            .setArtist(viewModel?.currentSong?.value?.artist ?: "Unknown Artist")
+        if (item.mediaId != selection.mediaId || index !in 0 until player.mediaItemCount) return
+        val metadata = item.mediaMetadata.buildUpon()
             .setArtworkUri(null)
             .setArtworkData(currentArtworkData, androidx.media3.common.MediaMetadata.PICTURE_TYPE_FRONT_COVER).build()
-        player.replaceMediaItem(index, item.buildUpon().setMediaMetadata(metadata).build())
+        if (metadata != item.mediaMetadata) player.replaceMediaItem(index, item.buildUpon().setMediaMetadata(metadata).build())
     }
 
-    fun setSongMetadataForSong(song: com.lumen.audio.model.SongItem) {
-        artworkJob?.cancel()
-        val generation = playbackRequest.generation
-        setSongMetadata(song.title, null)
-        val key = song.getArtworkCacheKey()
-        encodedArtwork.get(key)?.let {
-            currentAlbumArt = it.bitmap; currentArtworkData = it.bytes
-            publishSongMetadata()
-            return
-        }
-        val model = song.getArtworkModel()
-        artworkJob = serviceScope.launch {
-            val art = LocalArtwork.loadBitmap(applicationContext, model, 256)
-            ensureActive()
-            if (playbackRequest.isCurrent(generation)) setSongMetadata(song.title, art)
+    private fun publishTrackMetadata() {
+        val item = player.currentMediaItem ?: return
+        val index = player.currentMediaItemIndex
+        if (index !in 0 until player.mediaItemCount || item.mediaId.isNotEmpty() && item.mediaId != selection.mediaId) return
+        val metadata = item.mediaMetadata.buildUpon().setTitle(selection.title).setArtist(selection.artist).build()
+        if (item.mediaId != selection.mediaId || metadata != item.mediaMetadata) {
+            player.replaceMediaItem(index, item.buildUpon().setMediaId(selection.mediaId).setMediaMetadata(metadata).build())
         }
     }
 
-    fun setSongMetadataByUrl(songName: String?, url: String?) {
-        artworkJob?.cancel()
-        setSongMetadata(songName, null)
-        if (url.isNullOrEmpty()) return
-        val generation = playbackRequest.generation
-        artworkJob = serviceScope.launch {
-            val art = LocalArtwork.loadBitmap(applicationContext, url, 256)
-            ensureActive()
-            if (playbackRequest.isCurrent(generation)) setSongMetadata(songName, art)
-        }
+    internal fun updateSelectedMetadata(song: SongItem) {
+        val current = selectedSong?.takeIf(song::sameTrackAs) ?: return
+        selection.select(current.withRecoveredMetadata(song.artist, song.artistId, song.title))
+        publishTrackMetadata()
+    }
+
+    fun setSongMetadataForSong(song: SongItem) {
+        if (selectedSong?.sameTrackAs(song) != true && originalSourceUri != song.contentUri &&
+            !(originalSourceUri?.scheme == "innertube" && originalSourceUri?.host == song.videoId)) return
+        selection.select(song)
+        publishTrackMetadata()
+        refreshArtwork(song)
     }
 
     fun set8DEnabled(enabled: Boolean) {
@@ -1663,12 +1979,18 @@ class AudioPlaybackService : MediaSessionService() {
                     viewModel?.setIsPlaying(false)
                 }
             }
+            val vm = viewModel
+            val live = selectedSong
+            if (vm != null && live != null && vm.currentSong.value?.sameTrackAs(live) != true) {
+                vm.adoptServiceSelection(this)
+            }
             preloadNextSongIntoQueue()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             Log.e(TAG, "Failed to load audio", error)
-            scheduleRecovery(retryable = uri.isRemotePlaybackUri())
+            if (uri.isRemotePlaybackUri()) handleStreamPlaybackFailure()
+            else recoverSource(retryable = false)
         }
     }
 
@@ -1780,6 +2102,7 @@ class AudioPlaybackService : MediaSessionService() {
                 if (serviceDestroyed || !player.isPlaying || player.playbackState != Player.STATE_READY) return
                 val pos = player.currentPosition
                 val dur = player.duration
+                nextPreparationAllowed.value = canPrepareNext()
                 if (evaluateSponsorBlock(pos, dur)) {
                     updateProgressTracking()
                     return
@@ -1839,16 +2162,15 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     fun updateWidgetState(isPlaying: Boolean) {
-        viewModel?.let { vm ->
-            val pos = player.currentPosition.toInt()
-            val dur = player.duration.toInt()
-            LumenWidgetProvider.rememberPlaybackState(vm.currentSong.value, isPlaying, pos, dur)
-            if (!LumenWidgetProvider.hasWidgets(this)) return
-            val lyrics = vm.syncedLyrics.value
-            val index = currentLyricIndex(lyrics?.size ?: 0, pos.toLong()) { lyrics!![it].startTimeMs }
-            widgetProgressGate.contentChanged(pos.toLong(), dur.toLong(), index)
-            LumenWidgetProvider.updateAllWidgets(this, vm.currentSong.value, isPlaying, pos, dur, lyrics?.getOrNull(index)?.content ?: "...")
-        }
+        val song = selectedSong
+        val pos = player.currentPosition.toInt()
+        val dur = player.duration.toInt()
+        LumenWidgetProvider.rememberPlaybackState(song, isPlaying, pos, dur)
+        if (!LumenWidgetProvider.hasWidgets(this)) return
+        val lyrics = viewModel?.takeIf { song != null && it.currentSong.value?.sameTrackAs(song) == true }?.syncedLyrics?.value
+        val index = currentLyricIndex(lyrics?.size ?: 0, pos.toLong()) { lyrics!![it].startTimeMs }
+        widgetProgressGate.contentChanged(pos.toLong(), dur.toLong(), index)
+        LumenWidgetProvider.updateAllWidgets(this, song, isPlaying, pos, dur, lyrics?.getOrNull(index)?.content ?: "...")
     }
 
     private fun setupMediaSession() {
@@ -1915,7 +2237,13 @@ class AudioPlaybackService : MediaSessionService() {
 
         override fun seekToNext() { playNext() }
         override fun seekToPrevious() { playPrevious() }
-        override fun seekToNextMediaItem() { playNext() }
+        override fun seekToNextMediaItem() {
+            val vm = viewModel ?: return
+            val index = vm.getNextSongIndex()
+            val song = vm.songList.value.getOrNull(index)
+            if (song != null && tryAdvanceToQueueIndex(index, song)) return
+            vm.playNextSong(force = true)
+        }
         override fun seekToPreviousMediaItem() { playPrevious() }
         override fun seekTo(positionMs: Long) { seekToPosition(positionMs) }
         override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
@@ -2182,7 +2510,6 @@ class AudioPlaybackService : MediaSessionService() {
         if (manual) vm.commitQueueTransition(index, incoming.currentPosition) else vm.updateSongIndexOnly(index)
         val song = vm.songList.value[index]
         originalSourceUri = song.videoId?.let { "innertube://$it".toUri() } ?: song.contentUri
-        currentSongName = song.title
         AutoMixUiState.mixing.value = false
         fadeProgress = 0f
         vm.setPlaybackReady(true)
@@ -2254,7 +2581,7 @@ class AudioPlaybackService : MediaSessionService() {
 
     private fun advanceFromSponsorOutro(vm: PlayerSharedViewModel) {
         if (vm.sleepAtTrackEnd()) {
-            playNext() // The normal completion path pauses and consumes the sleep timer.
+            vm.playNextSong() // Consume the timer only on automatic completion.
             return
         }
         val repeatCurrent = vm.repeatMode.value == PlayerSharedViewModel.REPEAT_ONE ||
@@ -2281,7 +2608,7 @@ class AudioPlaybackService : MediaSessionService() {
         }
         // Silence the outgoing deck while the normal queue/related-track selection resolves.
         pause()
-        playNext()
+        vm.playNextSong()
     }
 
     private fun applyOutputRoute() {
@@ -2333,31 +2660,43 @@ class AudioPlaybackService : MediaSessionService() {
         .setSpatializationBehavior(if (audioPrefs.getBoolean("dolby_atmos_enabled", true) && !UsbDacManager.bypass)
             C.SPATIALIZATION_BEHAVIOR_AUTO else C.SPATIALIZATION_BEHAVIOR_NEVER).build()
 
-    private fun resolveLocalFileBytes(uri: Uri?): Long? {
-        if (uri == null || (uri.scheme != "file" && uri.scheme != "content")) return null
-        if (lastLocalSizedUri == uri) return lastLocalFileBytes
-        val bytes = when (uri.scheme) {
-            "file" -> uri.path?.let { runCatching { java.io.File(it).length() }.getOrNull()?.takeIf { len -> len > 0L } }
-            "content" -> viewModel?.currentSong?.value?.path?.takeIf { it.isNotBlank() }
-                ?.let { runCatching { java.io.File(it).takeIf(java.io.File::exists)?.length() }.getOrNull()?.takeIf { len -> len > 0L } }
-                ?: runCatching {
-                    contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
-                }.getOrNull()?.takeIf { len -> len > 0L }
-            else -> null
-        }
-        lastLocalSizedUri = uri
-        lastLocalFileBytes = bytes
-        return bytes
-    }
+    private fun resolveLocalFileBytes(uri: Uri?): Long? = uri?.takeIf { it == lastLocalSizedUri }?.let { lastLocalFileBytes }
 
     private fun updateAudioDetails(format: androidx.media3.common.Format? = player.audioFormat) {
         if (!::player.isInitialized || serviceDestroyed) return
         val item = player.currentMediaItem
         val durationMs = player.duration.takeIf { it > 0L } ?: viewModel?.currentSong?.value?.duration?.takeIf { it > 0L } ?: 0L
-        val localBytes = resolveLocalFileBytes(item?.localConfiguration?.uri)
+        val uri = item?.localConfiguration?.uri
+        val localBytes = resolveLocalFileBytes(uri)
+        if (uri != null && (uri.scheme == "file" || uri.scheme == "content") &&
+            lastLocalSizedUri != uri && localSizeProbeUri != uri && lastLocalProbeAttemptUri != uri) {
+            localSizeProbeJob?.cancel()
+            localSizeProbeUri = uri
+            lastLocalProbeAttemptUri = uri
+            val mediaId = item.mediaId
+            localSizeProbeJob = serviceScope.launch(Dispatchers.IO) {
+                val bytes = probeLocalFileBytes(uri)
+                withContext(Dispatchers.Main.immediate) {
+                    if (player.currentMediaItem?.mediaId == mediaId && player.currentMediaItem?.localConfiguration?.uri == uri) {
+                        lastLocalSizedUri = uri
+                        lastLocalFileBytes = bytes
+                        localSizeProbeUri = null
+                        updateAudioDetails(format)
+                    }
+                }
+            }
+        }
         UsbDacManager.source(item, format, durationMs, localBytes)
         spatialRouting.update(audioPrefs.getBoolean("dolby_atmos_enabled", true), UsbDacManager.bypass,
             player.audioSessionId, format)
+    }
+
+    private fun probeLocalFileBytes(uri: Uri): Long? = when (uri.scheme) {
+        "file" -> uri.path?.let { runCatching { java.io.File(it).length() }.getOrNull()?.takeIf { len -> len > 0L } }
+        "content" -> viewModel?.currentSong?.value?.path?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { java.io.File(it).takeIf(java.io.File::exists)?.length() }.getOrNull()?.takeIf { len -> len > 0L } }
+            ?: runCatching { contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } }.getOrNull()?.takeIf { it > 0L }
+        else -> null
     }
 
     private fun updateMixPlan(position: Long, duration: Long): AutoMixPlan? {
@@ -2426,6 +2765,9 @@ class AudioPlaybackService : MediaSessionService() {
                 nextPlayer?.setAudioAttributes(attributes, false)
                 updateAudioDetails()
             }
+            if (key == null || key == "autoplay_enabled" || key == "offline_only_mode") {
+                viewModel?.refreshAutoplay()
+            }
             if (key == null || key == "skip_silence_enabled") updateSkipSilence()
             if (key == null || key == PlaybackQolPreferences.KEY_SPONSOR_BLOCK_SHOW_TOAST) {
                 showSponsorBlockToast = playbackQol.sponsorBlockShowToast
@@ -2484,12 +2826,12 @@ class AudioPlaybackService : MediaSessionService() {
             actionFactory: androidx.media3.session.MediaNotification.ActionFactory
         ): IntArray {
             val isPlaying = playbackRequest.playWhenReady
-            Log.d(TAG, "Notification update: isPlaying=$isPlaying, song=$currentSongName")
+            Log.d(TAG, "Notification update: isPlaying=$isPlaying, song=${selection.title}")
             
             // Explicitly set channel and properties to match Java example exactly
             notificationBuilder.setSmallIcon(R.drawable.ic_music_note)
-            notificationBuilder.setContentTitle(currentSongName)
-            notificationBuilder.setContentText(if (is8DEnabled) "🎧 8D Audio" else "Normal Playback")
+            notificationBuilder.setContentTitle(selection.title)
+            notificationBuilder.setContentText(selection.artist)
             notificationBuilder.setSubText("Lumen")
             notificationBuilder.setChannelId("audio_playback_channel")
             notificationBuilder.setOngoing(isPlaying)
@@ -2546,21 +2888,19 @@ class AudioPlaybackService : MediaSessionService() {
         val prefs = getSharedPreferences(com.lumen.audio.ui.SettingsViewModel.PREFS_NAME, MODE_PRIVATE)
         val enabledKey = com.lumen.audio.ui.SettingsViewModel.KEY_VOLUME_NORMALIZATION_ENABLED
         val targetKey = com.lumen.audio.ui.SettingsViewModel.KEY_TARGET_LUFS
-        currentBaseVolume = 1.0f
-        applyCurrentBaseVolume()
-        if (UsbDacManager.bypass || UsbDacManager.settings?.fixedVolume == true && UsbDacManager.device != null || !prefs.getBoolean(enabledKey, false)) return
-        val targetLufs = prefs.getFloat(targetKey, -14f)
-        val song = viewModel?.currentSong?.value ?: return
-        val generation = playbackRequest.generation
-        song.lufs?.let {
-            applyLufsGain(it, targetLufs)
-            return
-        }
         normalizationJob = serviceScope.launch {
             try {
+                currentBaseVolume = 1.0f
+                applyCurrentBaseVolume()
+                if (UsbDacManager.bypass || UsbDacManager.settings?.fixedVolume == true && UsbDacManager.device != null ||
+                    !prefs.getBoolean(enabledKey, false)) return@launch
+                val targetLufs = prefs.getFloat(targetKey, -14f)
+                val song = viewModel?.currentSong?.value ?: return@launch
+                val generation = playbackRequest.generation
+                song.lufs?.let { applyLufsGain(it, targetLufs); return@launch }
                 val measured = if (!song.videoId.isNullOrEmpty()) {
                     // Loudness metadata must not compete with initial audio buffering.
-                    while (!canPrepareNext()) delay(500L)
+                    while (!canPrepareNext()) nextPreparationAllowed.first { it || canPrepareNext() }
                     val loudnessDb = kotlinx.coroutines.withTimeoutOrNull(5_000L) {
                         withContext(Dispatchers.IO) { YouTubeMusic.getLoudnessDb(song.videoId!!).getOrNull() }
                     }

@@ -16,19 +16,28 @@ class YouLyPlusProvider internal constructor(private val request: (HttpUrl) -> M
     override fun getPriority(): Int = 10
     override fun search(track: TrackMetadata): LyricsResult? {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
-        for (mirror in MIRRORS) {
+        val unavailable = mutableSetOf<String>()
+        for (path in listOf("v1/ttml/get", "v2/lyrics/get", "v1/lyrics/get")) for (mirror in MIRRORS) {
+            if (mirror in unavailable) continue
             if (Thread.currentThread().isInterrupted || System.nanoTime() >= deadline) return null
-            val url = (mirror + "v1/lyrics/get").toHttpUrl().newBuilder()
+            val url = (mirror + path).toHttpUrl().newBuilder()
                 .addQueryParameter("title", track.cleanedTitle)
                 .addQueryParameter("artist", track.cleanedArtist)
-                .addQueryParameter("album", track.album)
-                .addQueryParameter("duration", (track.durationMs / 1000.0).toString()).build()
+                .apply {
+                    if (track.album.isNotBlank()) addQueryParameter("album", track.album)
+                    if (track.durationMs > 0) addQueryParameter("duration", (track.durationMs / 1000).toString())
+                }.build()
             try {
                 val response = request(url)
-                if (response.code in 500..599) continue
-                return if (response.code in 200..299) response.body?.let { parsePayload(it, track) } else null
+                when (response.code) {
+                    404, 405 -> continue
+                    in 500..599 -> unavailable.add(mirror)
+                    in 200..299 -> response.body?.let { parsePayload(it, track) }?.let { return it }
+                    else -> return null
+                }
             } catch (_: IOException) {
                 if (Thread.currentThread().isInterrupted) return null
+                unavailable.add(mirror)
             }
         }
         return null
@@ -36,7 +45,8 @@ class YouLyPlusProvider internal constructor(private val request: (HttpUrl) -> M
     fun parsePayload(raw: String, track: TrackMetadata = TrackMetadata()): LyricsResult? = PublicLyricsPayload.parse(raw, getName(), track)
     companion object {
         internal val MIRRORS = listOf("https://lyricsplus.prjktla.workers.dev/", "https://lyricsplus.atomix.one/",
-            "https://lyricsplus.binimum.org/", "https://lyricsplus.prjktla.my.id/")
+            "https://lyricsplus.binimum.org/", "https://lyricsplus.prjktla.my.id/",
+            "https://mlc.kouzu.in/", "https://lyricsplus-seven.vercel.app/")
         private fun fetch(url: HttpUrl): MirrorResponse {
             val call = SharedHttpClients.api.newCall(Request.Builder().url(url).build())
             call.timeout().timeout(900, TimeUnit.MILLISECONDS)

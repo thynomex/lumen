@@ -1,6 +1,10 @@
 package com.lumen.audio.ui.components
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.material3.Surface
 import com.lumen.audio.util.tvFocusHighlight
 import android.graphics.RenderEffect
@@ -67,6 +71,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -91,11 +96,12 @@ fun Modifier.glassSurface(
     shape: Shape = RoundedCornerShape(GlassTokens.CardRadius),
     style: GlassStyle = GlassTokens.Chrome,
     quality: GlassQuality = GlassQuality.Balanced,
-    isDark: Boolean = true
+    isDark: Boolean = true,
+    tint: Color = Color.Transparent
 ): Modifier = drawWithCache {
     val outline = shape.createOutline(size, layoutDirection, this)
     val contentClip = Path().apply { addOutline(outline) }
-    val surface = style.surfaceColor(quality, isDark)
+    val surface = tint.compositeOver(style.surfaceColor(quality, isDark))
     val highlightAlpha = if (isDark) style.darkHighlightAlpha else style.lightHighlightAlpha
     val highlight = if (quality != GlassQuality.Off && style.borderWidth > 0.dp) {
         Brush.verticalGradient(
@@ -192,6 +198,12 @@ fun GlassCard(
 data class GlassNavDestination(val route: String, val label: String, @param:DrawableRes val iconResId: Int)
 
 object GlassNavigationDefaults {
+    fun isFloating(style: String?, glassQuality: String?): Boolean = when (style) {
+        "docked" -> false
+        "floating" -> true
+        else -> glassQuality != "off"
+    }
+
     val destinations: List<GlassNavDestination> = listOf(
         GlassNavDestination("explore", "Explore", R.drawable.ic_explore),
         GlassNavDestination("library", "Library", R.drawable.ic_library_music),
@@ -227,6 +239,7 @@ fun GlassFloatingNavBar(
     slideDistancePx: Float? = null,
     reduceMotionPref: Boolean = false,
     optics: Modifier = Modifier,
+    scrollToTop: Boolean = false,
     onSearchClick: (() -> Unit)? = null
 ) {
     if (destinations.isEmpty()) return
@@ -239,7 +252,7 @@ fun GlassFloatingNavBar(
     val pillFillColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDark) 0.86f else 0.90f)
     val pillBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.45f else 0.35f)
     val surfaceBase = MaterialTheme.colorScheme.surfaceContainerHigh
-    val navChromeBackground = when (quality) {
+    val navChromeBackground = remember(quality, surfaceBase, isDark) { when (quality) {
         GlassQuality.Off -> androidx.compose.ui.graphics.SolidColor(surfaceBase)
         GlassQuality.Balanced -> androidx.compose.ui.graphics.SolidColor(
             surfaceBase.copy(alpha = if (isDark) 0.56f else 0.68f)
@@ -259,11 +272,13 @@ fun GlassFloatingNavBar(
                 )
             }
         )
-    }
+    } }
+    val outlineVariant = MaterialTheme.colorScheme.outlineVariant
+    val primaryColor = MaterialTheme.colorScheme.primary
     val navChromeBorderWidth = if (quality == GlassQuality.LiquidGlass) 1.35.dp else 1.dp
-    val navChromeBorderBrush = when (quality) {
+    val navChromeBorderBrush = remember(quality, isDark, outlineVariant, primaryColor) { when (quality) {
         GlassQuality.Off -> androidx.compose.ui.graphics.SolidColor(
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+            outlineVariant.copy(alpha = 0.45f)
         )
         GlassQuality.Balanced -> androidx.compose.ui.graphics.SolidColor(
             Color.White.copy(alpha = if (isDark) 0.16f else 0.38f)
@@ -271,12 +286,12 @@ fun GlassFloatingNavBar(
         GlassQuality.LiquidGlass -> Brush.linearGradient(
             colors = listOf(
                 Color.White.copy(alpha = if (isDark) 0.68f else 0.90f),
-                MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.34f else 0.28f),
+                primaryColor.copy(alpha = if (isDark) 0.34f else 0.28f),
                 Color.White.copy(alpha = if (isDark) 0.14f else 0.32f),
                 Color.White.copy(alpha = if (isDark) 0.52f else 0.78f)
             )
         )
-    }
+    } }
     val fabTint = when (quality) {
         GlassQuality.Off -> surfaceBase
         GlassQuality.Balanced -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDark) 0.42f else 0.52f)
@@ -343,7 +358,7 @@ fun GlassFloatingNavBar(
                                     role = Role.Tab,
                                     onClick = { onNavigate(destination.route) }
                                 )
-                                .animateContentSize()
+                                .then(if (reduceMotionPref) Modifier else Modifier.animateContentSize())
                                 .padding(horizontal = if (selected && showLabels) 16.dp else 14.dp),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
@@ -356,8 +371,8 @@ fun GlassFloatingNavBar(
                             )
                             AnimatedVisibility(
                                 visible = selected && showLabels,
-                                enter = fadeIn() + expandHorizontally(),
-                                exit = fadeOut() + shrinkHorizontally()
+                                enter = if (reduceMotionPref) EnterTransition.None else fadeIn() + expandHorizontally(),
+                                exit = if (reduceMotionPref) ExitTransition.None else fadeOut() + shrinkHorizontally()
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Spacer(Modifier.width(8.dp))
@@ -389,8 +404,8 @@ fun GlassFloatingNavBar(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = androidx.compose.material.icons.Icons.Rounded.Search,
-                            contentDescription = "Search",
+                            imageVector = if (scrollToTop) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.Search,
+                            contentDescription = if (scrollToTop) "Scroll to top" else "Search",
                             tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(24.dp)
                         )

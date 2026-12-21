@@ -1,5 +1,6 @@
 package com.lumen.audio.ui.explore
 
+import com.lumen.audio.model.ArtistCredit
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -382,7 +383,7 @@ fun AccountSettingsSection(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = song.artist,
+                                    text = ArtistCredit.display(song.artist),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,

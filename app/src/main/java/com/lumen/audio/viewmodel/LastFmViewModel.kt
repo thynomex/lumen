@@ -42,6 +42,9 @@ class LastFmViewModel(application: Application) : AndroidViewModel(application) 
     fun loginWithSessionKey(sessionKey: String) = viewModelScope.launch { repository.loginWithSessionKey(sessionKey) }
     fun flushPendingScrobbles() = viewModelScope.launch { repository.flushPendingScrobbles() }
     fun refreshAll() = viewModelScope.launch { repository.refreshAll() }
+    fun setLoved(track: com.lumen.audio.data.lastfm.LastFmTrack, value: Boolean) =
+        viewModelScope.launch { repository.setLoved(track, value) }
+
     fun refreshLovedTracks() = viewModelScope.launch { repository.refreshLovedTracks() }
     fun refreshRecentTracks() = viewModelScope.launch { repository.refreshRecentTracks() }
     fun refreshTopTracks() = viewModelScope.launch { repository.refreshTopTracks() }

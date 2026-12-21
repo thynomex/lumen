@@ -1,6 +1,8 @@
 package com.lumen.audio.data.lyrics
 
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.res.Configuration
 import com.atilika.kuromoji.TokenizerBase
 import com.atilika.kuromoji.util.ResourceResolver
 import kotlinx.coroutines.Dispatchers
@@ -46,20 +48,43 @@ object JapaneseLanguagePackManager {
     private var applicationContext: Context? = null
 
     @Volatile
+    private var trimCallbackRegistered = false
+
+    @Volatile
     private var cachedTokenizer: TokenizerBase? = null
 
     @Volatile
     private var bundledTokenizerChecked = false
 
     fun initialize(context: Context) {
-        applicationContext = context.applicationContext
-        val pack = packFile(context)
+        val app = context.applicationContext
+        applicationContext = app
+        if (!trimCallbackRegistered) synchronized(tokenizerLock) {
+            if (!trimCallbackRegistered) {
+                app.registerComponentCallbacks(object : ComponentCallbacks2 {
+                    override fun onConfigurationChanged(newConfig: Configuration) = Unit
+                    override fun onLowMemory() = clearCachedTokenizer()
+                    override fun onTrimMemory(level: Int) {
+                        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) clearCachedTokenizer()
+                    }
+                })
+                trimCallbackRegistered = true
+            }
+        }
+        val pack = packFile(app)
         if (pack.isFile) {
             mutableState.value = JapaneseLanguagePackState.Installed(pack.length())
         } else if (hasBundledDictionary()) {
             mutableState.value = JapaneseLanguagePackState.Installed(0L)
         } else {
             mutableState.value = JapaneseLanguagePackState.NotInstalled
+        }
+    }
+
+    private fun clearCachedTokenizer() {
+        synchronized(tokenizerLock) {
+            cachedTokenizer = null
+            bundledTokenizerChecked = false
         }
     }
 

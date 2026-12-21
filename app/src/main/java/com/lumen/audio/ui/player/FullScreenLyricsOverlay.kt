@@ -1,8 +1,8 @@
 package com.lumen.audio.ui.player
 
+import com.lumen.audio.model.ArtistCredit
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -10,10 +10,9 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -53,6 +52,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
@@ -64,16 +64,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import com.lumen.audio.data.lyrics.LyricsOffsetStore
+import com.lumen.audio.data.lyrics.LyricsFileFormat
+import com.lumen.audio.data.lyrics.LrcParser
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.runtime.rememberCoroutineScope
@@ -83,11 +83,6 @@ import com.lumen.audio.data.lyrics.MetadataRepair
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.CancellationException
-import coil.imageLoader
-import coil.request.ImageRequest
-import coil.request.SuccessResult
-import androidx.core.graphics.drawable.toBitmap
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -106,11 +101,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -121,65 +113,7 @@ import com.lumen.audio.R
 import com.lumen.audio.data.lyrics.LyricLine
 import com.lumen.audio.data.lyrics.LyricsResult
 import com.lumen.audio.model.SongItem
-import kotlin.math.hypot
 import kotlin.math.max
-
-/** Reuse reveal geometry and read animation state in the draw phase. */
-private fun Modifier.circularRevealFrom(
-    progressProvider: () -> Float,
-    centerProvider: () -> Offset?
-): Modifier = this.drawWithCache {
-    val path = Path()
-    var lastCenter: Offset? = null
-    var maxRadius = 0f
-    var lastRadius = Float.NaN
-    onDrawWithContent {
-        val progress = progressProvider()
-        val normalizedProgress = progress.coerceIn(0f, 1f)
-        if (normalizedProgress <= 0f) return@onDrawWithContent
-        if (normalizedProgress >= 0.999f) {
-            drawContent()
-            return@onDrawWithContent
-        }
-
-        val fallbackCenter = Offset(size.width * 0.9f, size.height * 0.72f)
-        val revealCenter = centerProvider() ?: fallbackCenter
-
-        if (lastCenter != revealCenter) {
-            maxRadius = max(
-                max(
-                    hypot(revealCenter.x.toDouble(), revealCenter.y.toDouble()),
-                    hypot((size.width - revealCenter.x).toDouble(), revealCenter.y.toDouble())
-                ),
-                max(
-                    hypot(revealCenter.x.toDouble(), (size.height - revealCenter.y).toDouble()),
-                    hypot((size.width - revealCenter.x).toDouble(), (size.height - revealCenter.y).toDouble())
-                )
-            ).toFloat()
-            lastCenter = revealCenter
-            lastRadius = Float.NaN
-        }
-
-        val radius = maxRadius * normalizedProgress
-        
-        if (lastRadius != radius) {
-            path.reset()
-            path.addOval(
-                Rect(
-                    left = revealCenter.x - radius,
-                    top = revealCenter.y - radius,
-                    right = revealCenter.x + radius,
-                    bottom = revealCenter.y + radius
-                )
-            )
-            lastRadius = radius
-        }
-
-        clipPath(path) {
-            this@onDrawWithContent.drawContent()
-        }
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -193,7 +127,7 @@ internal fun FullScreenLyricsOverlay(
     contentReady: Boolean,
     backgroundBrush: Brush,
     revealProgressProvider: () -> Float,
-    revealCenterProvider: () -> Offset?,
+    transportControls: @Composable (resetTimer: () -> Unit) -> Unit,
     contentColor: Color,
     contentSecondary: Color,
     dynamicAccentColor: Color,
@@ -206,36 +140,39 @@ internal fun FullScreenLyricsOverlay(
     modifier: Modifier = Modifier,
     trackKey: String? = null,
     romanizationEnabled: Boolean = false,
-    duration: Int = 0,
-    isPlaying: Boolean = false,
-    seekbarStyle: SeekbarStyle = SeekbarStyle.WAVY,
-    isDark: Boolean = true,
-    onClose: (() -> Unit)? = null,
-    onPlayPauseClick: (() -> Unit)? = null,
-    onPreviousClick: (() -> Unit)? = null,
-    onNextClick: (() -> Unit)? = null,
-    codecBadgeLabel: String? = null,
-    codecBitrateDetail: String = "128 kbps",
-    onCodecBadgeClick: (() -> Unit)? = null
+    onClose: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val qol = rememberLyricsQolState(context)
     val showRomanization = romanizationEnabled || qol.romanizationEnabled
-    val scope = rememberCoroutineScope()
     val resolvedKey = remember(trackKey, currentSong) {
         currentSong?.let { MetadataRepair().repair(it.title, it.artist, null, it.duration, it.path, it.videoId).getCacheKey() } ?: trackKey
     }
     var showEditor by remember(resolvedKey) { mutableStateOf(false) }
     var shareMode by remember(resolvedKey) { mutableStateOf(false) }
-    var shareFormat by remember { mutableStateOf(LyricShareCardRenderer.Format.PORTRAIT) }
     var selectedLines by remember(resolvedKey, syncedLyrics, plainLyrics) { mutableStateOf(emptySet<Int>()) }
-    var sharing by remember(resolvedKey) { mutableStateOf(false) }
-    var shareError by remember(resolvedKey) { mutableStateOf<String?>(null) }
-    val quoteLines = remember(syncedLyrics, plainLyrics) { syncedLyrics?.map { it.content } ?: plainLyrics.orEmpty().lines() }
-    fun selectLine(index: Int) {
-        selectedLines = if (index in selectedLines) selectedLines - index
-            else if (selectedLines.size < 5 && quoteLines.getOrNull(index)?.isNotBlank() == true) selectedLines + index else selectedLines
+    val quoteLines = remember(syncedLyrics, plainLyrics) {
+        syncedLyrics?.takeIf { it.isNotEmpty() }?.map { if (it.isInterlude) "" else it.content }
+            ?: plainLyrics.orEmpty().lines()
     }
+    fun selectLine(index: Int) {
+        if (index in selectedLines) {
+            selectedLines = selectedLines - index
+            return
+        }
+        val requested = selectedLines + index
+        if (LyricShareCardRenderer.canSelect(quoteLines, requested)) {
+            shareMode = true
+            selectedLines = requested
+        } else {
+            com.lumen.audio.ui.SnackbarController.showMessage("Select up to 12 lines and 450 characters")
+        }
+    }
+    fun leaveShareMode() {
+        shareMode = false
+        selectedLines = emptySet()
+    }
+    androidx.activity.compose.BackHandler(enabled = shareMode, onBack = ::leaveShareMode)
     var controlsVisible by remember { mutableStateOf(true) }
     val handler = remember { Handler(Looper.getMainLooper()) }
     val hideControls = remember { Runnable { controlsVisible = false } }
@@ -261,10 +198,7 @@ internal fun FullScreenLyricsOverlay(
 
     Box(
         modifier = modifier
-            .circularRevealFrom(
-                progressProvider = revealProgressProvider,
-                centerProvider = revealCenterProvider
-            )
+            .graphicsLayer { alpha = revealProgressProvider().coerceIn(0f, 1f) }
             .background(backgroundBrush)
             .spicyDynamicBackdrop(
                 accentColor = dynamicAccentColor,
@@ -298,7 +232,7 @@ internal fun FullScreenLyricsOverlay(
                     .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
             )
             .navigationBarsPadding()
-            .padding(vertical = 12.dp)
+            .padding(top = 24.dp, bottom = 12.dp)
     ) {
         val toggleRomanization = {
             resetTimer()
@@ -315,12 +249,12 @@ internal fun FullScreenLyricsOverlay(
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // Left-aligned Title + Artist header beside the flying 44.dp ArtworkPager thumbnail (tap thumbnail to exit lyrics)
+            // Left-aligned Title + Artist header beside the flying 48.dp ArtworkPager thumbnail (tap thumbnail to exit lyrics)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 56.dp)
-                    .padding(horizontal = 20.dp),
+                    .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
@@ -341,6 +275,11 @@ internal fun FullScreenLyricsOverlay(
                     horizontalAlignment = Alignment.Start,
                     modifier = Modifier
                         .weight(1f)
+                        .graphicsLayer {
+                            val progress = revealProgressProvider().coerceIn(0f, 1f)
+                            alpha = progress
+                            translationX = -12.dp.toPx() * (1f - progress)
+                        }
                         .padding(end = 8.dp)
                 ) {
                     Text(
@@ -351,8 +290,9 @@ internal fun FullScreenLyricsOverlay(
                         maxLines = 1,
                         modifier = Modifier.basicMarqueeWithFadedEdges(edgeWidth = 6.dp)
                     )
+                    Spacer(Modifier.height(2.dp))
                     Text(
-                        text = currentSong?.artist ?: "Unknown Artist",
+                        text = ArtistCredit.display(currentSong?.artist),
                         style = MaterialTheme.typography.bodyMedium,
                         color = contentSecondary,
                         maxLines = 1,
@@ -380,7 +320,13 @@ internal fun FullScreenLyricsOverlay(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
+                    .weight(1f)
+                    .graphicsLayer {
+                        val progress = revealProgressProvider().coerceIn(0f, 1f)
+                        translationY = 24.dp.toPx() * (1f - progress)
+                        scaleX = 0.96f + 0.04f * progress
+                        scaleY = scaleX
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 when {
@@ -405,7 +351,8 @@ internal fun FullScreenLyricsOverlay(
                             onToggleRomanizationDisplay = toggleRomanizationDisplay,
                             selectionMode = shareMode,
                             selectedLineIndices = selectedLines,
-                            onLineSelected = ::selectLine
+                            onLineSelected = ::selectLine,
+                            onLineLongPress = ::selectLine
                         )
                     }
 
@@ -425,12 +372,11 @@ internal fun FullScreenLyricsOverlay(
                                                 .clickable { selectLine(index) }.padding(vertical = 10.dp))
                                     }
                                 } else {
-                                    val plainRows by androidx.compose.runtime.produceState(plainLyrics.lines().map { it to (null as String?) }, plainLyrics, qol) {
+                                    val plainRows by androidx.compose.runtime.produceState(plainLyrics.lines().map { it to (null as String?) }, plainLyrics, qol, showRomanization) {
                                         value = withContext(Dispatchers.Default) { plainLyrics.lines().map { rawLine ->
-                                            val rom = com.lumen.audio.data.lyrics.LyricsRomanizer.romanize(
-                                                rawLine,
-                                                qol.copy(romanizationEnabled = true)
-                                            ).trim()
+                                            val rom = if (showRomanization) com.lumen.audio.data.lyrics.LyricsRomanizer.romanize(
+                                                rawLine, qol.copy(romanizationEnabled = true)
+                                            ).trim() else ""
                                             val distinct = rom.takeIf {
                                                 it.isNotEmpty() &&
                                                     com.lumen.audio.data.lyrics.LyricsRomanizer.bare(it) !=
@@ -439,7 +385,11 @@ internal fun FullScreenLyricsOverlay(
                                             rawLine to distinct
                                         } }
                                     }
-                                    plainRows.forEach { (orig, rom) ->
+                                    plainRows.forEachIndexed { index, (orig, rom) ->
+                                        val lineGesture = Modifier.combinedClickable(
+                                            onClick = { resetTimer() }, onLongClickLabel = "Share lyric",
+                                            onLongClick = { selectLine(index) }
+                                        )
                                         if (orig.isBlank()) {
                                             Spacer(modifier = Modifier.height(14.dp))
                                         } else if (showRomanization && qol.romanizationDisplay == com.lumen.audio.data.lyrics.RomanizationDisplayMode.REPLACE && rom != null) {
@@ -447,14 +397,14 @@ internal fun FullScreenLyricsOverlay(
                                                 text = rom,
                                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                                 color = contentColor.copy(alpha = 0.9f),
-                                                modifier = Modifier.padding(vertical = 4.dp)
+                                                modifier = lineGesture.padding(vertical = 4.dp)
                                             )
                                         } else {
                                             Text(
                                                 text = orig,
                                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                                 color = contentColor.copy(alpha = 0.9f),
-                                                modifier = Modifier.padding(top = 4.dp)
+                                                modifier = lineGesture.padding(top = 4.dp)
                                             )
                                             if (showRomanization && rom != null) {
                                                 Text(
@@ -500,62 +450,23 @@ internal fun FullScreenLyricsOverlay(
                 }
             }
 
-            if (!shareMode && onPlayPauseClick != null) {
-                LyricsBottomTransportBar(
-                    currentPositionProvider = currentPositionProvider,
-                    duration = duration,
-                    isPlaying = isPlaying,
-                    seekbarStyle = seekbarStyle,
-                    isDark = isDark,
-                    onSeekTo = { pos -> resetTimer(); onSeekTo(pos) },
-                    onPreviousClick = { resetTimer(); onPreviousClick?.invoke() },
-                    onPlayPauseClick = { resetTimer(); onPlayPauseClick() },
-                    onNextClick = { resetTimer(); onNextClick?.invoke() },
-                    codecBadgeLabel = codecBadgeLabel,
-                    codecBitrateDetail = codecBitrateDetail,
-                    onCodecBadgeClick = onCodecBadgeClick,
-                    contentColor = contentColor,
-                    contentSecondary = contentSecondary,
-                    dynamicAccentColor = dynamicAccentColor
+            AnimatedVisibility(
+                visible = !shareMode && effectiveControlsVisible,
+                enter = fadeIn(tween(260)) + androidx.compose.animation.expandVertically(
+                    animationSpec = tween(260), expandFrom = Alignment.Bottom
+                ),
+                exit = fadeOut(tween(260)) + androidx.compose.animation.shrinkVertically(
+                    animationSpec = tween(260), shrinkTowards = Alignment.Bottom
                 )
+            ) {
+                transportControls(resetTimer)
             }
 
             if (shareMode) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    LyricShareCardRenderer.Format.entries.forEach { format ->
-                        androidx.compose.material3.FilterChip(selected = format == shareFormat, onClick = { shareFormat = format }, label = { Text(format.label) })
-                    }
+                val lines = remember(quoteLines, selectedLines) {
+                    if (selectedLines.isEmpty()) emptyList() else LyricShareCardRenderer.selectedLines(quoteLines, selectedLines)
                 }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    androidx.compose.material3.TextButton(onClick = { shareMode = false; selectedLines = emptySet() }) { Text("Cancel") }
-                    androidx.compose.material3.Button(enabled = selectedLines.isNotEmpty() && !sharing, onClick = {
-                        val lines = LyricShareCardRenderer.selectedLines(quoteLines, selectedLines)
-                        sharing = true; shareError = null
-                        scope.launch {
-                            try {
-                                val artwork = withContext(Dispatchers.IO) {
-                                    currentSong?.let { song ->
-                                        val request = ImageRequest.Builder(context).data(song.getArtworkModel()).size(512).allowHardware(false).networkCachePolicy(coil.request.CachePolicy.DISABLED).build()
-                                        (context.imageLoader.execute(request) as? SuccessResult)?.drawable?.toBitmap()?.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
-                                    }
-                                }
-                                try {
-                                    val png = LyricShareCardRenderer.render(currentSong?.title.orEmpty(), currentSong?.artist.orEmpty(), lines, dynamicAccentColor.toArgb(), artwork, shareFormat)
-                                    LyricShareCardRenderer.share(context, png)
-                                } finally { artwork?.recycle() }
-                            } catch (cancelled: CancellationException) { throw cancelled }
-                            catch (_: Exception) { shareError = "Could not share card. Try again." }
-                            finally { sharing = false }
-                        }
-                    }) { Text(if (sharing) "Rendering..." else "Share Card (" + selectedLines.size + "/5)") }
-                }
-                shareError?.let { Text(it, color = contentColor, modifier = Modifier.padding(horizontal = 20.dp)) }
+                LyricShareControls(currentSong, lines, dynamicAccentColor, contentColor, ::leaveShareMode)
             }
             if (showEditor && resolvedKey != null) {
                 CustomLyricsEditorSheet(resolvedKey, providerResults[selectedProvider]?.syncedLyrics ?: syncedLyrics?.filterNot { it.isInterlude }?.joinToString("\n") {
@@ -785,6 +696,8 @@ internal fun FullScreenLyricsOverlay(
                                                 "[%02d:%02d.%03d]".format(java.util.Locale.ROOT, time / 60000, time / 1000 % 60, time % 1000) + it.content
                                             }
                                             ?: plainLyrics.orEmpty(),
+                                        hasSyncedLyrics = providerResults[selectedProvider]?.isSynced
+                                            ?: !syncedLyrics.isNullOrEmpty(),
                                         hasQuoteLines = quoteLines.any { it.isNotBlank() },
                                         contentColor = contentColor,
                                         contentSecondary = contentSecondary,
@@ -809,6 +722,7 @@ private fun LyricsManageTabContent(
     currentSong: SongItem?,
     resolvedKey: String?,
     exportableLyrics: String,
+    hasSyncedLyrics: Boolean,
     hasQuoteLines: Boolean,
     contentColor: Color,
     contentSecondary: Color,
@@ -822,6 +736,9 @@ private fun LyricsManageTabContent(
     val scope = rememberCoroutineScope()
     val prefs = remember(context) { context.getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE) }
     val storage = remember(context) { com.lumen.audio.data.lyrics.CustomLyricsStorage.getInstance(context) }
+    val exportOptions = remember(hasSyncedLyrics) { LyricsFileFormat.exportOptions(hasSyncedLyrics) }
+    var showExportPicker by remember { mutableStateOf(false) }
+    var pendingExport by remember { mutableStateOf<Pair<LyricsFileFormat, String>?>(null) }
 
     // Ensure stable Better Lyrics identity alias + Key ID exist for copy/export/import
     var identityAlias by remember {
@@ -881,21 +798,28 @@ private fun LyricsManageTabContent(
     }
 
     val exportLyricsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-        if (uri != null && exportableLyrics.isNotBlank()) {
+        val request = pendingExport
+        if (uri != null && request != null) {
             onInteraction()
             scope.launch {
                 val ok = withContext(Dispatchers.IO) {
                     runCatching {
-                        context.contentResolver.openOutputStream(uri, "wt")?.bufferedWriter()?.use {
-                            it.write(exportableLyrics)
+                        val encoded = withContext(Dispatchers.Default) {
+                            request.first.encode(request.second, LrcParser.parseWithTiming(request.second))
                         }
+                        context.contentResolver.openOutputStream(uri, "wt")?.bufferedWriter()?.use {
+                            it.write(encoded)
+                        } ?: return@runCatching false
                         true
                     }.getOrDefault(false)
                 }
                 com.lumen.audio.ui.SnackbarController.showMessage(
                     if (ok) "Lyrics exported" else "Could not export lyrics"
                 )
+                pendingExport = null
             }
+        } else {
+            pendingExport = null
         }
     }
 
@@ -984,8 +908,7 @@ private fun LyricsManageTabContent(
             Surface(
                 onClick = {
                     onInteraction()
-                    val safeName = (currentSong?.title ?: "lyrics").replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                    exportLyricsLauncher.launch("$safeName.lrc")
+                    showExportPicker = true
                 },
                 enabled = exportableLyrics.isNotBlank(),
                 shape = CircleShape,
@@ -1001,6 +924,34 @@ private fun LyricsManageTabContent(
                     Text("Export", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = contentColor)
                 }
             }
+        }
+
+        if (showExportPicker) {
+            AlertDialog(
+                onDismissRequest = { showExportPicker = false },
+                title = { Text("Export lyrics") },
+                text = {
+                    Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                        exportOptions.forEach { format ->
+                            TextButton(
+                                onClick = {
+                                    showExportPicker = false
+                                    pendingExport = format to exportableLyrics
+                                    val safeName = (currentSong?.title ?: "lyrics")
+                                        .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                                    exportLyricsLauncher.launch("$safeName.${format.extension}")
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("${format.label}  (.${format.extension})", modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showExportPicker = false }) { Text("Cancel") }
+                }
+            )
         }
 
         // Full-width accent Edit Lyrics CTA
@@ -1294,158 +1245,6 @@ private fun LyricsManageTabContent(
                 androidx.compose.material3.TextButton(onClick = { showPasteJwtDialog = false }) { Text("Cancel") }
             }
         )
-    }
-}
-
-@Composable
-private fun LyricsBottomTransportBar(
-    currentPositionProvider: () -> Int,
-    duration: Int,
-    isPlaying: Boolean,
-    seekbarStyle: SeekbarStyle,
-    isDark: Boolean,
-    onSeekTo: (Int) -> Unit,
-    onPreviousClick: () -> Unit,
-    onPlayPauseClick: () -> Unit,
-    onNextClick: () -> Unit,
-    codecBadgeLabel: String?,
-    codecBitrateDetail: String,
-    onCodecBadgeClick: (() -> Unit)?,
-    contentColor: Color,
-    contentSecondary: Color,
-    dynamicAccentColor: Color
-) {
-    var isScrubbing by remember { mutableStateOf(false) }
-    var scrubFraction by remember { mutableFloatStateOf(0f) }
-    val currentPos = currentPositionProvider()
-    val safeDur = if (duration > 0) duration.toFloat() else 1f
-    val displayPos = if (isScrubbing) (scrubFraction * safeDur).toInt() else currentPos
-    val progress = (currentPos.toFloat() / safeDur).coerceIn(0f, 1f)
-    val remaining = (duration - displayPos).coerceAtLeast(0)
-    val playIconTint = remember(dynamicAccentColor) {
-        if (dynamicAccentColor.luminance() > 0.58f) Color(0xFF1C1B1F) else Color.White
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        WavyMusicSlider(
-            seekbarStyle = seekbarStyle,
-            showMixWindow = false,
-            showSponsorBlock = true,
-            value = if (isScrubbing) scrubFraction else progress,
-            onValueChange = {
-                isScrubbing = true
-                scrubFraction = it
-            },
-            onValueChangeFinished = {
-                isScrubbing = false
-                onSeekTo((scrubFraction * safeDur).toInt())
-            },
-            activeTrackColor = contentColor.copy(alpha = 0.92f),
-            inactiveTrackColor = contentColor.copy(alpha = 0.2f),
-            thumbColor = contentColor,
-            isPlaying = isPlaying,
-            trackHeight = 4.dp,
-            thumbRadius = 6.dp,
-            waveAmplitudeWhenPlaying = 5.dp,
-            waveLength = 48.dp
-        )
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = formatDuration(displayPos.toLong()),
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = contentColor.copy(alpha = 0.85f)
-            )
-            if (!codecBadgeLabel.isNullOrBlank()) {
-                CodecBadgePill(
-                    codecBadgeLabel = codecBadgeLabel,
-                    contentColor = contentColor,
-                    isDark = isDark,
-                    bitrateDetail = codecBitrateDetail,
-                    onClick = onCodecBadgeClick
-                )
-            }
-            Text(
-                text = if (duration > 0) "-${formatDuration(remaining.toLong())}" else formatDuration(0L),
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = contentColor.copy(alpha = 0.85f)
-            )
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                onClick = onPreviousClick,
-                shape = CircleShape,
-                color = contentColor.copy(alpha = 0.10f),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(64.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        painter = painterResource(id = R.drawable.ic_skip_previous),
-                        contentDescription = "Previous",
-                        tint = contentColor,
-                        modifier = Modifier.size(32.dp)
-                    )
-                }
-            }
-            Surface(
-                onClick = onPlayPauseClick,
-                shape = CircleShape,
-                color = dynamicAccentColor,
-                modifier = Modifier
-                    .weight(1.2f)
-                    .height(64.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        painter = painterResource(id = if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play),
-                        contentDescription = if (isPlaying) "Pause" else "Play",
-                        tint = playIconTint,
-                        modifier = Modifier.size(36.dp)
-                    )
-                }
-            }
-            Surface(
-                onClick = onNextClick,
-                shape = CircleShape,
-                color = contentColor.copy(alpha = 0.10f),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(64.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        painter = painterResource(id = R.drawable.ic_skip_next),
-                        contentDescription = "Next",
-                        tint = contentColor,
-                        modifier = Modifier.size(32.dp)
-                    )
-                }
-            }
-        }
     }
 }
 

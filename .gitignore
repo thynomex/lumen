@@ -21,3 +21,5 @@ build_log.txt
 build_errors*.txt
 
 /.kotlin/
+/.wrangler/
+/docs/SpatialFlow-1.8.2/

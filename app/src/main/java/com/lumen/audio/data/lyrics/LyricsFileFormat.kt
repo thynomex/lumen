@@ -7,7 +7,8 @@ import java.util.Locale
 
 internal enum class LyricsFileFormat(val label: String, val extension: String) {
     LRC("LRC", "lrc"), TTML("TTML", "ttml"), SRT("SRT", "srt"), VTT("WebVTT", "vtt"),
-    TXT("Plain text", "txt"), JSON("JSON", "json"), QRC("QRC", "qrc");
+    TXT("Plain text", "txt"), TXT_TIMED("Plain text + timestamps", "txt"),
+    JSON("JSON", "json"), QRC("QRC", "qrc");
 
     fun encode(source: String, parsed: LrcParser.ParsedLyrics): String {
         if (this == JSON) return JsonObject().apply { addProperty("lyrics", source) }.toString()
@@ -22,6 +23,10 @@ internal enum class LyricsFileFormat(val label: String, val extension: String) {
                 ?: (line.startTimeMs + 5_000)
         }
         return when (this) {
+            TXT_TIMED -> lines.joinToString("\n") { line ->
+                val seconds = line.startTimeMs.coerceAtLeast(0) / 1000
+                "[%02d:%02d] %s".format(Locale.ROOT, seconds / 60, seconds % 60, line.content)
+            }
             TTML -> buildString {
                 append("<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\"><body><div>\n")
                 lines.forEachIndexed { i, line ->
@@ -50,7 +55,6 @@ internal enum class LyricsFileFormat(val label: String, val extension: String) {
                 "[${line.startTimeMs},${end(i) - line.startTimeMs}]" +
                     timedText(line, escape = false) { word -> "${word.text}(${word.absoluteStartTimeMs},${word.durationMs})" }
             }.joinToString("\n")
-            else -> error("Unsupported timed format")
         }
     }
 
@@ -68,6 +72,12 @@ internal enum class LyricsFileFormat(val label: String, val extension: String) {
 
     companion object {
         const val MAX_CHARS = 524_288
+        fun exportOptions(isSynced: Boolean): List<LyricsFileFormat> = if (isSynced) {
+            entries.toList()
+        } else {
+            listOf(TXT, JSON)
+        }
+
         private val cue = Regex("""(?m)^\s*((?:\d+:)?\d{2}:\d{2}[.,]\d{3})\s+-->\s+((?:\d+:)?\d{2}:\d{2}[.,]\d{3})[^\n]*\n""")
         private fun xml(value: String) = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
         private fun lrcTime(ms: Long) = "%02d:%02d.%03d".format(Locale.ROOT, ms / 60_000, ms / 1000 % 60, ms % 1000)

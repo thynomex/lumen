@@ -12,7 +12,7 @@ import java.util.Locale
 data class ContentFilterState(
     val blockedArtists: Set<String> = emptySet(),
     val notInterestedIds: Set<String> = emptySet(),
-    val defaultLibraryTab: String = "Songs",
+    val defaultLibraryTab: String = "",
     val exploreSectionPriority: List<String> = emptyList(),
     val preferredGenres: Set<String> = emptySet(),
     val offlineOnlyMode: Boolean = false
@@ -37,8 +37,8 @@ class ContentFilterStore(private val prefs: SharedPreferences) {
     private fun readState() = ContentFilterState(
         blockedArtists = frozen(strings("blocked_artists").map(::normalizeArtist).filter(String::isNotEmpty)),
         notInterestedIds = frozen(strings("not_interested_ids")),
-        defaultLibraryTab = prefs.getString("default_library_tab", "Songs").let { if (it in LIBRARY_TABS) it!! else "Songs" },
-        exploreSectionPriority = Collections.unmodifiableList(prefs.getString("explore_section_priority", "").orEmpty().split('\n').filter(String::isNotBlank).distinct()),
+        defaultLibraryTab = prefs.getString("default_library_tab", "").orEmpty().takeIf { it in LIBRARY_TABS } ?: "",
+        exploreSectionPriority = Collections.unmodifiableList(prefs.getString("explore_section_priority", "").orEmpty().takeUnless { it == "spotify" || it == "yt" }.orEmpty().split('\n').filter(String::isNotBlank).distinct()),
         preferredGenres = frozen(strings("preferred_genres").map(::normalizeArtist)),
         offlineOnlyMode = prefs.getBoolean("offline_only_mode", false)
     )
@@ -71,7 +71,7 @@ class ContentFilterStore(private val prefs: SharedPreferences) {
     fun setOfflineOnlyMode(enabled: Boolean) = edit { putBoolean("offline_only_mode", enabled) }
 
     companion object {
-        val LIBRARY_TABS = setOf("Songs", "Playlists", "Albums", "Recap", "Podcasts", "Spotify")
+        val LIBRARY_TABS = setOf("", "Playlists", "Spotify", "Recap", "Podcasts", "Songs", "Albums", "Artists", "Device Files")
         private val KEYS = setOf("blocked_artists", "not_interested_ids", "default_library_tab", "explore_section_priority", "preferred_genres", "offline_only_mode")
         @Volatile private var instance: ContentFilterStore? = null
         fun getInstance(context: Context): ContentFilterStore = instance ?: synchronized(this) {

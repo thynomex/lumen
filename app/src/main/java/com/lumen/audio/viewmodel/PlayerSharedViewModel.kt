@@ -14,21 +14,22 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import android.os.SystemClock
 import androidx.palette.graphics.Palette
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.lumen.audio.R
-import com.lumen.audio.data.db.HistoryEventEntity
 import com.lumen.audio.data.db.PlaylistDao
 import com.lumen.audio.data.db.PlaylistEntity
 import com.lumen.audio.data.innertube.AccountManager
 import com.lumen.audio.data.innertube.InnerTubeClient
+import com.lumen.audio.data.innertube.PlayerResult
 import com.lumen.audio.data.innertube.YouTubeMusic
+import com.lumen.audio.data.innertube.musicArtist
 import com.lumen.audio.data.innertube.path
 import com.lumen.audio.data.innertube.toPlayableSong
 import com.lumen.audio.model.SongItem
+import com.lumen.audio.model.ArtistCredit
 import com.lumen.audio.model.toPlaylistSongEntity
 import com.lumen.audio.service.AudioPlaybackService
 import com.lumen.audio.util.FavoritesManager
@@ -37,12 +38,13 @@ import com.lumen.audio.util.PlayerHapticManager
 import com.lumen.audio.util.SongDownloader
 import com.lumen.audio.util.LocalArtwork
 import com.lumen.audio.util.LocalArtworkSource
+import com.lumen.audio.util.LocalSongResolver
+import com.lumen.audio.util.LocalTrackMetadata
 import com.lumen.audio.viewmodel.lyrics.PlayerLyricsStateController
 import com.google.gson.JsonElement
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -60,7 +62,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Calendar
 import java.util.Locale
 import java.util.Random
 import javax.inject.Inject
@@ -70,6 +71,18 @@ import kotlin.time.Duration.Companion.milliseconds
 internal data class PlaybackRestoreSnapshot(
     val song: SongItem, val queue: List<SongItem>, val index: Int, val positionMs: Long
 )
+
+enum class QueueClearMode {
+    UPCOMING, ALL_EXCEPT_CURRENT, ENTIRE_QUEUE;
+
+    /** A missing selection must never turn a request to keep a track into a full clear. */
+    internal fun retainedSongs(songs: List<SongItem>, index: Int): List<SongItem>? = when {
+        this == ENTIRE_QUEUE -> emptyList()
+        index !in songs.indices -> null
+        this == ALL_EXCEPT_CURRENT -> listOf(songs[index])
+        else -> songs.throughCurrent(index)
+    }
+}
 
 /**
  * Premium Kotlin-first ViewModel for Lumen.
@@ -88,6 +101,13 @@ class PlayerSharedViewModel @Inject constructor(
     private var playbackRestoreJob: Job? = null
     private var pendingPlaybackStart = false
     private var relatedQueueJob: Job? = null
+    private val playbackOptions by lazy { com.lumen.audio.service.PlaybackQolPreferences(appContext) }
+    private val playedIds = mutableSetOf<String>()
+    private val radioTracks = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<SongItem, Boolean>())
+    private var radioContinuation: String? = null
+    private var radioSuppressed = false
+    var queueRevision: Long = 0
+        private set
 
     fun cleanupBgScope() {
         bgScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
@@ -147,7 +167,8 @@ class PlayerSharedViewModel @Inject constructor(
 
     val artistProfileMap = mutableStateMapOf<String, String>()
 
-    fun resolveArtistProfileImage(artistName: String) {
+    fun resolveArtistProfileImage(name: String) {
+        val artistName = ArtistCredit.known(name) ?: return
         if (artistProfileMap.containsKey(artistName)) return
         bgScope.launch(Dispatchers.IO) {
             try {
@@ -162,112 +183,15 @@ class PlayerSharedViewModel @Inject constructor(
         }
     }
 
-    private var trackHistoryJob: Job? = null
-    private var historySongId: Long? = null
-    private val historyPlaying = MutableStateFlow(false)
+    private var serviceOwned = false
+    private var serviceAttachmentChanging = false
 
-    /** UI play intent remains visible through buffering; history counts only audible playback. */
-    fun setPlaybackActive(active: Boolean) { historyPlaying.value = active }
-
-    private fun trackHistoryForSong(song: SongItem?) {
-        // Metadata refreshes publish a new object for the same selection. Keep its listening row.
-        if (song?.id == historySongId && trackHistoryJob?.isActive == true) return
-        historySongId = song?.id
-        val previous = trackHistoryJob
-        previous?.cancel()
-        trackHistoryJob = bgScope.launch(Dispatchers.IO) {
-            // Finish the previous row before inserting another listening session.
-            previous?.join()
-            if (song == null) {
-                com.lumen.audio.data.lastfm.LastFmRepository.getInstance(application).engine.onTrackStopped()
-                return@launch
-            }
-            val prefs = appContext.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
-            val lastFmEngine = com.lumen.audio.data.lastfm.LastFmRepository.getInstance(application).engine
-            val lastFmTrackKey = song.videoId ?: song.id.toString()
-            var lastFmStarted = false
-            var lastFmReportedMs = 0L
-            val accumulator = ListeningHistoryAccumulator()
-            val startedAt = System.currentTimeMillis()
-            val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-            var insertedId: Long? = null
-
-            fun reportLastFmDelta(nowMs: Long) {
-                val totalPlayed = accumulator.totalElapsedMs(nowMs)
-                val delta = (totalPlayed - lastFmReportedMs).coerceAtLeast(0L)
-                if (delta > 0L) {
-                    lastFmReportedMs = totalPlayed
-                    lastFmEngine.onPlaybackTick(lastFmTrackKey, delta, song.duration)
-                }
-            }
-
-            suspend fun flush(force: Boolean) {
-                if (prefs.getBoolean("pause_history", false)) return
-                val duration = accumulator.pendingDuration(SystemClock.elapsedRealtime(), force) ?: return
-                // An insert may commit before cancellation is delivered. Keep its returned ID.
-                withContext(NonCancellable) {
-                    val id = insertedId
-                    if (id == null) {
-                        insertedId = playlistDao.insertHistoryEvent(HistoryEventEntity(
-                            songId = song.videoId ?: song.id.toString(), title = song.title, artist = song.artist,
-                            duration = duration, thumbnailUrl = song.thumbnailUrl ?: song.path,
-                            timestamp = startedAt, hourOfDay = hour, isExplicit = song.isExplicit
-                        ))
-                    } else {
-                        playlistDao.updateHistoryDuration(id, duration)
-                    }
-                    accumulator.markPersisted(duration)
-                }
-            }
-
-            try {
-                historyPlaying.collectLatest { playing ->
-                    val now = SystemClock.elapsedRealtime()
-                    accumulator.setPlaying(playing, now)
-                    if (!playing) {
-                        if (lastFmStarted) reportLastFmDelta(now)
-                        flush(force = true)
-                    } else {
-                        if (!lastFmStarted) {
-                            lastFmStarted = true
-                            lastFmEngine.onTrackStarted(
-                                trackKey = lastFmTrackKey,
-                                title = song.title,
-                                artist = song.artist,
-                                album = "",
-                                durationMs = song.duration
-                            )
-                        }
-                        var tickCount = 0
-                        while (true) {
-                            delay(10_000L)
-                            tickCount++
-                            reportLastFmDelta(SystemClock.elapsedRealtime())
-                            if (tickCount % 3 == 0) {
-                                flush(force = false)
-                            }
-                        }
-                    }
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.e(TAG, "Unable to record listening history", error)
-            } finally {
-                val endNow = SystemClock.elapsedRealtime()
-                accumulator.setPlaying(false, endNow)
-                if (lastFmStarted) {
-                    reportLastFmDelta(endNow)
-                }
-                // The final small DB write must survive song change or ViewModel cancellation.
-                withContext(NonCancellable + Dispatchers.IO) {
-                    try { flush(force = true) } catch (error: Exception) {
-                        Log.e(TAG, "Unable to flush listening history", error)
-                    }
-                }
-            }
+    /** The service adopts only application-level state, never an Activity, callback or cleared scope. */
+    internal fun newBackgroundPlayer(): PlayerSharedViewModel =
+        PlayerSharedViewModel(application, playlistDao).also {
+            it.serviceOwned = true
+            it.invalidatePlaybackRestore()
         }
-    }
 
     fun createLocalPlaylist(title: String) {
         bgScope.launch(Dispatchers.IO) {
@@ -313,11 +237,14 @@ class PlayerSharedViewModel @Inject constructor(
 
     private val shuffleRandom = Random()
     private var favoritesManager: FavoritesManager? = null
+    @Volatile private var favoritesInitJob: Job? = null
+    private val paletteCache = object : android.util.LruCache<String, Triple<Int, Int, Int>>(48) {}
     @SuppressLint("StaticFieldLeak")
     var onRequestAudioServiceBind: (() -> Unit)? = null
 
     var audioService: AudioPlaybackService? = null
         set(value) {
+            val previous = field
             val queuedIndex = _currentSongIndex.value
             val queuedPosition = _currentPosition.value.toLong()
             val queuedBeforeBind = _songList.value.takeIf {
@@ -326,31 +253,25 @@ class PlayerSharedViewModel @Inject constructor(
             field = value
             _audioServiceState.value = value
             value?.setViewModel(this)
-            
+            // The Activity clears this reference as soon as it unbinds. Keep the active
+            // queue and its controls owned by the still-playing service across that gap.
+            if (value == null && previous != null && !serviceOwned && !serviceAttachmentChanging) {
+                previous.onPlayerUiCleared(this)
+            }
+            if (serviceOwned) return
             if (value != null) {
                 val activeMediaItem = value.player.currentMediaItem
                 if (activeMediaItem != null) {
                     invalidatePlaybackRestore()
-                    val activeSongId = activeMediaItem.mediaId.toLongOrNull()
-                    if (activeSongId != null) {
-                        val queueIndex = _songList.value.indexOfQueueEntry(activeSongId,
-                            activeMediaItem.localConfiguration?.tag as? Int ?: _currentSongIndex.value)
-                        val matchedSong = _songList.value.getOrNull(queueIndex) ?: findSongById(activeSongId)
-                        if (matchedSong != null && _currentSong.value != matchedSong) {
-                            Log.d(TAG, "Service is already playing song: ${matchedSong.title}. Restoring view model state.")
-                            _currentSongIndex.value = queueIndex
-                            _currentSong.value = matchedSong
-                            _songUri.value = matchedSong.preparePlaybackUri()
-                            _isPlaybackReady.value = true
-                        }
-                    }
+                    adoptServiceSelection(value)
                     if (queuedBeforeBind != null) {
                         pendingPlaybackStart = false
-                        if (queuedBeforeBind[queuedIndex].id != activeSongId ||
+                        val active = value.selectedSong
+                        if (active == null || !queuedBeforeBind[queuedIndex].sameTrackAs(active) ||
                             queuedIndex != _currentSongIndex.value || value.pendingQueueIndex != null) {
                             playQueue(queuedBeforeBind, queuedIndex)
                         } else {
-                            setSongList(queuedBeforeBind)
+                            setSongList(queuedBeforeBind.mergeTrackMetadata(active, active.artist))
                             value.play()
                         }
                     }
@@ -367,6 +288,51 @@ class PlayerSharedViewModel @Inject constructor(
             }
         }
 
+    /** Clear or replace the service reference as part of a service-owned handoff. */
+    internal fun setAudioServiceFromService(value: AudioPlaybackService?) {
+        serviceAttachmentChanging = true
+        try {
+            audioService = value
+        } finally {
+            serviceAttachmentChanging = false
+        }
+    }
+
+    /** Adopt the audible item on service binding or popup handoff without seeking or starting it again. */
+    internal fun adoptServiceSelection(service: AudioPlaybackService, handoff: SongItem? = null): Boolean {
+        val item = service.player.currentMediaItem ?: return false
+        val live = service.selectedSong ?: return false
+        if (item.mediaId != live.id.toString()) return false
+        if (handoff != null && (!live.sameTrackAs(handoff) || service.getCurrentSourceUri() != handoff.contentUri)) return false
+        invalidatePlaybackRestore()
+        val queue = _songList.value
+        val preferred = item.localConfiguration?.tag as? Int ?: _currentSongIndex.value
+        val index = queue.indexOfTrack(live, preferred)
+        val source = queue.getOrNull(index)?.takeIf { ArtistCredit.known(it.artist) != null } ?:
+            queue.firstOrNull { live.sameTrackAs(it) && ArtistCredit.known(it.artist) != null }
+        val song = live.withRecoveredMetadata(handoff?.artist, handoff?.artistId, handoff?.title)
+            .withRecoveredMetadata(source?.artist, source?.artistId, source?.title)
+        if (index < 0) {
+            _songList.value = queue + song
+            _currentSongIndex.value = queue.size
+        } else {
+            val merged = queue.mergeTrackMetadata(song, song.artist)
+            _songList.value = if (merged[index] === song) merged else merged.toMutableList().also { it[index] = song }
+            _currentSongIndex.value = index
+        }
+        if (_currentSong.value?.sameTrackAs(song) != true) lyricsController.clearForSongChange(song)
+        _currentSong.value = song
+        _songUri.value = song.preparePlaybackUri()
+        _currentPosition.value = service.player.currentPosition.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+        val duration = service.player.duration.takeIf { it > 0L } ?: song.duration
+        _duration.value = duration.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+        _isPlaybackReady.value = service.player.playbackState == androidx.media3.common.Player.STATE_READY
+        _isPlaying.value = service.player.playWhenReady
+        service.updateSelectedMetadata(song)
+        savePlaybackState()
+        return true
+    }
+
     fun restoreStateFrom(oldVm: PlayerSharedViewModel) {
         // A rotation can bind the replacement while the old VM is still waiting for storage.
         // Its empty state must not cancel the replacement's own restore or erase its result.
@@ -374,6 +340,13 @@ class PlayerSharedViewModel @Inject constructor(
         invalidatePlaybackRestore()
         pendingPlaybackStart = oldVm.pendingPlaybackStart
         Log.d(TAG, "Restoring UI state from old ViewModel instance to prevent memory leak and state wipe.")
+        queueRevision++
+        playedIds.clear()
+        playedIds.addAll(oldVm.playedIds)
+        radioTracks.clear()
+        radioTracks.addAll(oldVm.radioTracks)
+        radioContinuation = oldVm.radioContinuation
+        radioSuppressed = oldVm.radioSuppressed
         _songList.value = oldVm._songList.value
         setLocalSongs(oldVm.librarySourceSnapshot.value.songs)
         _currentSongIndex.value = oldVm._currentSongIndex.value
@@ -389,8 +362,24 @@ class PlayerSharedViewModel @Inject constructor(
         _sleepTimerMode.value = oldVm._sleepTimerMode.value
         lyricsController.setLyricsModeEnabled(oldVm.lyricsController.isLyricsModeEnabled.value)
         
-        // Preserve any active sleep timer jobs
-        this.sleepTimerJob = oldVm.sleepTimerJob
+        if (_sleepTimerMode.value == SleepTimerMode.CUSTOM) scheduleSleepTimer(_sleepTimerEndTime.value)
+        _isCurrentSongFavorite.value = oldVm._isCurrentSongFavorite.value
+        _is8DEnabled.value = oldVm._is8DEnabled.value
+        _isBassEnabled.value = oldVm._isBassEnabled.value
+        _bassBoost.value = oldVm._bassBoost.value
+        _isReverbEnabled.value = oldVm._isReverbEnabled.value
+        _reverbPreset.value = oldVm._reverbPreset.value
+        _isEqualizerEnabled.value = oldVm._isEqualizerEnabled.value
+        _eqBand1.value = oldVm._eqBand1.value
+        _eqBand2.value = oldVm._eqBand2.value
+        _eqBand3.value = oldVm._eqBand3.value
+        _eqBand4.value = oldVm._eqBand4.value
+        _eqBand5.value = oldVm._eqBand5.value
+        _isLoudnessEnabled.value = oldVm._isLoudnessEnabled.value
+        _loudnessGain.value = oldVm._loudnessGain.value
+        _balance.value = oldVm._balance.value
+        _playbackSpeed.value = oldVm._playbackSpeed.value
+        _isPitchMatched.value = oldVm._isPitchMatched.value
         
         // Ensure UI stays in sync with ExoPlayer if active
         _isPlaybackReady.value = oldVm._isPlaybackReady.value
@@ -428,7 +417,7 @@ class PlayerSharedViewModel @Inject constructor(
         _isQueueExpanded.value = expanded
     }
 
-    private val _localSongs = MutableStateFlow<List<SongItem>>(emptyList())
+    private val _localSongs = MetadataState<List<SongItem>>(emptyList())
     val localSongs: StateFlow<List<SongItem>> = _localSongs.asStateFlow()
     private val _librarySourceSnapshot = MutableStateFlow(LibrarySourceSnapshot(emptyList()))
     internal val librarySourceSnapshot: StateFlow<LibrarySourceSnapshot> = _librarySourceSnapshot.asStateFlow()
@@ -470,7 +459,9 @@ class PlayerSharedViewModel @Inject constructor(
 
 
     // Lyrics State (Delegated to Controller)
-    val lyricsController = PlayerLyricsStateController(TAG)
+    val lyricsController = PlayerLyricsStateController(TAG, onMetadataRepaired = { original, title, artist ->
+        if (_currentSong.value?.sameTrackAs(original) == true) applyRecoveredMetadata(original, title, artist)
+    })
 
     // Effects settings
     private val _is8DEnabled = MutableStateFlow(false)
@@ -612,11 +603,13 @@ class PlayerSharedViewModel @Inject constructor(
         _sleepTimerMode.value = SleepTimerMode.CUSTOM
         val endTime = System.currentTimeMillis() + (minutes * 60 * 1000L)
         _sleepTimerEndTime.value = endTime
+        scheduleSleepTimer(endTime)
+    }
 
+    private fun scheduleSleepTimer(endTime: Long) {
+        sleepTimerJob?.cancel()
         sleepTimerJob = bgScope.launch(Dispatchers.Main) {
-            while (System.currentTimeMillis() < endTime) {
-                delay(1000.milliseconds)
-            }
+            delay((endTime - System.currentTimeMillis()).coerceAtLeast(0L))
             if (_sleepTimerMode.value == SleepTimerMode.CUSTOM) {
                 pauseAudio()
                 setSleepTimerMode(SleepTimerMode.OFF)
@@ -671,6 +664,14 @@ class PlayerSharedViewModel @Inject constructor(
 
     private var engagementJob: Job? = null
 
+    internal suspend fun repairEngagementArtist(song: SongItem, result: PlayerResult?) {
+        val credit = result?.musicArtist ?: return
+        if (result.videoId != song.videoId || ArtistCredit.known(song.artist) != null) return
+        withContext(Dispatchers.Main.immediate) {
+            if (_currentSong.value?.sameTrackAs(song) == true) applyArtistCredit(song, credit)
+        }
+    }
+
     private fun fetchEngagementAndHistoryForSong(song: SongItem) {
         engagementJob?.cancel()
         baseLikesCountInt = 0
@@ -686,7 +687,7 @@ class PlayerSharedViewModel @Inject constructor(
                 // Audio resolution and its first buffer take priority over optional likes requests.
                 isPlaybackReady.first { it }
                 delay(3_000)
-                if (currentSong.value?.id != song.id || !isPlaybackReady.value) return@launch
+                if (currentSong.value?.sameTrackAs(song) != true || !isPlaybackReady.value) return@launch
                 // Initialize default state
                 withContext(Dispatchers.Main) {
                     _likesCount.value = "Like"
@@ -695,6 +696,7 @@ class PlayerSharedViewModel @Inject constructor(
 
                 // Fetch player info for likes count
                 val playerResult = YouTubeMusic.player(song.videoId).getOrNull()
+                repairEngagementArtist(song, playerResult)
 
                 // Fallback Chain for Real Likes Count
                 var likesCountStr = playerResult?.likesCount
@@ -967,7 +969,7 @@ class PlayerSharedViewModel @Inject constructor(
     // ========== INITIALIZATION ==========
 
     init {
-        initFavorites(appContext)
+        initializeFavoritesAsync(appContext)
         loadLastPlaybackState()
         bgScope.launch(Dispatchers.Main) {
             currentSong.collectLatest { song ->
@@ -975,12 +977,13 @@ class PlayerSharedViewModel @Inject constructor(
                 _likesCount.value = "Like"
                 _isCurrentSongDisliked.value = false
                 _currentSongArtwork.value = null
-                trackHistoryForSong(song)
+                if (serviceOwned) return@collectLatest
                 if (song != null) {
+                    reconcileStoredArtist(song)
                     fetchEngagementAndHistoryForSong(song)
                     // Load embedded artwork bytes for legacy notification/artwork references
                     val embedded = (song.getArtworkModel() as? LocalArtworkSource)?.let {
-                        LocalArtwork.embeddedPicture(appContext, it)
+                        withContext(Dispatchers.IO) { LocalArtwork.embeddedPicture(appContext, it) }
                     }
                     _currentSongArtwork.value = embedded
                     
@@ -1025,15 +1028,17 @@ class PlayerSharedViewModel @Inject constructor(
     }
 
     private suspend fun extractColorsFromArtwork(song: SongItem, embeddedArtwork: ByteArray?): Triple<Int, Int, Int> {
+        val cacheKey = song.getArtworkCacheKey()
+        paletteCache.get(cacheKey)?.let { return it }
         val artworkSource = embeddedArtwork ?: song.getArtworkModel()
         
         val request = ImageRequest.Builder(appContext)
             .data(artworkSource)
             .allowHardware(false) // Hardware Bitmaps are not allowed for Palette extraction!
-            .size(256)
+            .size(112)
             .build()
             
-        return withContext(Dispatchers.IO) {
+        val colors = withContext(Dispatchers.Default) {
             var bitmap: Bitmap? = null
             try {
                 val result = appContext.imageLoader.execute(request)
@@ -1166,13 +1171,23 @@ class PlayerSharedViewModel @Inject constructor(
             // Sleek fallback colors (vibrant neon violet and elegant deep charcoal; 0 seed signals fallback to system palette)
             Triple(0xFF8338EC.toInt(), 0xFF0A0B0E.toInt(), 0)
         }
+        paletteCache.put(cacheKey, colors)
+        return colors
+    }
+
+    private fun initializeFavoritesAsync(context: Context) {
+        if (favoritesManager != null || favoritesInitJob?.isActive == true) return
+        favoritesInitJob = bgScope.launch(Dispatchers.IO) {
+            val manager = FavoritesManager(context)
+            withContext(Dispatchers.Main.immediate) {
+                if (favoritesManager == null) favoritesManager = manager
+                refreshFavorites()
+            }
+        }
     }
 
     fun initFavorites(context: Context) {
-        if (favoritesManager == null) {
-            favoritesManager = FavoritesManager(context)
-            refreshFavorites()
-        }
+        initializeFavoritesAsync(context)
     }
 
     fun refreshFavorites() {
@@ -1190,9 +1205,37 @@ class PlayerSharedViewModel @Inject constructor(
      */
     fun loadLastPlaybackState() {
         restorePlaybackState {
-            val song = PlaybackStateManager.getLastSong(appContext) ?: return@restorePlaybackState null
-            PlaybackRestoreSnapshot(song, PlaybackStateManager.getLastQueue(appContext),
-                PlaybackStateManager.getLastIndex(appContext), PlaybackStateManager.getLastPosition(appContext))
+            val snapshot = PlaybackStateManager.getLastSelection(appContext) ?: return@restorePlaybackState null
+            val rawSong = snapshot.song ?: return@restorePlaybackState null
+            var repairedAny = false
+            fun repairIfCorrupted(item: SongItem): SongItem {
+                if (item.videoId != null || (!LocalTrackMetadata.looksQuestionMarkCorrupted(item.artist) &&
+                        !LocalTrackMetadata.looksQuestionMarkCorrupted(item.title))) return item
+                val fixed = LocalSongResolver.libraryMetadata(
+                    appContext, item.contentUri, item.title, item.artist, item.path, null
+                )
+                val newTitle = fixed.title ?: item.title
+                val newArtist = fixed.artist ?: item.artist
+                if (newTitle == item.title && newArtist == item.artist) return item
+                repairedAny = true
+                return item.copy(title = newTitle, artist = newArtist).apply {
+                    thumbnailUrl = item.thumbnailUrl
+                    videoId = item.videoId
+                    artistId = item.artistId
+                    lufs = item.lufs
+                    isExplicit = item.isExplicit
+                    artworkVersion = item.artworkVersion
+                    contentUri = item.contentUri
+                    albumName = fixed.album ?: item.albumName
+                }
+            }
+            val song = repairIfCorrupted(rawSong)
+            val queue = snapshot.queue.map(::repairIfCorrupted)
+            val lastPosition = PlaybackStateManager.getLastPosition(appContext)
+            if (repairedAny) {
+                PlaybackStateManager.saveState(appContext, song, lastPosition, queue, snapshot.index)
+            }
+            PlaybackRestoreSnapshot(song, queue, snapshot.index, lastPosition)
         }
     }
 
@@ -1201,15 +1244,13 @@ class PlayerSharedViewModel @Inject constructor(
         invalidatePlaybackRestore()
         val request = playbackRestoreGeneration
         return bgScope.launch(Dispatchers.IO) {
-            val saved = read() ?: return@launch
+            val saved = read()?.withQueueCredit() ?: return@launch
             withContext(Dispatchers.Main) {
                 if (request != playbackRestoreGeneration || _currentSong.value != null ||
                     audioService?.player?.currentMediaItem != null) return@withContext
                 val lastSong = saved.song
-                val queue = saved.queue.takeIf { songs -> songs.any { it.id == lastSong.id } } ?: listOf(lastSong)
-                val index = queue.indexOfQueueEntry(lastSong.id, saved.index)
-                _songList.value = queue.toMutableList().apply { this[index] = lastSong }
-                _currentSongIndex.value = index
+                _songList.value = saved.queue
+                _currentSongIndex.value = saved.index
                 _currentSong.value = lastSong
                 _duration.value = lastSong.duration.toInt()
                 _currentPosition.value = saved.positionMs.coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
@@ -1232,8 +1273,8 @@ class PlayerSharedViewModel @Inject constructor(
         val uri = _songUri.value ?: return
         if (service.getCurrentSourceUri() == uri) return
         Log.d(TAG, "Preparing retained selection: ${song.title} at pos ${_currentPosition.value}")
-        if (pendingPlaybackStart) service.loadAndPlay(uri, _currentPosition.value.toLong())
-        else service.loadAudio(uri, _currentPosition.value.toLong())
+        if (pendingPlaybackStart) service.loadAndPlay(uri, _currentPosition.value.toLong(), song)
+        else service.loadAudio(uri, _currentPosition.value.toLong(), song)
         pendingPlaybackStart = false
     }
 
@@ -1422,6 +1463,7 @@ class PlayerSharedViewModel @Inject constructor(
         _currentSongIndex.value = index
         if (index in _songList.value.indices) {
             val song = _songList.value[index]
+            recordSelection(song)
             if (_currentSong.value?.id != song.id) {
                 lyricsController.clearForSongChange(song)
             }
@@ -1555,15 +1597,40 @@ class PlayerSharedViewModel @Inject constructor(
 
     fun playQueue(songs: List<SongItem>, startIndex: Int) {
         if (startIndex !in songs.indices) return
-        val activeIndex = songs.indexOfQueueEntry(_currentSong.value?.id, _currentSongIndex.value)
+        val activeIndex = _currentSong.value?.let { songs.indexOfTrack(it, _currentSongIndex.value) } ?: -1
         setSongList(songs)
         _currentSongIndex.value = activeIndex
         playSongAtIndex(startIndex)
     }
 
     fun setSongList(songs: List<SongItem>) {
+        queueRevision++
+        cancelRadioRequest()
+        radioTracks.clear()
+        radioContinuation = null
+        radioSuppressed = false
+        playedIds.clear()
+        updateQueue(songs)
+    }
+
+    fun appendToQueueIfCurrent(revision: Long, songs: List<SongItem>): Boolean {
+        if (revision != queueRevision || _songList.value.isEmpty()) return false
+        if (songs.isNotEmpty()) {
+            updateQueue(_songList.value + songs)
+            audioService?.refreshNativeQueue()
+            savePlaybackState()
+        }
+        return true
+    }
+
+    private fun updateQueue(songs: List<SongItem>) {
         invalidatePlaybackRestore()
-        _songList.value = songs
+        _songList.value = songs.retainQueueCredits(_songList.value, _currentSong.value)
+        val current = _currentSong.value
+        if (current != null && ArtistCredit.known(current.artist) == null) {
+            _songList.value.firstOrNull { it.sameTrackAs(current) && ArtistCredit.known(it.artist) != null }
+                ?.let { applyArtistCredit(it, it.artist) }
+        }
         if (songs.isEmpty()) {
             _currentSongIndex.value = -1
         }
@@ -1573,23 +1640,75 @@ class PlayerSharedViewModel @Inject constructor(
     fun setLocalSongs(songs: List<SongItem>) {
         _localSongs.value = songs
         _librarySourceSnapshot.value = LibrarySourceSnapshot(songs)
+        if (songs.isEmpty()) return
+        bgScope.launch(Dispatchers.IO) {
+            val credits = songs.mapNotNull { song -> ArtistCredit.known(song.artist)?.let { song.storageId to it } }.toMap()
+            reconcileArtistRows(credits)
+            withContext(Dispatchers.Main) {
+                val current = _currentSong.value ?: return@withContext
+                if (_librarySourceSnapshot.value.songs === songs && ArtistCredit.known(current.artist) == null &&
+                    current.videoId.isNullOrBlank() && current.id >= 0) {
+                    applyArtistCredit(current, credits[current.storageId])
+                }
+            }
+        }
+    }
+
+    private fun reconcileStoredArtist(song: SongItem) {
+        bgScope.launch(Dispatchers.IO) {
+            val known = ArtistCredit.known(song.artist) ?: _librarySourceSnapshot.value.songs.firstOrNull(song::sameTrackAs)?.artist
+            val stored = reconcileArtistRows(mapOf(song.storageId to known))[song.storageId]
+            if (stored != null && ArtistCredit.known(song.artist) == null) {
+                withContext(Dispatchers.Main) { applyArtistCredit(song, stored) }
+            }
+        }
+    }
+
+    private suspend fun reconcileArtistRows(candidates: Map<String, String?>): Map<String, String> = try {
+        playlistDao.reconcileArtists(candidates)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Log.w(TAG, "Could not reconcile saved artist credits", error)
+        emptyMap()
+    }
+
+    /** Update credit in place for every occurrence. Playback and the queue cursor stay on their track. */
+    internal fun applyArtistCredit(original: SongItem, candidate: String?) {
+        applyRecoveredMetadata(original, null, candidate)
+    }
+
+    private fun applyRecoveredMetadata(original: SongItem, title: String?, candidate: String?) {
+        val artist = ArtistCredit.known(candidate)
+        if (artist == null && title == null) return
+        val queue = _songList.value
+        val updatedQueue = queue.mergeTrackMetadata(original, artist, title)
+        if (updatedQueue !== queue && radioTracks.isNotEmpty()) {
+            queue.forEachIndexed { index, entry ->
+                if (entry !== updatedQueue[index] && radioTracks.remove(entry)) radioTracks.add(updatedQueue[index])
+            }
+        }
+        _songList.value = updatedQueue
+        val current = _currentSong.value
+        val updated = current?.takeIf(original::sameTrackAs)?.withRecoveredMetadata(artist, original.artistId, title)
+        if (updated != null && updated !== current) {
+            _currentSong.value = updated
+            audioService?.updateSelectedMetadata(updated)
+        }
+        if (updatedQueue !== queue || updated != null && updated !== current) {
+            savePlaybackState()
+            // A prepared (or queued) track may receive a credit before it becomes current.
+            if (updated == null && artist != null) reconcileStoredArtist(original.withRecoveredMetadata(artist))
+        }
     }
 
     /** Refresh the existing track's cover and metadata without restarting playback. */
     fun refreshEditedSong(original: SongItem, title: String, artist: String) {
-        fun edited(song: SongItem): SongItem = SongItem(
-            song.id, title, artist, song.albumId, song.path, song.duration, song.dateAdded, song.data
-        ).also {
-            it.contentUri = song.contentUri
-            it.thumbnailUrl = song.thumbnailUrl
-            it.videoId = song.videoId
-            it.artistId = song.artistId
-            it.lufs = song.lufs
-            it.artworkVersion = song.artworkVersion
-        }
+        fun edited(song: SongItem): SongItem =
+            song.withMetadata(title, ArtistCredit.known(artist) ?: ArtistCredit.known(song.artist).orEmpty())
         fun matches(song: SongItem) = song.id == original.id && song.contentUri == original.contentUri
         setLocalSongs(_librarySourceSnapshot.value.songs.map { if (matches(it)) edited(it) else it })
-        setSongList(_songList.value.map { if (matches(it)) edited(it) else it })
+        updateQueue(_songList.value.map { if (matches(it)) edited(it) else it })
         _currentSong.value?.takeIf(::matches)?.let { current ->
             val updated = edited(current)
             setCurrentSong(updated)
@@ -1628,8 +1747,7 @@ class PlayerSharedViewModel @Inject constructor(
         if (service == null) {
             onRequestAudioServiceBind?.invoke()
         } else {
-            service.loadAndPlay(song.contentUri)
-            service.setSongMetadataForSong(song)
+            service.loadAndPlay(song.contentUri, song = song)
         }
     }
 
@@ -1642,6 +1760,7 @@ class PlayerSharedViewModel @Inject constructor(
         val song = _songList.value.getOrNull(index) ?: return null
         invalidatePlaybackRestore()
 
+        recordSelection(song)
         _currentSongIndex.value = index
         lyricsController.clearForSongChange(song)
         _currentSong.value = song
@@ -1668,18 +1787,20 @@ class PlayerSharedViewModel @Inject constructor(
         return contentUri
     }
 
-    private fun updateRecentArtists(artist: String?) {
-        if (artist.isNullOrBlank() || artist.equals("<unknown>", ignoreCase = true)) return
+    private fun updateRecentArtists(name: String?) {
+        val artist = ArtistCredit.known(name) ?: return
         
+        val settings = appContext.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+        if (settings.getBoolean("pause_history", false)) return
         bgScope.launch(Dispatchers.IO) {
             val prefs = appContext.getSharedPreferences("explore_prefs", Context.MODE_PRIVATE)
             val history = prefs.getString("recent_artists_list", "") ?: ""
-            val currentList = history.split("|").filter { it.isNotBlank() }.toMutableList()
+            val currentList = history.split("|").mapNotNull(ArtistCredit::known).toMutableList()
             
             currentList.remove(artist.trim())
             currentList.add(0, artist.trim())
             val trimmed = currentList.take(3)
-            
+            if (settings.getBoolean("pause_history", false)) return@launch
             prefs.edit {
                 putString("recent_artists_list", trimmed.joinToString("|"))
                     .putString("last_played_artist", artist)
@@ -1692,24 +1813,7 @@ class PlayerSharedViewModel @Inject constructor(
             ?: _librarySourceSnapshot.value.songs.firstOrNull { it.id == songId }
         if (song != null) return song
 
-        val service = audioService ?: return null
-        val item = service.player.currentMediaItem ?: return null
-        val currentId = item.mediaId.toLongOrNull()
-        if (currentId == songId) {
-            val title = item.mediaMetadata.title?.toString() ?: "Unknown"
-            val artist = item.mediaMetadata.artist?.toString() ?: "Unknown"
-            val videoId = item.mediaId
-            val artworkUri = item.mediaMetadata.artworkUri?.toString()
-            return SongItem.createOnlineSong(
-                videoId = videoId,
-                title = title,
-                artist = artist,
-                streamUrl = item.localConfiguration?.uri?.toString(),
-                durationMs = service.player.duration,
-                thumbnailUrl = artworkUri
-            )
-        }
-        return null
+        return audioService?.selectedSong?.takeIf { it.id == songId }
     }
 
     fun dismissPlayer() {
@@ -1722,13 +1826,15 @@ class PlayerSharedViewModel @Inject constructor(
 
     fun playSong(song: SongItem?) {
         if (song == null) return
-        val index = findSongIndexById(song.id)
+        val index = _songList.value.indexOfTrack(song, _currentSongIndex.value)
         if (index != -1) {
+            val credited = if (ArtistCredit.known(song.artist) != null) song else
+                _songList.value.firstOrNull { it.sameTrackAs(song) && ArtistCredit.known(it.artist) != null }
+            if (credited != null) applyArtistCredit(credited, credited.artist)
             playSongAtIndex(index)
         } else {
             addToQueue(song)
-            val newIndex = findSongIndexById(song.id)
-            if (newIndex != -1) playSongAtIndex(newIndex)
+            playSongAtIndex(_songList.value.lastIndex)
         }
     }
 
@@ -1738,6 +1844,12 @@ class PlayerSharedViewModel @Inject constructor(
         val songs = _songList.value
         val pendingIndex = audioService?.pendingQueueIndex
         val fromIndex = pendingIndex ?: _currentSongIndex.value
+        if (force && pendingIndex == null && _sleepTimerMode.value == SleepTimerMode.END_OF_QUEUE &&
+            fromIndex == songs.lastIndex) {
+            pauseAudio()
+            setSleepTimerMode(SleepTimerMode.OFF)
+            return
+        }
         if (!force) {
             if (_sleepTimerMode.value == SleepTimerMode.END_OF_SONG) {
                 pauseAudio()
@@ -1750,36 +1862,110 @@ class PlayerSharedViewModel @Inject constructor(
                 return
             }
         }
-        val nextIndex = nextQueueIndex(
-            songs.size, _currentSongIndex.value, _repeatMode.value, _isShuffleEnabled.value, shuffleRandom,
-            pendingIndex, audioService?.preparedNextQueueIndex
-        )
+        val nextIndex = nextIndex(force, pendingIndex, audioService?.preparedNextQueueIndex)
         if (nextIndex >= 0) {
+            if (force && audioService?.tryAdvanceToQueueIndex(nextIndex, songs[nextIndex]) == true) return
             playSongAtIndex(nextIndex)
         } else {
             val videoId = songs.getOrNull(fromIndex)?.videoId
-            if (!videoId.isNullOrBlank()) requestRelatedNext(fromIndex, videoId)
+            if (!videoId.isNullOrBlank() && canExtendQueue()) requestRadio(fromIndex, videoId, playNow = true)
             else if (pendingIndex == null) audioService?.pause()
         }
     }
 
-    private fun requestRelatedNext(index: Int, videoId: String) {
-        if (relatedQueueJob?.isActive == true) return
-        relatedQueueJob = bgScope.launch {
-            val related = YouTubeMusic.relatedSongs(videoId).getOrElse { return@launch }
-            val queue = _songList.value
+    private fun recordSelection(song: SongItem) {
+        if (!_isShuffleEnabled.value) return
+        // Predictions must never start another cycle. Commit the reset once the new track is audible.
+        if (song.storageId in playedIds && _songList.value.all { it.storageId in playedIds }) playedIds.clear()
+        playedIds.add(song.storageId)
+    }
+
+    private fun nextIndex(force: Boolean, pending: Int?, prepared: Int?): Int {
+        val songs = _songList.value
+        if (_isShuffleEnabled.value) songs.getOrNull(_currentSongIndex.value)?.let { playedIds.add(it.storageId) }
+        return nextQueueIndex(songs.size, _currentSongIndex.value, _repeatMode.value, _isShuffleEnabled.value,
+            shuffleRandom, pending, prepared, manual = force, songs = songs, playedIds = playedIds)
+    }
+
+    internal fun canExtendQueue() =
+        !radioSuppressed && playbackOptions.autoplayEnabled && !playbackOptions.offlineOnlyMode
+
+    internal fun cancelRadioRequest() {
+        relatedQueueJob?.cancel()
+        relatedQueueJob = null
+    }
+
+    internal fun refreshAutoplay() {
+        cancelRadioRequest()
+        radioSuppressed = false
+        if (!playbackOptions.autoplayEnabled || playbackOptions.offlineOnlyMode) {
+            val cursor = _currentSongIndex.value
+            // Remove only the automatic occurrences. Keep history, the current track and user additions.
+            _songList.value = _songList.value.withoutUpcomingAutoplay(cursor, radioTracks)
+            radioTracks.clear()
+            radioContinuation = null
+            savePlaybackState()
+        }
+        audioService?.refreshNativeQueue()
+    }
+
+    internal fun prefetchRadioForQueueProgress() {
+        val songs = _songList.value
+        val cursor = audioService?.pendingQueueIndex ?: _currentSongIndex.value
+        if (cursor !in songs.indices) return
+        val enabled = canExtendQueue()
+        if (!shouldFetchAutoplayRadio(
+                songsRemaining = songs.size - cursor,
+                hasContinuation = radioContinuation != null,
+                autoplayEnabled = enabled
+            )) return
+        val videoId = songs[cursor].videoId?.takeIf { it.isNotBlank() } ?: return
+        requestRadio(cursor, videoId, playNow = false)
+    }
+
+    private fun requestRadio(index: Int, videoId: String, playNow: Boolean) {
+        if (!canExtendQueue()) return
+        if (!playNow && relatedQueueJob?.isActive == true) return
+        cancelRadioRequest()
+        val revision = queueRevision
+        fun stillCurrent(): Boolean {
             val cursor = audioService?.pendingQueueIndex ?: _currentSongIndex.value
-            if (cursor != index || queue.getOrNull(index)?.videoId != videoId) return@launch
-            val queuedNext = nextQueueIndex(queue.size, cursor, _repeatMode.value, _isShuffleEnabled.value, shuffleRandom)
-            val nextIndex = if (queuedNext >= 0) queuedNext else {
-                val existingIds = queue.mapTo(mutableSetOf()) { it.id }
-                val additions = related.map { it.toPlayableSong() }.filter { existingIds.add(it.id) }
-                if (additions.isEmpty()) return@launch
-                setSongList(queue + additions)
-                queue.size
+            return revision == queueRevision && cursor == index && _songList.value.getOrNull(index)?.videoId == videoId &&
+                canExtendQueue()
+        }
+        relatedQueueJob = bgScope.launch {
+            try {
+                if (!stillCurrent()) return@launch
+                // A continuation can contain only items already in the queue. Bound retries on duplicate pages.
+                for (pageNumber in 1..3) {
+                    val token = radioContinuation
+                    val page = YouTubeMusic.radioPage(videoId, token)
+                    if (!stillCurrent()) return@launch
+                    radioContinuation = page.continuation?.takeUnless { it == token }
+                    val queue = _songList.value
+                    val existing = queue.mapNotNullTo(mutableSetOf()) { it.videoId }
+                    val additions = page.songs.filter { existing.add(it.videoId) }.map { it.toPlayableSong() }
+                    if (additions.isEmpty()) {
+                        if (radioContinuation == null) break
+                        continue
+                    }
+                    relatedQueueJob = null
+                    radioTracks.addAll(additions)
+                    _songList.value = queue + additions
+                    if (playNow) {
+                        playSongAtIndex(queue.size)
+                    } else {
+                        savePlaybackState()
+                        audioService?.refreshNativeQueue()
+                    }
+                    return@launch
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "Could not extend the radio queue", error)
             }
-            relatedQueueJob = null
-            playSongAtIndex(nextIndex)
+            if (playNow && stillCurrent()) audioService?.pause()
         }
     }
 
@@ -1794,16 +1980,12 @@ class PlayerSharedViewModel @Inject constructor(
         if (index == null) audioService?.seekTo(0) else playSongAtIndex(index)
     }
 
-    fun getNextSongIndex(): Int = nextQueueIndex(
-        _songList.value.size, _currentSongIndex.value, _repeatMode.value, _isShuffleEnabled.value, shuffleRandom
-    )
+    fun getNextSongIndex(): Int = nextIndex(false, null, null)
 
-    /**
-     * Keep touch handling cheap. The playback service owns stream preparation
-     * after selection, so scrolling through songs does not start extra requests.
-     */
-    @Suppress("UNUSED_PARAMETER")
+    /** Prefetch one lightweight stream resolution when a song row is pressed. */
     fun specPrefetch(song: SongItem) {
+        if (song.videoId.isNullOrBlank() || playbackOptions.offlineOnlyMode) return
+        com.lumen.audio.data.innertube.YouTubeMusic.prefetchStream(song.videoId)
     }
 
     // ========== QUEUE MANAGEMENT ==========
@@ -1835,11 +2017,13 @@ class PlayerSharedViewModel @Inject constructor(
 
     fun addToQueue(song: SongItem) {
         val newList = ArrayList(_songList.value)
-        if (newList.none { it.id == song.id }) {
+        if (newList.none(song::sameTrackAs)) {
             invalidatePlaybackRestore()
             newList.add(song)
             _songList.value = newList
             audioService?.refreshNativeQueue()
+        } else {
+            applyArtistCredit(song, song.artist)
         }
     }
 
@@ -1849,21 +2033,20 @@ class PlayerSharedViewModel @Inject constructor(
         val queue = ArrayList(_songList.value)
         val position = if (playNext) (_currentSongIndex.value + 1).coerceIn(0, queue.size) else queue.size
         queue.addAll(position, songs)
-        _songList.value = queue
+        updateQueue(queue)
         audioService?.refreshNativeQueue()
     }
 
     fun addToQueueNext(song: SongItem) {
         invalidatePlaybackRestore()
-        val newList = ArrayList(_songList.value)
-        newList.removeAll { it.id == song.id }
-
+        val queue = _songList.value
+        val entry = listOf(song).retainQueueCredits(queue, _currentSong.value).single()
         val currentIdx = _currentSongIndex.value
-        val insertIndex = (if (currentIdx < 0) -1 else currentIdx) + 1
-        newList.add(insertIndex.coerceAtMost(newList.size), song)
-
+        val insertIndex = queue.take((currentIdx + 1).coerceIn(0, queue.size)).count { !it.sameTrackAs(song) }
+        val newList = queue.filterNot(song::sameTrackAs).toMutableList()
+        newList.add(insertIndex, entry)
         _songList.value = newList
-        _currentSongIndex.value = findSongIndexById(_currentSong.value?.id ?: -1)
+        _currentSongIndex.value = _currentSong.value?.let { newList.indexOfTrack(it, insertIndex - 1) } ?: -1
         audioService?.refreshNativeQueue()
     }
 
@@ -1874,7 +2057,7 @@ class PlayerSharedViewModel @Inject constructor(
         PlayerHapticManager.triggerInteractionHaptic(appContext, "haptic_queue")
         val currentIdx = _currentSongIndex.value
         val newList = ArrayList(songs)
-        newList.removeAt(index)
+        radioTracks.remove(newList.removeAt(index))
         _songList.value = newList
         when {
             newList.isEmpty() -> {
@@ -1893,23 +2076,23 @@ class PlayerSharedViewModel @Inject constructor(
         audioService?.refreshNativeQueue()
     }
 
-    fun clearQueue(keepCurrent: Boolean = true) {
+    fun clearQueue(keepCurrent: Boolean = true) =
+        clearQueue(if (keepCurrent) QueueClearMode.UPCOMING else QueueClearMode.ENTIRE_QUEUE)
+
+    fun clearQueue(mode: QueueClearMode) {
         val songs = _songList.value
         if (songs.isEmpty()) return
+        val retained = mode.retainedSongs(songs, _currentSongIndex.value) ?: return
         invalidatePlaybackRestore()
         PlayerHapticManager.triggerInteractionHaptic(appContext, "haptic_queue")
-        if (keepCurrent) {
-            val active = _currentSong.value ?: songs.getOrNull(_currentSongIndex.value)
-            if (active != null) {
-                _songList.value = listOf(active)
-                _currentSongIndex.value = 0
-                audioService?.refreshNativeQueue()
-                return
-            }
-        }
-        _songList.value = emptyList()
-        _currentSongIndex.value = -1
-        pauseAudio()
+        queueRevision++
+        cancelRadioRequest()
+        radioTracks.clear()
+        radioContinuation = null
+        radioSuppressed = true
+        _songList.value = retained
+        _currentSongIndex.value = retained.lastIndex
+        if (retained.isEmpty()) pauseAudio() else savePlaybackState()
         audioService?.refreshNativeQueue()
     }
 
@@ -1931,6 +2114,8 @@ class PlayerSharedViewModel @Inject constructor(
     }
     fun setShuffleEnabled(enabled: Boolean) {
         if (_isShuffleEnabled.value != enabled) {
+            playedIds.clear()
+            if (enabled) _currentSong.value?.let { playedIds.add(it.storageId) }
             _isShuffleEnabled.value = enabled
             audioService?.setShuffleModeEnabled(enabled)
         }
@@ -1941,7 +2126,8 @@ class PlayerSharedViewModel @Inject constructor(
 
 
     override fun onCleared() {
-        historyPlaying.value = false
+        onRequestAudioServiceBind = null
+        if (!serviceOwned) audioService?.onPlayerUiCleared(this)
         cleanupBgScope()
         hapticManager?.release()
         hapticManager = null

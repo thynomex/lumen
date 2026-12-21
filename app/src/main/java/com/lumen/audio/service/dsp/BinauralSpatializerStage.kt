@@ -82,8 +82,9 @@ internal class BinauralSpatializerStage {
         val amount = mix * strength
         val side = (inputLeft - inputRight) * 0.5f * amount * (0.12f + room * 0.18f)
         val feed = amount * crossfeed * 0.25f
-        left = (inputLeft + side + shadowRight * feed) / (1f + feed)
-        right = (inputRight - side + shadowLeft * feed) / (1f + feed)
+        val inverseFeed = 1f / (1f + feed)
+        left = (inputLeft + side + shadowRight * feed) * inverseFeed
+        right = (inputRight - side + shadowLeft * feed) * inverseFeed
         cursor = (cursor + 1) and mask
     }
 }

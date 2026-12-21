@@ -14,6 +14,8 @@ import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
+import com.lumen.audio.data.innertube.awaitResponseText
 
 object DeezerAudioProvider {
 
@@ -49,6 +51,8 @@ object DeezerAudioProvider {
         .callTimeout(3, TimeUnit.SECONDS)
         .build()
 
+    private suspend fun okhttp3.Call.awaitJson(): JSONObject = JSONObject(awaitResponseText())
+
     data class Account(
         val arl: String,
         val premium: Boolean = true
@@ -65,10 +69,12 @@ object DeezerAudioProvider {
 
     fun hasAccounts(): Boolean = accounts.hasConfiguredAccount
 
-    fun verifyArl(arl: String): AccountInfo? = runCatching {
-        val json = gateway(arl.trim(), apiToken = "", method = "deezer.getUserData", payload = null) ?: return@runCatching null
-        val user = json.optJSONObject("results")?.optJSONObject("USER") ?: return@runCatching null
-        if (user.optLong("USER_ID", 0L) == 0L) return@runCatching null
+    @JvmStatic fun verifyArl(arl: String): AccountInfo? = kotlinx.coroutines.runBlocking { verifyArlSuspend(arl) }
+
+    suspend fun verifyArlSuspend(arl: String): AccountInfo? = try {
+        val json = gateway(arl.trim(), apiToken = "", method = "deezer.getUserData", payload = null) ?: return null
+        val user = json.optJSONObject("results")?.optJSONObject("USER") ?: return null
+        if (user.optLong("USER_ID", 0L) == 0L) return null
         val options = user.optJSONObject("OPTIONS")
         val name = sequenceOf(
             user.optString("BLOG_NAME"),
@@ -81,8 +87,8 @@ object DeezerAudioProvider {
             lossless = options?.optBoolean("web_lossless", false) == true ||
                     options?.optBoolean("mobile_lossless", false) == true
         )
-    }.onFailure { Log.w(TAG, "ARL verification failed: ${it.message}") }
-        .getOrNull()
+    } catch (cancelled: CancellationException) { throw cancelled }
+    catch (error: Exception) { Log.w(TAG, "ARL verification failed: ${error.message}"); null }
 
     private data class Session(
         val arl: String,
@@ -130,7 +136,7 @@ object DeezerAudioProvider {
             if (next != configured?.account) configured = next?.let { Context(it, newCache()) }
         }
 
-        fun <Result> use(explicitArl: String?, resolve: (Account, Cache) -> Result?): Result? {
+        suspend fun <Result> use(explicitArl: String?, resolve: suspend (Account, Cache) -> Result?): Result? {
             val current = configured
             val requested = explicitArl?.trim().orEmpty()
             val selected = if (requested.isEmpty() || requested == current?.account?.arl) {
@@ -156,8 +162,15 @@ object DeezerAudioProvider {
         listOf(mediaId, title.lowercase(), artists.joinToString(",").lowercase(), album.orEmpty().lowercase())
             .joinToString("|")
 
-    @JvmOverloads
-    fun resolve(
+    @JvmStatic @JvmOverloads fun resolve(
+        title: String,
+        artist: String,
+        durationSeconds: Long?,
+        customArl: String? = null,
+        isCurrent: () -> Boolean = { true }
+    ): Resolved? = kotlinx.coroutines.runBlocking { resolveSuspend(title, artist, durationSeconds, customArl, isCurrent) }
+
+    @JvmOverloads suspend fun resolveSuspend(
         title: String,
         artist: String,
         durationSeconds: Long?,
@@ -171,14 +184,16 @@ object DeezerAudioProvider {
             album = null,
             durationMs = durationSeconds?.times(1000L)
         )
-        return accounts.use(customArl) { account, cache -> resolve(query, FORMAT_FLAC, account, cache, isCurrent) }
+        return accounts.use(customArl) { account, cache -> resolveSuspend(query, FORMAT_FLAC, account, cache, isCurrent) }
             ?.takeIf { isCurrent() }
     }
 
-    fun resolve(query: Query, format: String = FORMAT_FLAC): Resolved? =
-        accounts.use(null) { account, cache -> resolve(query, format, account, cache) }
+    @JvmStatic @JvmOverloads fun resolve(query: Query, format: String = FORMAT_FLAC): Resolved? = kotlinx.coroutines.runBlocking { resolveSuspend(query, format) }
 
-    private fun resolve(
+    @JvmOverloads suspend fun resolveSuspend(query: Query, format: String = FORMAT_FLAC): Resolved? =
+        accounts.use(null) { account, cache -> resolveSuspend(query, format, account, cache) }
+
+    private suspend fun resolveSuspend(
         query: Query,
         format: String,
         account: Account,
@@ -198,18 +213,18 @@ object DeezerAudioProvider {
             cache.failures.remove(cacheKey, failedUntil)
         }
 
-        val session = runCatching { session(account, cache, isCurrent) }
-            .onFailure { Log.w(TAG, "Failed to establish session: ${it.message}") }
-            .getOrNull() ?: return null
+        val session = try { session(account, cache, isCurrent) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { Log.w(TAG, "Failed to establish session: ${error.message}"); null } ?: return null
 
-        val match = runCatching { matchTrack(session, query, cache, isCurrent) }
-            .onFailure { Log.w(TAG, "Search match failed: ${it.message}") }
-            .getOrNull() ?: return null
+        val match = try { matchTrack(session, query, cache, isCurrent) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { Log.w(TAG, "Search match failed: ${error.message}"); null } ?: return null
 
         val trackId = match.id
-        val media = runCatching { requestUrl(session, trackId, format, isCurrent) }
-            .onFailure { Log.w(TAG, "requestUrl failed for track $trackId: ${it.message}") }
-            .getOrNull()
+        val media = try { requestUrl(session, trackId, format, isCurrent) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { Log.w(TAG, "requestUrl failed for track $trackId: ${error.message}"); null }
 
         if (media == null) {
             if (!isCurrent()) return null
@@ -243,7 +258,7 @@ object DeezerAudioProvider {
         return stream
     }
 
-    private fun session(account: Account, cache: AccountCache, isCurrent: () -> Boolean): Session? {
+    private suspend fun session(account: Account, cache: AccountCache, isCurrent: () -> Boolean): Session? {
         val now = System.currentTimeMillis()
         val previous = cache.session.get()
         if (previous != null && now - previous.establishedAt < SESSION_TTL_MS) return previous
@@ -277,7 +292,7 @@ object DeezerAudioProvider {
         return if (cache.session.compareAndSet(previous, session)) session else cache.session.get() ?: session
     }
 
-    private fun gateway(
+    private suspend fun gateway(
         arl: String,
         apiToken: String,
         method: String,
@@ -299,13 +314,10 @@ object DeezerAudioProvider {
             .post(body)
             .build()
         if (!isCurrent()) return null
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("gateway HTTP ${response.code}")
-            return JSONObject(response.body?.string().orEmpty())
-        }
+        return client.newCall(request).awaitJson()
     }
 
-    private fun matchTrack(session: Session, query: Query, cache: AccountCache, isCurrent: () -> Boolean): TrackMatching.Candidate? {
+    private suspend fun matchTrack(session: Session, query: Query, cache: AccountCache, isCurrent: () -> Boolean): TrackMatching.Candidate? {
         val key = query.cacheKey()
         val now = System.currentTimeMillis()
         cache.matches[key]?.let { cached ->
@@ -315,7 +327,7 @@ object DeezerAudioProvider {
         }
 
         query.isrc?.takeIf { it.isNotBlank() }?.let { isrc ->
-            val exact = runCatching { lookupByIsrc(isrc, isCurrent) }.getOrNull()
+            val exact = try { lookupByIsrc(isrc, isCurrent) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
             if (!isCurrent()) return null
             if (exact != null) {
                 cache.matches[key] = exact to (now + SEARCH_CACHE_MS)
@@ -357,29 +369,26 @@ object DeezerAudioProvider {
         return best
     }
 
-    private fun lookupByIsrc(isrc: String, isCurrent: () -> Boolean): TrackMatching.Candidate? {
+    private suspend fun lookupByIsrc(isrc: String, isCurrent: () -> Boolean): TrackMatching.Candidate? {
         val req = Request.Builder()
             .url("https://api.deezer.com/track/isrc:${URLEncoder.encode(isrc, "UTF-8")}")
             .header("Accept", "application/json")
             .build()
         if (!isCurrent()) return null
-        client.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) return null
-            val obj = JSONObject(res.body?.string() ?: return null)
-            if (obj.has("error")) return null
-            val id = obj.optLong("id", 0L).takeIf { it > 0L }?.toString() ?: return null
-            val title = obj.optString("title").takeIf { it.isNotBlank() } ?: return null
-            val artist = obj.optJSONObject("artist")?.optString("name")?.takeIf { it.isNotBlank() }
-            val album = obj.optJSONObject("album")?.optString("title")?.takeIf { it.isNotBlank() }
-            val durationMs = obj.optLong("duration", 0L).takeIf { it > 0L }?.times(1000L)
-            return TrackMatching.Candidate(
-                id = id,
-                title = title,
-                artists = listOfNotNull(artist),
-                album = album,
-                durationMs = durationMs
-            )
-        }
+        val obj = client.newCall(req).awaitJson()
+        if (obj.has("error")) return null
+        val id = obj.optLong("id", 0L).takeIf { it > 0L }?.toString() ?: return null
+        val title = obj.optString("title").takeIf { it.isNotBlank() } ?: return null
+        val artist = obj.optJSONObject("artist")?.optString("name")?.takeIf { it.isNotBlank() }
+        val album = obj.optJSONObject("album")?.optString("title")?.takeIf { it.isNotBlank() }
+        val durationMs = obj.optLong("duration", 0L).takeIf { it > 0L }?.times(1000L)
+        return TrackMatching.Candidate(
+            id = id,
+            title = title,
+            artists = listOfNotNull(artist),
+            album = album,
+            durationMs = durationMs
+        )
     }
 
     private class Media(
@@ -390,7 +399,7 @@ object DeezerAudioProvider {
         val encrypted: Boolean
     )
 
-    private fun requestUrl(
+    private suspend fun requestUrl(
         session: Session,
         trackId: String,
         format: String,
@@ -432,10 +441,7 @@ object DeezerAudioProvider {
             .build()
 
         if (!isCurrent()) return null
-        val json = client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("get_url HTTP ${response.code}")
-            JSONObject(response.body?.string().orEmpty())
-        }
+        val json = client.newCall(request).awaitJson()
 
         val first = json.optJSONArray("data")?.optJSONObject(0) ?: return null
         val media = first.optJSONArray("media")?.optJSONObject(0) ?: return null

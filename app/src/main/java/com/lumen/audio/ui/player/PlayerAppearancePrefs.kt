@@ -44,7 +44,7 @@ enum class SeekbarStyle {
     companion object {
         const val PREFERENCE_KEY = "seekbar_style"
         fun fromPreference(value: String?): SeekbarStyle = when (value) {
-            "apple", "apple_music" -> APPLE
+            null, "apple", "apple_music" -> APPLE
             "classic", "line" -> CLASSIC
             "liquid", "spatialwave" -> EXPRESSIVE
             else -> entries.firstOrNull { it.name == value } ?: WAVY
@@ -64,7 +64,11 @@ enum class MiniPlayerTheme {
 
     companion object {
         const val PREFERENCE_KEY = "mini_player_theme"
-        fun fromPreference(value: String?): MiniPlayerTheme = entries.firstOrNull { it.name == value } ?: DYNAMIC
+        fun fromPreference(value: String?): MiniPlayerTheme = when (value) {
+            "static", "solid", "none" -> STANDARD
+            "liquid", "blur" -> GLASS
+            else -> entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: DYNAMIC
+        }
         fun load(preferences: SharedPreferences): MiniPlayerTheme =
             fromPreference(preferences.all[PREFERENCE_KEY] as? String)
     }
@@ -89,7 +93,7 @@ enum class PlayerThemeStyle {
 @Immutable
 data class PlayerAppearanceState(
     val backgroundStyle: NowPlayingBackgroundStyle = NowPlayingBackgroundStyle.CANVAS,
-    val seekbarStyle: SeekbarStyle = SeekbarStyle.WAVY,
+    val seekbarStyle: SeekbarStyle = SeekbarStyle.APPLE,
     val miniPlayerTheme: MiniPlayerTheme = MiniPlayerTheme.DYNAMIC,
     val playerTheme: PlayerThemeStyle = PlayerThemeStyle.STANDARD,
     val swipeToSkipEnabled: Boolean = true,
@@ -97,13 +101,19 @@ data class PlayerAppearanceState(
     val allInOneLiquidGlass: Boolean = false,
     val expressiveShapeMorph: Boolean = true,
     val forceHighRefreshRate: Boolean = false,
-    val canvasTransitionStyle: CanvasTransitionStyle = CanvasTransitionStyle.CROSSFADE
+    val canvasTransitionStyle: CanvasTransitionStyle = CanvasTransitionStyle.SHUFFLE
 ) {
     val useGlassPlayer: Boolean get() = allInOneLiquidGlass || playerTheme == PlayerThemeStyle.GLASS
     val useGlassMiniPlayer: Boolean get() = allInOneLiquidGlass || miniPlayerTheme == MiniPlayerTheme.GLASS
 }
 
 object PlayerAppearancePrefs {
+    fun legacyGlassQuality(value: String?): String = when (value) {
+        "static", "solid", "none" -> "off"
+        "liquid" -> "liquid"
+        else -> "balanced"
+    }
+
     const val PREFERENCES_NAME = "AppSettings"
     const val SWIPE_TO_SKIP = "swipe_to_skip"
     const val ARTWORK_SWIPE_GESTURES = "artwork_swipe_gestures"
@@ -123,8 +133,8 @@ object PlayerAppearancePrefs {
         allInOneLiquidGlass = booleanValue(read(ALL_IN_ONE_LIQUID_GLASS), false),
         expressiveShapeMorph = booleanValue(read(EXPRESSIVE_SHAPE_MORPH), true),
         forceHighRefreshRate = booleanValue(read(FORCE_HIGH_REFRESH_RATE), false),
-        canvasTransitionStyle = CanvasTransitionStyle.fromPreference(
-            read(CanvasTransitionStyle.PREFERENCE_KEY) as? String ?: read("artwork_transition") as? String)
+        canvasTransitionStyle = CanvasTransitionStyle.fromSettings(
+            read(CanvasTransitionStyle.PREFERENCE_KEY), read("artwork_transition"))
     )
 
     private fun booleanValue(value: Any?, default: Boolean): Boolean = when (value) {
@@ -183,6 +193,7 @@ internal object ArtworkPageTransition {
     fun alpha(style: CanvasTransitionStyle, offset: Float): Float = when (style) {
         CanvasTransitionStyle.CROSSFADE, CanvasTransitionStyle.SHUFFLE -> 1f - distance(offset)
         CanvasTransitionStyle.FLIP -> if (distance(offset) < 0.5f) 1f else 0f
+        CanvasTransitionStyle.SLIDE -> 1f - 0.45f * distance(offset)
         CanvasTransitionStyle.PUSH -> 1f
     }
 
@@ -191,6 +202,7 @@ internal object ArtworkPageTransition {
         val safe = if (offset.isFinite()) offset else 0f
         return when (style) {
             CanvasTransitionStyle.PUSH -> 0f
+            CanvasTransitionStyle.SLIDE -> safe * 0.20f
             CanvasTransitionStyle.SHUFFLE -> safe * 0.86f
             else -> safe
         }
@@ -200,11 +212,15 @@ internal object ArtworkPageTransition {
         val safe = if (offset.isFinite()) offset.coerceIn(-1f, 1f) else 0f
         return when (style) {
             CanvasTransitionStyle.FLIP -> -safe * 180f
+            CanvasTransitionStyle.SLIDE -> -safe * 20f
             CanvasTransitionStyle.SHUFFLE -> -safe * 7f
             else -> 0f
         }
     }
 
-    fun scale(style: CanvasTransitionStyle, offset: Float): Float =
-        if (style == CanvasTransitionStyle.SHUFFLE) 1f - 0.08f * distance(offset) else 1f
+    fun scale(style: CanvasTransitionStyle, offset: Float): Float = when (style) {
+        CanvasTransitionStyle.SHUFFLE -> 1f - 0.08f * distance(offset)
+        CanvasTransitionStyle.SLIDE -> 1f - 0.28f * distance(offset)
+        else -> 1f
+    }
 }

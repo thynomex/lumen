@@ -18,9 +18,12 @@ class NewPipeDownloader internal constructor(private val client: Call.Factory) :
     private val requestContext = ThreadLocal<ExtractionRequest>()
     private val workers = ThreadPoolExecutor(2, 2, 0L, TimeUnit.MILLISECONDS,
         LinkedBlockingQueue(4), { task -> Thread(task, "StreamExtractor").apply { isDaemon = true } })
+    private val backgroundWorkers = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+        LinkedBlockingQueue(2), { task -> Thread(task, "StreamMetadata").apply { isDaemon = true } })
 
-    internal suspend fun <T> runExtraction(timeoutMs: Long, extract: () -> T): T =
+    internal suspend fun <T> runExtraction(timeoutMs: Long, background: Boolean = false, extract: () -> T): T =
         suspendCancellableCoroutine { continuation ->
+            val executor = if (background) backgroundWorkers else workers
             val context = ExtractionRequest(timeoutMs)
             val work = FutureTask<Unit> {
                 requestContext.set(context)
@@ -36,11 +39,11 @@ class NewPipeDownloader internal constructor(private val client: Call.Factory) :
             continuation.invokeOnCancellation {
                 context.cancel()
                 work.cancel(true)
-                workers.remove(work)
+                executor.remove(work)
             }
             if (!work.isCancelled) {
                 try {
-                    workers.execute(work)
+                    executor.execute(work)
                 } catch (busy: RejectedExecutionException) {
                     continuation.resumeWith(Result.failure(InterruptedIOException("Stream extractor is busy")))
                 }

@@ -103,6 +103,7 @@ private:
     std::unique_ptr<LockFreeRingBuffer> mRingBuffer;
     mutable std::mutex mStreamMutex;
     std::atomic<oboe::AudioStream*> mActiveStream{nullptr};
+    std::atomic<int32_t> mActiveBufferSizeInFrames{0};
 
     int32_t mSampleRate{44100};
     int32_t mChannelCount{2};
@@ -111,6 +112,7 @@ private:
 
     std::atomic<int64_t> mHardwareFrames{0};
     std::atomic<int64_t> mFinalDataFrame{0};
+    std::atomic<int32_t> mFinalBufferSizeInFrames{0};
     std::atomic<int64_t> mTotalFramesRendered{0};
     std::atomic<uint32_t> mUnderflowCount{0};
 

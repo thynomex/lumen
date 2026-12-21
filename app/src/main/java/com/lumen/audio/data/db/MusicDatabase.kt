@@ -24,6 +24,13 @@ abstract class MusicDatabase : RoomDatabase() {
                     MusicDatabase::class.java,
                     "spatialflow_music_database"
                 )
+                .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
+                .addCallback(object : Callback() {
+                    override fun onOpen(db: SupportSQLiteDatabase) {
+                        super.onOpen(db)
+                        db.execSQL("PRAGMA synchronous = NORMAL")
+                    }
+                })
                 .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, mergeReleaseSchema(5), mergeReleaseSchema(6))
                 .build()
                 INSTANCE = instance

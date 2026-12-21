@@ -8,13 +8,44 @@ import com.lumen.audio.data.innertube.SearchFilter
 import com.lumen.audio.data.innertube.SearchItem
 import com.lumen.audio.data.innertube.YouTubeMusic
 import com.lumen.audio.data.repository.CreateShareRequest
+import com.lumen.audio.data.repository.ShareSongResult
 import com.lumen.audio.data.repository.SharedSongRepository
+import com.lumen.audio.domain.error.DataError
+import com.lumen.audio.domain.error.Result
 import com.lumen.audio.domain.error.onFailure
 import com.lumen.audio.domain.error.onSuccess
+import com.lumen.audio.model.ArtistCredit
 import com.lumen.audio.model.SongItem
 import com.lumen.audio.ui.SnackbarController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
+
+internal fun shareSearchQuery(title: String, artist: String?): String =
+    listOfNotNull(title.trim().takeIf(String::isNotEmpty), ArtistCredit.known(artist)).joinToString(" ")
+
+internal fun shareSubject(title: String?, artist: String?): String =
+    listOfNotNull(title, ArtistCredit.known(artist)).joinToString(" - ")
+
+internal fun shareText(title: String?, artist: String?, url: String): String = buildString {
+    append("Listen")
+    title?.let { append(" to \"$it\"") }
+    ArtistCredit.known(artist)?.let { append(" by $it") }
+    append(" on Lumen:\n$url")
+}
+
+private fun fallbackShareUrl(title: String, artist: String?, videoId: String?): String {
+    val url = "https://music.youtube.com".toHttpUrl().newBuilder()
+    if (!videoId.isNullOrBlank()) url.addPathSegment("watch").addQueryParameter("v", videoId)
+    else url.addPathSegment("search").addQueryParameter("q", shareSearchQuery(title, artist))
+    return url.build().toString()
+}
+
+/** If the share service rejects an artistless record, keep the provider match already resolved for it. */
+internal fun CreateShareRequest.shareUrl(result: Result<ShareSongResult, DataError.Network>): String = when (result) {
+    is Result.Success -> result.data.url
+    is Result.Error -> fallbackShareUrl(title, artist, providerId.takeIf { provider.equals("youtube", ignoreCase = true) })
+}
 
 /**
  * Coordinates sharing a SongItem via the Cloudflare Worker API
@@ -23,18 +54,18 @@ import kotlinx.coroutines.withContext
 object SongShareHelper {
 
     private const val TAG = "SongShareHelper"
-    private val shareUrlCache = LruCache<String, String>(64)
-    private suspend fun resolveProviderInfo(song: SongItem): Pair<String, String> {
-        val existingVideoId = song.videoId
-            ?: song.contentUri.takeIf { it.scheme == "innertube" }?.host
+    private data class ShareKey(val id: Long, val videoId: String?, val title: String, val artist: String?)
+    private val shareUrlCache = LruCache<ShareKey, String>(64)
 
-        if (!existingVideoId.isNullOrBlank()) {
-            return "youtube" to existingVideoId
-        }
+    private fun youtubeId(song: SongItem): String? = song.videoId?.trim()?.takeIf(String::isNotEmpty)
+        ?: song.contentUri.takeIf { it.scheme == "innertube" }?.host?.takeIf(String::isNotBlank)
+
+    private suspend fun resolveProviderInfo(song: SongItem): Pair<String, String> {
+        youtubeId(song)?.let { return "youtube" to it }
 
         // If local song or song without videoId, find matching YouTube stream so recipients can play it
         try {
-            val query = "${song.title} ${song.artist}".trim()
+            val query = shareSearchQuery(song.title, song.artist)
             if (query.isNotBlank()) {
                 val searchResult = YouTubeMusic.search(query, SearchFilter.SONGS).getOrNull()
                     ?: YouTubeMusic.search(query).getOrNull()
@@ -59,14 +90,12 @@ object SongShareHelper {
 
     fun getFallbackShareUrl(song: SongItem?): String {
         if (song == null) return "https://${SharedSongRepository.SHARE_HOST}"
-        val id = song.videoId
-        return if (!id.isNullOrBlank()) "https://music.youtube.com/watch?v=${android.net.Uri.encode(id)}"
-        else "https://music.youtube.com/search?q=${android.net.Uri.encode("${song.title} ${song.artist}")}"
+        return fallbackShareUrl(song.title, song.artist, youtubeId(song))
     }
 
     suspend fun getOrGenerateShareUrl(context: Context, song: SongItem): String {
         if (context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE).getBoolean("offline_only_mode", false)) return getFallbackShareUrl(song)
-        val cacheKey = "${song.id}_${song.videoId ?: ""}"
+        val cacheKey = ShareKey(song.id, youtubeId(song), song.title, ArtistCredit.known(song.artist))
         val cachedUrl = shareUrlCache[cacheKey]
         if (cachedUrl != null) return cachedUrl
 
@@ -83,7 +112,7 @@ object SongShareHelper {
 
             val request = CreateShareRequest(
                 title = song.title.ifBlank { "Unknown Title" },
-                artist = song.artist.ifBlank { "Unknown Artist" },
+                artist = cacheKey.artist,
                 artworkUrl = artwork,
                 duration = durationSec,
                 provider = provider,
@@ -94,13 +123,10 @@ object SongShareHelper {
                 SharedSongRepository.from(context).createShare(request)
             }
 
-            var url = fallbackUrl
-            result.onSuccess { shareResult ->
-                url = shareResult.url
-                shareUrlCache.put(cacheKey, url)
-            }
+            val url = request.shareUrl(result)
+            result.onSuccess { shareUrlCache.put(cacheKey, url) }
             result.onFailure { error ->
-                Log.w(TAG, "Failed to create share link: $error, falling back to $fallbackUrl")
+                Log.w(TAG, "Failed to create share link: $error, falling back to $url")
             }
             url
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -146,8 +172,8 @@ object SongShareHelper {
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "image/png"
                 putExtra(Intent.EXTRA_STREAM, imageUri)
-                putExtra(Intent.EXTRA_SUBJECT, "${song?.title} - ${song?.artist}")
-                putExtra(Intent.EXTRA_TEXT, "Listen to \"${song?.title}\" by ${song?.artist} on Lumen:\n$shareUrl")
+                putExtra(Intent.EXTRA_SUBJECT, shareSubject(song?.title, song?.artist))
+                putExtra(Intent.EXTRA_TEXT, shareText(song?.title, song?.artist, shareUrl))
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
@@ -180,11 +206,8 @@ object SongShareHelper {
         try {
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "${song.title} - ${song.artist}")
-                putExtra(
-                    Intent.EXTRA_TEXT,
-                    "Listen to \"${song.title}\" by ${song.artist} on Lumen:\n$shareUrl"
-                )
+                putExtra(Intent.EXTRA_SUBJECT, shareSubject(song.title, song.artist))
+                putExtra(Intent.EXTRA_TEXT, shareText(song.title, song.artist, shareUrl))
             }
             val chooser = Intent.createChooser(shareIntent, "Share Song").apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

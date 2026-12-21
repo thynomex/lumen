@@ -6,9 +6,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import android.os.PowerManager
-import android.view.TextureView
-import androidx.annotation.RequiresApi
-import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -26,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -34,6 +32,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -46,14 +45,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.isActive
@@ -91,8 +83,10 @@ fun CanvasBackdropOverlay(
         else progress.snapTo(1f)
         outgoing = null
     }
-    LaunchedEffect(animate) {
-        if (animate) {
+    // Only the fallback for missing artwork and live Canvas layers needs a frame clock.
+    val animateGlow = animate && (current.artwork == null || current.canvasUrl != null)
+    LaunchedEffect(animateGlow) {
+        if (animateGlow) {
             var previous = 0L
             while (isActive) withFrameNanos { frame ->
                 if (previous != 0L) clock.longValue += (frame - previous).coerceIn(0L, 100_000_000L)
@@ -103,6 +97,13 @@ fun CanvasBackdropOverlay(
     val colors = remember(paletteColors) {
         if (paletteColors.isEmpty()) listOf(Color(0xFF172338), Color(0xFF34455E), Color(0xFF242C42)) else paletteColors.take(4).toList()
     }
+    val albumTint = remember(colors) {
+        Brush.verticalGradient(listOf(
+            colors.last().copy(alpha = 0.30f),
+            colors.first().copy(alpha = 0.20f),
+            colors.first().copy(alpha = 0.15f)
+        ))
+    }
     val glow = remember(colors) { colors.map { color -> Brush.radialGradient(listOf(color.copy(alpha = 0.42f), Color.Transparent), center = Offset.Zero, radius = 1f) } }
     Box(modifier.clipToBounds()) {
         outgoing?.let { previous ->
@@ -110,14 +111,13 @@ fun CanvasBackdropOverlay(
         }
         Box(Modifier.fillMaxSize().canvasTransition(transitionStyle, { progress.value }, true)) {
             CanvasArtwork(current.artwork, Modifier.fillMaxSize())
-            val session = LocalPlayerCanvas.current
-            session?.frame?.takeIf { session.url == current.canvasUrl }?.let { frame ->
-                Image(frame.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop,
-                    modifier = Modifier.align(Alignment.Center).fillMaxWidth(1f / 6).fillMaxHeight(1f / 6)
-                        .graphicsLayer { scaleX = 7.2f; scaleY = 7.2f }.blur(12.dp))
-            }
         }
         Canvas(Modifier.fillMaxSize()) {
+            if (current.artwork != null && current.canvasUrl == null) {
+                drawRect(Color.Black.copy(alpha = 0.48f))
+                drawRect(albumTint)
+                return@Canvas
+            }
             val seconds = clock.longValue / 1_000_000_000.0
             if (current.artwork == null && current.canvasUrl == null) drawRect(colors[0])
             for (index in colors.indices) {
@@ -158,7 +158,7 @@ private fun Modifier.canvasTransition(style: CanvasTransitionStyle, progress: ()
 @Composable
 private fun CanvasArtwork(model: Any?, modifier: Modifier) {
     val context = LocalContext.current
-    val decodeSize = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 128 else 40
+    val decodeSize = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 64 else 8
     val request = remember(context, model, decodeSize) {
         ImageRequest.Builder(context)
             .data(model)
@@ -167,28 +167,21 @@ private fun CanvasArtwork(model: Any?, modifier: Modifier) {
             .precision(coil.size.Precision.EXACT)
             .build()
     }
-    val blurEffect = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) CanvasArtworkBlur.create() else null
+    val saturation = remember {
+        androidx.compose.ui.graphics.ColorFilter.colorMatrix(
+            androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(2f) }
+        )
     }
-    AsyncImage(
-        model = request,
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
-        modifier = modifier.graphicsLayer {
-            renderEffect = blurEffect
-            // Overscan hides edge clamping artifacts from the strong atmospheric blur.
-            scaleX = 1.24f
-            scaleY = 1.24f
-        }
-    )
-}
-
-@RequiresApi(Build.VERSION_CODES.S)
-private object CanvasArtworkBlur {
-    @androidx.annotation.DoNotInline
-    fun create() = android.graphics.RenderEffect.createBlurEffect(
-        48f, 48f, android.graphics.Shader.TileMode.CLAMP
-    ).asComposeRenderEffect()
+    // Blur a small layer at roughly the same radius as the reference's 64 px bitmap.
+    Box(modifier, contentAlignment = Alignment.Center) {
+        AsyncImage(
+            model = request, contentDescription = null,
+            colorFilter = saturation, contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(1f / 6f)
+                .graphicsLayer { scaleX = 6f; scaleY = 6f }
+                .blur(24.dp)
+        )
+    }
 }
 
 @Composable
@@ -248,27 +241,14 @@ internal fun CanvasVideo(session: PlayerCanvas, captureBackdrop: Boolean, modifi
         player.play()
         onDispose { player.removeListener(listener); player.clearVideoSurface(); player.release() }
     }
-    var texture by remember(player) { mutableStateOf<TextureView?>(null) }
     androidx.compose.runtime.key(player) {
-        AndroidView(factory = { TextureView(it).also { view ->
-            view.isOpaque = false
-            texture = view
-            player.setVideoTextureView(view)
-        } }, modifier = modifier.graphicsLayer { alpha = if (firstFrame) 1f else 0f })
-    }
-    LaunchedEffect(texture, captureBackdrop, session) {
-        val view = texture ?: return@LaunchedEffect
-        if (!captureBackdrop) return@LaunchedEffect
-        var spare: android.graphics.Bitmap? = null
-        while (isActive) {
-            if (view.isAvailable && view.width > 0 && view.height > 0 && player.isPlaying) {
-                val width = (view.width / 6).coerceAtLeast(1)
-                val height = (view.height / 6).coerceAtLeast(1)
-                val target = spare?.takeIf { it.width == width && it.height == height }
-                    ?: android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
-                view.getBitmap(target)?.let { captured -> spare = session.frame; session.frame = captured }
+        // Keep the canvas on the GPU. BackdropOverlay uses the artwork/palette
+        // fallback and does not consume video frames for CPU-side processing.
+        AndroidView(factory = { view ->
+            android.view.TextureView(view).also { texture ->
+                texture.isOpaque = false
+                player.setVideoTextureView(texture)
             }
-            delay(125)
-        }
+        }, modifier = modifier.graphicsLayer { alpha = if (firstFrame) 1f else 0f })
     }
 }

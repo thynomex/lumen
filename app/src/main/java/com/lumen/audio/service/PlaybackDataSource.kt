@@ -12,18 +12,22 @@ internal fun Uri?.isRemotePlaybackUri(): Boolean =
 
 internal class PlaybackDataSource(
     private val cached: DataSource,
-    private val deezer: DataSource
+    private val deezer: DataSource,
+    private val cachedDeezer: DataSource = deezer
 ) : DataSource {
     private var active: DataSource? = null
 
     override fun addTransferListener(transferListener: TransferListener) {
         cached.addTransferListener(transferListener)
         deezer.addTransferListener(transferListener)
+        if (cachedDeezer !== deezer) {
+            cachedDeezer.addTransferListener(transferListener)
+        }
     }
 
     override fun open(dataSpec: DataSpec): Long {
         check(active == null)
-        val source = if (DeezerStreamUri.isStreamUri(dataSpec.uri)) deezer else cached
+        val source = if (DeezerStreamUri.isStreamUri(dataSpec.uri)) cachedDeezer else cached
         active = source
         return source.open(dataSpec)
     }

@@ -67,7 +67,8 @@ class LastFmCache(private val storage: LastFmCacheStorage, private val gson: Gso
     @Synchronized
     fun write(snapshot: LastFmCacheSnapshot) {
         val json = gson.toJson(snapshot)
-        require(json.toByteArray(Charsets.UTF_8).size <= 2_000_000)
+        // Quick lower-bound / UTF-8 check without double-encoding on the common path.
+        require(json.length <= 2_000_000 && (json.length <= 500_000 || json.toByteArray(Charsets.UTF_8).size <= 2_000_000))
         storage.write(json)
         memory = snapshot
         loaded = true

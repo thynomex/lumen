@@ -1,5 +1,6 @@
 package com.lumen.audio.ui.library
 
+import com.lumen.audio.model.ArtistCredit
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -63,18 +64,20 @@ internal fun PlaylistDownloadAction(title: String, songs: suspend () -> List<Son
     }
     if (!open) return
     var attempt by remember { mutableStateOf(0) }
-    val available by produceState<Result<List<SongItem>>?>(null, title, attempt) {
+    val available by produceState<Result<List<Pair<SongItem, Boolean>>>?>(null, title, attempt) {
         value = null
         value = try {
             Result.success(withContext(Dispatchers.IO) {
                 songs().filter { !it.videoId.isNullOrBlank() }.distinctBy { it.videoId }
-                    .filterNot { SongDownloader.isSongDownloaded(context, it) }
+                    .map { it to SongDownloader.isSongDownloaded(context, it) }
             })
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (error: Exception) { Result.failure(error) }
     }
-    val missing = available?.getOrNull().orEmpty()
-    var selected by remember(available) { mutableStateOf(missing.mapTo(mutableSetOf()) { it.videoId!! }.toSet()) }
+    val allTracks = available?.getOrNull().orEmpty()
+    val offline = remember(allTracks) { allTracks.filter { it.second }.mapNotNull { it.first.videoId }.toSet() }
+    val tracks = remember(allTracks) { allTracks.map { it.first } }
+    var selected by remember(available) { mutableStateOf(tracks.mapNotNull { it.videoId }.toSet() - offline) }
     var format by remember { mutableStateOf(PlaybackQolPreferences(context).downloadFormat) }
     AlertDialog(
         onDismissRequest = { open = false },
@@ -85,21 +88,27 @@ internal fun PlaylistDownloadAction(title: String, songs: suspend () -> List<Son
                 when {
                     available == null -> Text("Checking downloads…")
                     available?.isFailure == true -> TextButton(onClick = { attempt++ }) { Text("Unable to load tracks. Retry") }
-                    missing.isEmpty() -> Text("All tracks are already available offline.")
+                    tracks.isEmpty() -> Text("No downloadable tracks.")
                     else -> {
+                        if (offline.isNotEmpty()) {
+                            val skipOffline = selected.none { it in offline }
+                            FilterChip(selected = !skipOffline, onClick = {
+                                selected = if (skipOffline) selected + offline else selected - offline
+                            }, label = { Text(if (skipOffline) "Include offline (${offline.size})" else "Skip offline") })
+                        }
                         TextButton(onClick = {
-                            selected = if (selected.size == missing.size) emptySet() else missing.map { it.videoId!! }.toSet()
-                        }) { Text(if (selected.size == missing.size) "Deselect all" else "Select all") }
+                            selected = if (selected.size == tracks.size) emptySet() else tracks.map { it.videoId!! }.toSet()
+                        }) { Text(if (selected.size == tracks.size) "Deselect all" else "Select all") }
                         LazyColumn(Modifier.heightIn(max = 320.dp)) {
-                            items(missing, key = { it.videoId!! }) { song ->
+                            items(tracks, key = { it.videoId!! }) { song ->
                                 val id = song.videoId!!
                                 Row(Modifier.fillMaxWidth().toggleable(id in selected, role = Role.Checkbox) {
                                     selected = if (it) selected + id else selected - id
                                 }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Checkbox(id in selected, onCheckedChange = null)
                                     Column(Modifier.padding(start = 10.dp)) {
-                                        Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(song.artist, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(song.title + if (id in offline) " · Offline" else "", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(ArtistCredit.display(song.artist), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
                             }
@@ -110,7 +119,16 @@ internal fun PlaylistDownloadAction(title: String, songs: suspend () -> List<Son
         },
         confirmButton = {
             TextButton(enabled = selected.isNotEmpty(), onClick = {
-                missing.filter { it.videoId in selected }.forEach { SongDownloader.downloadSong(context, it, format, title) }
+                tracks.filter { it.videoId in selected }.forEach { song ->
+                    val id = song.videoId
+                    SongDownloader.downloadSong(
+                        context = context,
+                        song = song,
+                        format = format,
+                        playlistTitle = title,
+                        replaceExisting = id in offline
+                    )
+                }
                 open = false
             }) { Text("Download (${selected.size})") }
         },

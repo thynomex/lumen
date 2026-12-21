@@ -26,6 +26,8 @@ internal class LyricsDiskLruCache(
     private val gson = Gson()
     private var initialized = false
     private var lastAccess = 0L
+    private val entrySizes = LinkedHashMap<String, Long>()
+    private var totalBytes = 0L
 
     init {
         require(maxBytes > 0 && maxEntryBytes > 0 && maxEntries > 0)
@@ -34,6 +36,8 @@ internal class LyricsDiskLruCache(
     private fun initialize() {
         if (initialized && directory.isDirectory) return
         check(directory.isDirectory || directory.mkdirs())
+        entrySizes.clear()
+        totalBytes = 0L
         directory.listFiles().orEmpty().forEach { file ->
             when {
                 file.name.endsWith(".tmp") -> file.delete()
@@ -43,9 +47,15 @@ internal class LyricsDiskLruCache(
                 }
             }
         }
-        trim()
-        lastAccess = maxOf(lastAccess, directory.listFiles().orEmpty().maxOfOrNull { it.lastModified() } ?: 0L)
+        directory.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".json") }.forEach { file ->
+            if (file.length() in 1..maxEntryBytes.toLong()) {
+                entrySizes[file.name] = file.length()
+                totalBytes += file.length()
+                lastAccess = maxOf(lastAccess, file.lastModified())
+            } else file.delete()
+        }
         initialized = true
+        trim()
     }
 
     internal fun fileFor(key: String): File {
@@ -59,21 +69,21 @@ internal class LyricsDiskLruCache(
         val file = fileFor(key)
         if (!file.isFile) return null
         if (file.length() !in 1..maxEntryBytes.toLong()) {
-            file.delete()
+            deleteTracked(file)
             return null
         }
         try {
             // A bounded read also tolerates a corrupt file that changes size after length().
-            val bytes = file.inputStream().use { input ->
-                val buffer = ByteArray(maxEntryBytes + 1)
-                var count = 0
-                while (count < buffer.size) {
-                    val read = input.read(buffer, count, buffer.size - count)
+            val length = file.length().toInt()
+            val bytes = ByteArray(length)
+            file.inputStream().use { input ->
+                var offset = 0
+                while (offset < bytes.size) {
+                    val read = input.read(bytes, offset, bytes.size - offset)
                     if (read < 0) break
-                    count += read
+                    offset += read
                 }
-                check(count <= maxEntryBytes)
-                buffer.copyOf(count)
+                check(offset == bytes.size)
             }
             val entry = gson.fromJson(String(bytes, Charsets.UTF_8), Entry::class.java)
             check(entry != null && entry.key == key)
@@ -81,7 +91,7 @@ internal class LyricsDiskLruCache(
             touch(file)
             entry
         } catch (_: Exception) {
-            file.delete()
+            deleteTracked(file)
             null
         }
     }.getOrNull()
@@ -117,6 +127,8 @@ internal class LyricsDiskLruCache(
                 }
                 backup.delete()
             }
+            val oldSize = entrySizes.put(target.name, bytes.size.toLong()) ?: 0L
+            totalBytes += bytes.size - oldSize
             touch(target)
             trim()
             true
@@ -128,9 +140,15 @@ internal class LyricsDiskLruCache(
     fun remove(key: String) {
         runCatching {
             initialize()
-            fileFor(key).delete()
-            File(directory, fileFor(key).name + ".bak").delete()
+            val target = fileFor(key)
+            deleteTracked(target)
+            File(directory, target.name + ".bak").delete()
         }
+    }
+
+    private fun deleteTracked(file: File) {
+        if (file.delete()) totalBytes -= entrySizes.remove(file.name) ?: 0L
+        else entrySizes.remove(file.name)?.let { totalBytes -= it }
     }
 
     private fun touch(file: File) {
@@ -139,19 +157,13 @@ internal class LyricsDiskLruCache(
     }
 
     private fun trim() {
-        val files = directory.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".json") }
-            .filter { file ->
-                if (file.length() !in 1..maxEntryBytes.toLong()) { file.delete(); false } else true
-            }
+        if (totalBytes <= maxBytes && entrySizes.size <= maxEntries) return
+        val files = entrySizes.keys.map { File(directory, it) }.filter(File::isFile)
             .sortedBy { it.lastModified() }
-        var size = files.sumOf { it.length() }
-        var count = files.size
         files.forEach { file ->
-            if (size > maxBytes || count > maxEntries) {
-                val length = file.length()
+            if (totalBytes > maxBytes || entrySizes.size > maxEntries) {
                 if (file.delete()) {
-                    size -= length
-                    count--
+                    totalBytes -= entrySizes.remove(file.name) ?: 0L
                 }
             }
         }
