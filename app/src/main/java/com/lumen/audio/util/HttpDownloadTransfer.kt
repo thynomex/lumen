@@ -85,11 +85,12 @@ internal suspend fun OkHttpClient.awaitParallelAudioDownload(
     expectedBytes: Long?,
     chunkSizeBytes: Long = PARALLEL_CHUNK_BYTES,
     parallelism: Int = MAX_PARALLEL_CHUNKS,
+    extraHeaders: Map<String, String> = emptyMap(),
     onProgress: (Int) -> Unit = {}
 ): Long {
-    val totalBytes = expectedBytes?.takeIf { it > 0L } ?: probeTotalBytes(url, userAgent)
+    val totalBytes = expectedBytes?.takeIf { it > 0L } ?: probeTotalBytes(url, userAgent, extraHeaders)
     if (totalBytes == null || totalBytes < PARALLEL_THRESHOLD_BYTES) {
-        val req = Request.Builder().url(url).header("User-Agent", userAgent).build()
+        val req = buildDownloadRequest(url, userAgent, extraHeaders)
         return newCall(req).awaitAudioDownload(target, totalBytes, onProgress)
     }
 
@@ -132,6 +133,7 @@ internal suspend fun OkHttpClient.awaitParallelAudioDownload(
                             downloadChunkWithRetry(
                                 url = url,
                                 userAgent = userAgent,
+                                extraHeaders = extraHeaders,
                                 channel = channel,
                                 start = start,
                                 end = end,
@@ -150,7 +152,7 @@ internal suspend fun OkHttpClient.awaitParallelAudioDownload(
         return totalBytes
     } catch (fallback: RangeUnsupportedException) {
         target.delete()
-        val req = Request.Builder().url(url).header("User-Agent", userAgent).build()
+        val req = buildDownloadRequest(url, userAgent, extraHeaders)
         return newCall(req).awaitAudioDownload(target, totalBytes, onProgress)
     } catch (error: Throwable) {
         if (!success) target.delete()
@@ -158,14 +160,36 @@ internal suspend fun OkHttpClient.awaitParallelAudioDownload(
     }
 }
 
+private fun buildDownloadRequest(
+    url: String,
+    fallbackUserAgent: String,
+    extraHeaders: Map<String, String>,
+    rangeHeader: String? = null
+): Request {
+    val builder = Request.Builder().url(url)
+    var hasUserAgent = false
+    for ((name, value) in extraHeaders) {
+        if (name.equals("Range", ignoreCase = true)) continue
+        if (name.equals("User-Agent", ignoreCase = true)) hasUserAgent = true
+        builder.header(name, value)
+    }
+    if (!hasUserAgent) {
+        builder.header("User-Agent", fallbackUserAgent)
+    }
+    if (rangeHeader != null) {
+        builder.header("Range", rangeHeader)
+    }
+    return builder.build()
+}
+
 private class RangeUnsupportedException : IOException("Server does not support HTTP Range")
 
-private suspend fun OkHttpClient.probeTotalBytes(url: String, userAgent: String): Long? {
-    val req = Request.Builder()
-        .url(url)
-        .header("User-Agent", userAgent)
-        .header("Range", "bytes=0-0")
-        .build()
+private suspend fun OkHttpClient.probeTotalBytes(
+    url: String,
+    userAgent: String,
+    extraHeaders: Map<String, String> = emptyMap()
+): Long? {
+    val req = buildDownloadRequest(url, userAgent, extraHeaders, rangeHeader = "bytes=0-0")
     return try {
         newCall(req).awaitResponseForRange { response ->
             when (response.code) {
@@ -193,6 +217,7 @@ internal fun parseTotalFromContentRange(header: String?): Long? {
 private suspend fun OkHttpClient.downloadChunkWithRetry(
     url: String,
     userAgent: String,
+    extraHeaders: Map<String, String>,
     channel: FileChannel,
     start: Long,
     end: Long,
@@ -204,11 +229,7 @@ private suspend fun OkHttpClient.downloadChunkWithRetry(
         currentCoroutineContext().ensureActive()
         var reportedForAttempt = 0L
         try {
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", userAgent)
-                .header("Range", "bytes=$start-$end")
-                .build()
+            val req = buildDownloadRequest(url, userAgent, extraHeaders, rangeHeader = "bytes=$start-$end")
             newCall(req).awaitResponseForRange { response ->
                 when (response.code) {
                     206 -> Unit

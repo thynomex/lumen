@@ -73,6 +73,7 @@ object YouTubeMusic {
     @JvmStatic
     fun invalidateStream(videoId: String) {
         nativeRetryPolicy.invalidate(videoId)
+        InnerTubeXResolver.invalidateVideo(videoId)
         // Drop raw URLs first, before a facade waiter can rejoin a fresh generation.
         NewPipeStreamExtractor.clearVideoCache(videoId)
         streamUrlCache.invalidateMatching { it.videoId == videoId }
@@ -116,71 +117,73 @@ object YouTubeMusic {
 
     // ========== Search ==========
 
+    internal suspend fun executeSearchWithFallback(
+        androidMusic: suspend () -> SearchResult?,
+        innerTubeX: suspend () -> SearchResult?,
+        webRemix: suspend () -> SearchResult,
+        preferInnerTubeX: Boolean = false,
+        onFallback: (String, Exception) -> Unit = { msg, err -> Log.w(TAG, "$msg: ${err.message}") }
+    ): SearchResult {
+        suspend fun tryStep(label: String, block: suspend () -> SearchResult?): SearchResult? = try {
+            block()?.takeIf { it.items.isNotEmpty() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            onFallback(label, error)
+            null
+        }
+
+        val first = if (preferInnerTubeX) {
+            tryStep("InnerTubeX search failed, falling back to ANDROID_MUSIC", innerTubeX)
+                ?: tryStep("ANDROID_MUSIC search failed, falling back to WEB_REMIX", androidMusic)
+        } else {
+            tryStep("ANDROID_MUSIC search failed, falling back to InnerTubeX", androidMusic)
+                ?: tryStep("InnerTubeX search failed, falling back to WEB_REMIX", innerTubeX)
+        }
+        return first ?: webRemix()
+    }
+
     suspend fun search(query: String, filter: SearchFilter? = null): Result<SearchResult> = withContext(Dispatchers.IO) {
         requestWithDeadline(20_000L) {
-            val innerTubeXResult = try {
-                val page = InnerTubeBase.withAnonymousFallbackOnAuthError {
-                    innerTubeX.searchPage(query, InnerTubePageMapper.toItxSearchFilter(filter))
+            val parsed = executeSearchWithFallback(
+                androidMusic = {
+                    InnerTubeParser.parseSearchResponse(InnerTubeClient.searchAndroidMusic(query, filter?.value))
+                },
+                innerTubeX = {
+                    val page = InnerTubeBase.withAnonymousFallbackOnAuthError {
+                        innerTubeX.searchPage(query, InnerTubePageMapper.toItxSearchFilter(filter))
+                    }
+                    withContext(Dispatchers.Default) { InnerTubePageMapper.toSearchResult(page) }
+                },
+                webRemix = {
+                    InnerTubeParser.parseSearchResponse(InnerTubeClient.search(query, filter?.value))
                 }
-                withContext(Dispatchers.Default) { InnerTubePageMapper.toSearchResult(page) }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.w(TAG, "InnerTubeX search failed, using legacy client: ${error.message}")
-                null
-            }
-            if (innerTubeXResult != null && innerTubeXResult.items.isNotEmpty()) {
-                return@requestWithDeadline innerTubeXResult.also { rememberItems(it.items) }
-            }
-            val mobileResult = try {
-                InnerTubeParser.parseSearchResponse(InnerTubeClient.searchAndroidMusic(query, filter?.value))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.w(TAG, "ANDROID_MUSIC search failed, falling back to WEB_REMIX: ${error.message}")
-                null
-            }
-            val parsed = if (mobileResult != null && mobileResult.items.isNotEmpty()) {
-                mobileResult
-            } else {
-                InnerTubeParser.parseSearchResponse(InnerTubeClient.search(query, filter?.value))
-            }
+            )
             parsed.also { rememberItems(it.items) }
         }
     }
 
     suspend fun searchContinuation(continuation: String): Result<SearchResult> = withContext(Dispatchers.IO) {
         requestWithDeadline(20_000L) {
-            val innerTubeXResult = try {
-                val page = InnerTubeBase.withAnonymousFallbackOnAuthError {
-                    innerTubeX.moreSearchResults(InnerTubePageMapper.resolveContinuation(continuation))
-                }
-                SearchResult(
-                    items = page.items.map(InnerTubePageMapper::toSearchItem),
-                    continuation = InnerTubePageMapper.rememberContinuation(page.continuation)
-                )
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.w(TAG, "InnerTubeX search continuation failed, using legacy client: ${error.message}")
-                null
-            }
-            if (innerTubeXResult != null && innerTubeXResult.items.isNotEmpty()) {
-                return@requestWithDeadline innerTubeXResult.also { rememberItems(it.items) }
-            }
-            val mobileResult = try {
-                InnerTubeParser.parseSearchResponse(InnerTubeClient.searchAndroidMusic("", continuation = continuation))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.w(TAG, "ANDROID_MUSIC search continuation failed, falling back to WEB_REMIX: ${error.message}")
-                null
-            }
-            val parsed = if (mobileResult != null && mobileResult.items.isNotEmpty()) {
-                mobileResult
-            } else {
-                InnerTubeParser.parseSearchResponse(InnerTubeClient.search("", continuation = continuation))
-            }
+            val isInnerTubeXToken = InnerTubePageMapper.hasCachedContinuation(continuation)
+            val parsed = executeSearchWithFallback(
+                androidMusic = {
+                    InnerTubeParser.parseSearchResponse(InnerTubeClient.searchAndroidMusic("", continuation = continuation))
+                },
+                innerTubeX = {
+                    val page = InnerTubeBase.withAnonymousFallbackOnAuthError {
+                        innerTubeX.moreSearchResults(InnerTubePageMapper.resolveContinuation(continuation))
+                    }
+                    SearchResult(
+                        items = page.items.map(InnerTubePageMapper::toSearchItem),
+                        continuation = InnerTubePageMapper.rememberContinuation(page.continuation)
+                    )
+                },
+                webRemix = {
+                    InnerTubeParser.parseSearchResponse(InnerTubeClient.search("", continuation = continuation))
+                },
+                preferInnerTubeX = isInnerTubeXToken
+            )
             parsed.also { rememberItems(it.items) }
         }
     }
@@ -249,6 +252,31 @@ object YouTubeMusic {
     /** Resolves the same source as playback, without starting account playback tracking. */
     suspend fun getDownloadStream(videoId: String?): Result<StreamData> = requestWithDeadline(30_000L) {
         require(!videoId.isNullOrBlank()) { "Invalid videoId" }
+        val key = NewPipeStreamExtractor.selectionKey(videoId)
+        val innerTubeXStream = try {
+            withTimeoutOrNull(12_000L) {
+                InnerTubeXResolver.extractAudio(
+                    videoId = videoId,
+                    preferOpus = key.preferOpus,
+                    isDataSaver = key.quality == StreamQuality.DATA_SAVER
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "InnerTubeX download extraction failed, falling back: ${error.message}")
+            null
+        }
+        if (innerTubeXStream != null && innerTubeXStream.url.isNotBlank()) {
+            return@requestWithDeadline StreamData(
+                url = innerTubeXStream.url,
+                mimeType = innerTubeXStream.mimeType.ifBlank { "audio/mp4" },
+                bitrate = innerTubeXStream.kbps * 1000,
+                contentLength = null,
+                audioQuality = null,
+                isProgressive = true
+            )
+        }
         val stream = selectedPlayerResult(videoId).streams.first()
         if (!stream.isProgressive) throw IOException("This stream cannot be saved as an offline audio file")
         stream

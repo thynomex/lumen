@@ -50,7 +50,7 @@ object InnerTubeClient {
             addProperty("clientName", "WEB_REMIX")
             addProperty("clientVersion", "1.20260531.05.00")
             addProperty("hl", Locale.getDefault().language)
-            addProperty("gl", Locale.getDefault().country.ifEmpty { "US" })
+            addProperty("gl", YtmRegionManager.getRegionCode())
             visitorData?.let { addProperty("visitorData", it) }
         }
         return JsonObject().apply { add("client", client) }
@@ -100,7 +100,7 @@ object InnerTubeClient {
             addProperty("osName", "Android")
             addProperty("osVersion", "14")
             addProperty("hl", Locale.getDefault().language)
-            addProperty("gl", Locale.getDefault().country.ifEmpty { "US" })
+            addProperty("gl", YtmRegionManager.getRegionCode())
         }
         return JsonObject().apply { add("client", client) }
     }

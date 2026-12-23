@@ -40,6 +40,8 @@ object InnerTubePageMapper {
         return cont.token
     }
 
+    fun hasCachedContinuation(token: String): Boolean = continuationCache.containsKey(token)
+
     fun resolveContinuation(token: String): PageContinuation =
         continuationCache[token] ?: PageContinuation(token = token, visitorData = InnerTubeBase.visitorData)
 

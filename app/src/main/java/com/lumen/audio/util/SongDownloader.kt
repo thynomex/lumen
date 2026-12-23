@@ -18,6 +18,7 @@ import com.arthenica.ffmpegkit.ReturnCode
 import com.lumen.audio.R
 import com.lumen.audio.data.innertube.AudioCacheIdentity
 import com.lumen.audio.data.innertube.InnerTubeHttpException
+import com.lumen.audio.data.innertube.InnerTubeXResolver
 import com.lumen.audio.data.innertube.ResolvedStream
 import com.lumen.audio.data.innertube.SharedHttpClients
 import com.lumen.audio.data.innertube.StreamData
@@ -191,8 +192,12 @@ object SongDownloader {
                             throw IOException(NETWORK_REQUIRED)
                         }
                         SharedHttpClients.downloads.awaitParallelAudioDownload(
-                            url = networkStream.url, userAgent = DOWNLOAD_USER_AGENT, target = targetFile,
-                            expectedBytes = networkStream.contentLength, onProgress = onProgress
+                            url = networkStream.url,
+                            userAgent = DOWNLOAD_USER_AGENT,
+                            target = targetFile,
+                            expectedBytes = networkStream.contentLength,
+                            extraHeaders = InnerTubeXResolver.headersFor(networkStream.url).orEmpty(),
+                            onProgress = onProgress
                         )
                         return networkStream
                     }
@@ -233,7 +238,10 @@ object SongDownloader {
                     } catch (error: InnerTubeHttpException) {
                         if (error.statusCode !in listOf(401, 403, 410)) throw error
                         if (lossless != null) HiFiStreams.rejectIfResolved(stream.url)
-                        else if (networkDownloadAllowed(appContext)) YouTubeMusic.invalidateStream(videoId)
+                        else if (networkDownloadAllowed(appContext)) {
+                            InnerTubeXResolver.onRefused(stream.url)
+                            YouTubeMusic.invalidateStream(videoId)
+                        }
                         val refreshed = if (lossless != null && networkDownloadAllowed(appContext)) {
                             HiFiStreams.resolve(appContext, song, forLosslessDownload = true)?.takeIf { networkDownloadAllowed(appContext) }
                         } else null

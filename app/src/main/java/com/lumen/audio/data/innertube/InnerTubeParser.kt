@@ -317,7 +317,13 @@ object InnerTubeParser {
 
         if (watchEndpoint != null) {
             val videoId = watchEndpoint.get("videoId")?.asString ?: return null
-            if (isVideoSubtitle(subtitle)) videoResultIds.add(videoId)
+            val videoType = watchEndpoint
+                .path("watchEndpointMusicSupportedConfigs.watchEndpointMusicConfig.musicVideoType")
+                ?.asString
+            val isVideo = isVideoSubtitle(subtitle) ||
+                videoType == "MUSIC_VIDEO_TYPE_OMV" ||
+                videoType == "MUSIC_VIDEO_TYPE_UGC"
+            if (isVideo) videoResultIds.add(videoId)
             val artists = MusicByline.from(data, track = true).ifEmpty { listOfNotNull(fallbackArtist) }
             val artistId = artists.firstOrNull()?.id
                 ?: extractMenuBrowseId(menuItems, "MUSIC_PAGE_TYPE_ARTIST")
@@ -334,7 +340,9 @@ object InnerTubeParser {
                     duration = durationText,
                     durationMs = parseDuration(durationText),
                     thumbnailUrl = thumb,
-                    isExplicit = hasExplicitBadge(data)
+                    isExplicit = hasExplicitBadge(data),
+                    isVideo = isVideo,
+                    musicVideoType = videoType
                 ),
                 topResult = topResult
             )

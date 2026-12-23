@@ -223,4 +223,44 @@ class HttpDownloadTransferTest {
         assertEquals(total.toLong(), written)
         assertArrayEquals(payload, target.readBytes())
     }
+
+    @Test fun parallelRangeDownloadForwardsClientHeadersAndOverridesUserAgent() = runBlocking {
+        val total = 600_000
+        val payload = ByteArray(total) { i -> (i and 0xFF).toByte() }
+        val seenUserAgents = java.util.Collections.synchronizedList(mutableListOf<String?>())
+        val seenOrigins = java.util.Collections.synchronizedList(mutableListOf<String?>())
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            seenUserAgents += req.header("User-Agent")
+            seenOrigins += req.header("Origin")
+            val range = req.header("Range")!!
+            val parts = range.removePrefix("bytes=").split('-')
+            val start = parts[0].toInt()
+            val end = parts[1].toInt()
+            val slice = payload.copyOfRange(start, end + 1)
+            Response.Builder()
+                .request(req).protocol(Protocol.HTTP_1_1).code(206).message("Partial Content")
+                .header("Content-Range", "bytes $start-$end/$total")
+                .body(okhttp3.ResponseBody.create(null, slice)).build()
+        }.build()
+
+        val target = File(temporary.root, "headers.part")
+        val written = client.awaitParallelAudioDownload(
+            url = "https://cdn.example/itx.m4a",
+            userAgent = "FallbackFirefox",
+            target = target,
+            expectedBytes = null,
+            chunkSizeBytes = 256 * 1024L,
+            parallelism = 3,
+            extraHeaders = mapOf(
+                "User-Agent" to "com.google.ios.youtube/20.11.6",
+                "Origin" to "https://music.youtube.com"
+            )
+        )
+
+        assertEquals(total.toLong(), written)
+        assertArrayEquals(payload, target.readBytes())
+        assertTrue(seenUserAgents.isNotEmpty() && seenUserAgents.all { it == "com.google.ios.youtube/20.11.6" })
+        assertTrue(seenOrigins.isNotEmpty() && seenOrigins.all { it == "https://music.youtube.com" })
+    }
 }

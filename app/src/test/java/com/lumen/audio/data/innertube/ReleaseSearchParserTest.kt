@@ -102,10 +102,12 @@ class ReleaseSearchParserTest {
         assertEquals("UCadele", top.song.artistId)
         assertEquals("MPRE25", top.song.albumId)
         assertTrue(top.song.isExplicit)
+        assertFalse(top.song.isVideo)
 
         val video = items[1] as SearchItem.Song
         assertFalse(video.topResult)
         assertEquals("vid-mv", video.song.videoId)
+        assertTrue(video.song.isVideo)
 
         val undercard = items[2] as SearchItem.Song
         assertEquals("vid-slowed", undercard.song.videoId)
