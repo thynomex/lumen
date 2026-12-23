@@ -19,6 +19,7 @@ import com.lumen.audio.data.innertube.potoken.PoTokenWebView
 import com.lumen.audio.data.cache.CacheAutoTrimWorker
 import com.lumen.audio.data.lyrics.providers.UnifiedLyricsAccess
 import com.lumen.audio.data.sourcepool.SourcePoolAccounts
+import com.lumen.audio.data.sourcepool.SourcePoolRefreshWorker
 import com.lumen.audio.service.cast.CastManager
 import androidx.work.Configuration
 import dagger.hilt.android.HiltAndroidApp
@@ -119,6 +120,7 @@ class LumenApplication : Application(), ImageLoaderFactory, Configuration.Provid
             val prefs = getSharedPreferences("AppSettings", MODE_PRIVATE)
             UnifiedLyricsAccess.migrate(this@LumenApplication)
             CacheAutoTrimWorker.schedulePeriodicTrim(this@LumenApplication)
+            SourcePoolRefreshWorker.schedulePeriodicRefresh(this@LumenApplication)
             if (prefs.getBoolean("smart_trim_on_startup", true)) {
                 CacheAutoTrimWorker.trimNow(this@LumenApplication)
             }

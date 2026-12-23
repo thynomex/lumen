@@ -13,10 +13,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SourcePoolAccountFeedTest {
@@ -158,27 +156,104 @@ class SourcePoolAccountFeedTest {
     }
 
     @Test
-    fun oversizedAccountArraysAreRejectedForEveryProvider() {
-        val oversized = List(129) { "{}" }.joinToString(",")
-        for (provider in listOf("deezer", "qobuz", "tidal")) {
-            val body = """{"$provider":{"accounts":[$oversized]}}"""
-            assertThrows(IOException::class.java) { SourcePoolAccounts.parseFeed(body, "test") }
-        }
+    fun forcedRefreshReplacesFreshCredentialsAndUpdatesCounts() = runTest {
+        val feed = SourcePoolAccountFeed(backgroundScope) { 10L }
+        val old = snapshot("old")
+        val replacement = SourcePoolAccounts.Snapshot(
+            tidal = listOf(SourcePoolAccounts.TidalAccount("new", null, "US", true, poolId = 7))
+        )
+        assertTrue(feed.refresh(online) { old })
+        assertTrue(feed.refresh(online, force = true) { replacement })
+        assertSame(replacement, feed.snapshot)
+        assertFalse(feed.isCurrent(old))
+        assertEquals(Triple(1, 0, 0), feed.counts.value)
     }
 
     @Test
-    fun parserReadsSupportedFieldsAndSkipsUnknownOrIncompleteEntries() {
-        val body = """
-            {
-              "unknown": [1, {"ignored": true}],
-              "deezer": {"accounts": [null, {}, {"arl": "sample"}]},
-              "tidal": {"accounts": [{"token": "sample", "premium": true, "extra": {"ignored": [1]}}]},
-              "qobuz": {"accounts": [{"token": "incomplete"}, {"token": "sample", "appId": "id", "appSecret": "secret"}]}
-            }
-        """.trimIndent()
-        val parsed = SourcePoolAccounts.parseFeed(body, "test")
-        assertEquals(listOf("sample"), parsed.deezerArls)
-        assertEquals(listOf(SourcePoolAccounts.TidalAccount("sample", null, "US", true)), parsed.tidal)
-        assertEquals(listOf(SourcePoolAccounts.QobuzAccount("sample", "id", "secret", false)), parsed.qobuz)
+    fun forcedRefreshHonorsTheFailureRetryDelay() = runTest {
+        var clock = 10L
+        val feed = SourcePoolAccountFeed(backgroundScope) { clock }
+        assertTrue(feed.refresh(online) { snapshot("old") })
+        assertFalse(feed.refresh(online, force = true) { null })
+        assertFalse(feed.refresh(online, force = true) { error("Forced retry during cooldown") })
+        clock += SourcePoolAccountFeed.RETRY_DELAY_MS
+        assertTrue(feed.refresh(online, force = true) { snapshot("new") })
+    }
+
+    @Test
+    fun reportResponseCannotReviveAnExpiredLease() = runTest {
+        var clock = 10L
+        val feed = SourcePoolAccountFeed(backgroundScope) { clock }
+        val account = SourcePoolAccounts.TidalAccount("old", null, "US", true, poolId = 7)
+        val old = SourcePoolAccounts.Snapshot(tidal = listOf(account))
+        assertTrue(feed.refresh(online) { old })
+        clock += SourcePoolAccountFeed.REFRESH_TTL_MS
+        assertFalse(feed.applyReport(old, "tidal", 7, SourcePoolAccounts.Snapshot(tidal = listOf(account.copy(token = "new")))))
+        assertTrue(feed.snapshot.tidal.isEmpty())
+    }
+
+    @Test
+    fun concurrentReportsForDifferentAccountsPreserveBothReplacements() = runTest {
+        val feed = SourcePoolAccountFeed(backgroundScope) { 10L }
+        val first = SourcePoolAccounts.TidalAccount("first", null, "US", true, poolId = 7)
+        val second = SourcePoolAccounts.TidalAccount("second", null, "US", true, poolId = 8)
+        val firstReplacement = first.copy(token = "new-first", poolId = 99)
+        val secondReplacement = second.copy(token = "new-second", poolId = 100)
+        val old = SourcePoolAccounts.Snapshot(tidal = listOf(first, second))
+        val firstResponse = SourcePoolAccounts.Snapshot(tidal = listOf(firstReplacement))
+        val secondResponse = SourcePoolAccounts.Snapshot(tidal = listOf(secondReplacement))
+        assertTrue(feed.refresh(online) { old })
+        assertTrue(feed.applyReport(old, "tidal", 7, firstResponse))
+        assertTrue(feed.applyReport(old, "tidal", 8, secondResponse))
+        assertEquals(setOf(firstReplacement, secondReplacement), feed.snapshot.tidal.toSet())
+        assertEquals(Triple(2, 0, 0), feed.counts.value)
+    }
+
+    @Test
+    fun deezerReplacementCanRestoreAnExistingPairRemovedByAConcurrentReport() = runTest {
+        val feed = SourcePoolAccountFeed(backgroundScope) { 10L }
+        val first = "a".repeat(192)
+        val second = "b".repeat(192)
+        val old = SourcePoolAccounts.Snapshot(
+            deezerArls = listOf(first, second), deezerPoolIds = mapOf(first to 7L, second to 8L)
+        )
+        assertTrue(feed.refresh(online) { old })
+        assertTrue(feed.applyReport(old, "deezer", 8, SourcePoolAccounts.Snapshot()))
+        assertEquals(listOf(first), feed.snapshot.deezerArls)
+        val replacement = SourcePoolAccounts.Snapshot(deezerArls = listOf(second), deezerPoolIds = mapOf(second to 8L))
+        assertTrue(feed.applyReport(old, "deezer", 7, replacement))
+        assertEquals(listOf(second), feed.snapshot.deezerArls)
+        assertEquals(mapOf(second to 8L), feed.snapshot.deezerPoolIds)
+    }
+
+    @Test
+    fun staleReportForAnAlreadyReplacedAccountCannotRestoreOrReplaceItAgain() = runTest {
+        val feed = SourcePoolAccountFeed(backgroundScope) { 10L }
+        val original = SourcePoolAccounts.TidalAccount("original", null, "US", true, poolId = 7)
+        val old = SourcePoolAccounts.Snapshot(tidal = listOf(original))
+        val firstResponse = SourcePoolAccounts.Snapshot(tidal = listOf(original.copy(token = "current")))
+        val staleResponse = SourcePoolAccounts.Snapshot(tidal = listOf(original.copy(token = "stale", poolId = 99)))
+        assertTrue(feed.refresh(online) { old })
+        assertTrue(feed.applyReport(old, "tidal", 7, firstResponse))
+        assertFalse(feed.applyReport(old, "tidal", 7, staleResponse))
+        assertEquals("current", feed.snapshot.tidal.single().token)
+    }
+
+    @Test
+    fun refreshedSnapshotAndTokenReplacementRejectOldReportAncestry() = runTest {
+        val feed = SourcePoolAccountFeed(backgroundScope) { 10L }
+        val account = SourcePoolAccounts.TidalAccount("access", null, "US", true, poolId = 7)
+        val old = SourcePoolAccounts.Snapshot(tidal = listOf(account))
+        val firstResponse = SourcePoolAccounts.Snapshot(tidal = listOf(account.copy(token = "new")))
+        val refreshed = SourcePoolAccounts.Snapshot(tidal = listOf(account))
+        assertTrue(feed.refresh(online) { old })
+        assertTrue(feed.refresh(online, force = true) { refreshed })
+        assertFalse(feed.applyReport(old, "tidal", 7, firstResponse))
+        assertSame(refreshed, feed.snapshot)
+        feed.invalidate()
+        val newTokenSnapshot = SourcePoolAccounts.Snapshot(tidal = listOf(account))
+        assertTrue(feed.refresh(online) { newTokenSnapshot })
+        assertFalse(feed.applyReport(refreshed, "tidal", 7, firstResponse))
+        assertSame(newTokenSnapshot, feed.snapshot)
     }
 }

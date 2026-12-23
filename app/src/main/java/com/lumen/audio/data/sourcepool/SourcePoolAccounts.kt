@@ -6,13 +6,13 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
 import android.util.AtomicFile
-import android.util.Base64
 import android.util.Log
 import com.lumen.audio.data.innertube.SharedHttpClients
 import com.lumen.audio.data.innertube.awaitResponseText
 import com.lumen.audio.data.lastfm.AndroidCredentialCipher
-import com.google.gson.stream.JsonReader
-import com.google.gson.stream.JsonToken
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import com.lumen.audio.data.innertube.InnerTubeHttpException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,7 +20,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import okhttp3.Request
+import okio.ByteString.Companion.decodeBase64
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -70,23 +70,27 @@ object SourcePoolAccounts {
 
     /** Community gateway used when the build ships no configured gateway URL. */
     const val GATEWAY_FALLBACK = "https://spatialflow-gateway.shubhamjkarande.workers.dev"
-    private const val USER_AGENT = "Lumen/1.8.2 (Android)"
     private const val OFFLINE_MODE = "offline_only_mode"
     private const val MAX_FEED_BYTES = 1_048_576L
     private const val MAX_ACCOUNTS_PER_PROVIDER = 128
-    private val accountFields = setOf("token", "refreshToken", "countryCode", "premium", "appId", "appSecret", "arl")
     private const val SIGN_SECRET = "sf_sec_e8b417d92f948c267a149021da"
 
     /** Shared read-only token used when the user has not stored a personal one. */
     private const val FALLBACK_TOKEN = "atp_de44e5ab70f5cf28a8bb30d8d427ea638321a41563b0b08b"
 
-    data class TidalAccount(val token: String, val refreshToken: String?, val countryCode: String, val premium: Boolean)
-    data class QobuzAccount(val token: String, val appId: String, val appSecret: String, val premium: Boolean)
+    data class TidalAccount(
+        val token: String, val refreshToken: String?, val countryCode: String, val premium: Boolean,
+        val clientId: String? = null, val poolId: Long? = null
+    )
+    data class QobuzAccount(
+        val token: String, val appId: String, val appSecret: String, val premium: Boolean, val poolId: Long? = null
+    )
 
     class Snapshot internal constructor(
         val tidal: List<TidalAccount> = emptyList(),
         val qobuz: List<QobuzAccount> = emptyList(),
-        val deezerArls: List<String> = emptyList()
+        val deezerArls: List<String> = emptyList(),
+        val deezerPoolIds: Map<String, Long> = emptyMap()
     ) {
         internal val counts = Triple(tidal.size, qobuz.size, deezerArls.size)
     }
@@ -109,124 +113,152 @@ object SourcePoolAccounts {
         true
     }
 
+    @Volatile private var application: Context? = null
+    private val client = SourcePoolClient(
+        hosts = { listOf(gatewayBase(), "https://archivepool.natune.workers.dev", "https://pool.natune.app").distinct() },
+        readToken = { application?.let(::personalToken) ?: FALLBACK_TOKEN },
+        fallbackToken = FALLBACK_TOKEN,
+        now = SystemClock::elapsedRealtime,
+        request = { request ->
+            val signed = request.newBuilder().apply {
+                application?.let { context -> signedHeaders(context).forEach { (name, value) -> header(name, value) } }
+            }.build()
+            try {
+                SourcePoolClient.Response(200, SharedHttpClients.api.newCall(signed).awaitResponseText(maxBytes = MAX_FEED_BYTES))
+            } catch (failure: InnerTubeHttpException) {
+                SourcePoolClient.Response(failure.statusCode, "")
+            }
+        },
+        logFailure = { service, id, status, error ->
+            Log.w(TAG, "Account request failed (service=$service, id=$id, status=$status, error=${error?.javaClass?.simpleName})")
+        }
+    )
+
     suspend fun replacePersonalToken(context: Context, token: String?) = withContext(Dispatchers.IO) {
         synchronized(SourcePoolSecurity) {
+            application = context.applicationContext
             SourcePoolSecurity.save(context.applicationContext, token)
             feed.invalidate()
         }
+        client.reset()
     }
 
-    suspend fun refresh(context: Context): Boolean = withContext(Dispatchers.IO) {
-        val app = context.applicationContext
-        val prefs = app.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
-        feed.refresh({ prefs.getBoolean(OFFLINE_MODE, false) }) { fetch(app, prefs) }
+    suspend fun refresh(context: Context, force: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+        application = context.applicationContext
+        val prefs = context.applicationContext.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+        try {
+            feed.refresh({ prefs.getBoolean(OFFLINE_MODE, false) }, force) { fetch(prefs) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "Account refresh failed (${error.javaClass.simpleName})")
+            false
+        }
     }
 
-    private suspend fun fetch(context: Context, prefs: SharedPreferences): Snapshot? {
+    private suspend fun fetch(prefs: SharedPreferences): Snapshot? {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { settings, name ->
             if ((name == OFFLINE_MODE || name == null) && settings.getBoolean(OFFLINE_MODE, false)) feed.invalidate()
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         try {
-            if (prefs.getBoolean(OFFLINE_MODE, false)) return null
-            val token = personalToken(context)
-            val request = Request.Builder().url(gatewayBase() + "/api/sources")
-                .header("Accept", "application/json")
-                .header("User-Agent", USER_AGENT)
-                .header("X-Pool-Client", "v2")
-                .header("Authorization", "Bearer $token")
-                .apply { signedHeaders(context).forEach { (name, value) -> header(name, value) } }
-                .build()
             currentCoroutineContext().ensureActive()
             if (prefs.getBoolean(OFFLINE_MODE, false)) return null
-            val body = SharedHttpClients.api.newCall(request).awaitResponseText(maxBytes = MAX_FEED_BYTES)
-            return parseFeed(body, token)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (e: Exception) {
-            Log.w(TAG, "Account feed refresh failed (${e.javaClass.simpleName})")
-            return null
+            return client.fetch(feed.previousSnapshot())
         } finally {
             prefs.unregisterOnSharedPreferenceChangeListener(listener)
         }
     }
 
-    internal fun parseFeed(body: String, token: String): Snapshot {
+    suspend fun report(service: String, id: Long, reason: String) = report(service, id, reason, snapshot)
+
+    internal suspend fun report(service: String, id: Long, reason: String, expectedSnapshot: Snapshot) = withContext(Dispatchers.IO) {
+        val context = application ?: return@withContext
+        val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+        if (prefs.getBoolean(OFFLINE_MODE, false)) return@withContext
+        try {
+            feed.withSnapshot(expectedSnapshot) { isCurrent ->
+                if (!isCurrent() || prefs.getBoolean(OFFLINE_MODE, false)) return@withSnapshot null
+                val change = client.reportChange(service, id, reason, expectedSnapshot) ?: return@withSnapshot null
+                if (!prefs.getBoolean(OFFLINE_MODE, false)) {
+                    feed.applyReport(expectedSnapshot, service, id, change.replacement ?: Snapshot())
+                }
+                null
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "Account report failed (service=$service, id=$id, error=${error.javaClass.simpleName})")
+        }
+    }
+
+    internal data class AccountPage(val snapshot: Snapshot, val nextAfter: Long?)
+
+    internal fun parsePage(body: String, token: String, service: String): AccountPage {
+        val root = JsonParser.parseString(body).asJsonObject
+        val entries = root.getAsJsonArray("entries") ?: throw IOException("Missing Source Pool entries")
+        if (entries.size() > MAX_ACCOUNTS_PER_PROVIDER) throw IOException("Too many Source Pool accounts")
         val key = feedKey(token)
-        var tidal = emptyList<TidalAccount>()
-        var qobuz = emptyList<QobuzAccount>()
-        var deezer = emptyList<String>()
-        JsonReader(body.reader()).use { reader ->
-            reader.beginObject()
-            while (reader.hasNext()) {
-                when (reader.nextName()) {
-                    "tidal" -> tidal = readAccounts(reader) { entry ->
-                        val access = decrypt(entry["token"], key) ?: return@readAccounts null
-                        TidalAccount(
-                            access, decrypt(entry["refreshToken"], key),
-                            decrypt(entry["countryCode"], key) ?: "US", entry["premium"].toBoolean()
-                        )
-                    }
-                    "qobuz" -> qobuz = readAccounts(reader) { entry ->
-                        val access = decrypt(entry["token"], key) ?: return@readAccounts null
-                        val appId = decrypt(entry["appId"], key) ?: return@readAccounts null
-                        val appSecret = decrypt(entry["appSecret"], key) ?: return@readAccounts null
-                        QobuzAccount(access, appId, appSecret, entry["premium"].toBoolean())
-                    }
-                    "deezer" -> deezer = readAccounts(reader) { entry -> decrypt(entry["arl"], key) }
-                    else -> reader.skipValue()
-                }
-            }
-            reader.endObject()
-            if (reader.peek() != JsonToken.END_DOCUMENT) throw IOException("Unexpected data after the account feed")
+        val tidal = linkedMapOf<Long, TidalAccount>()
+        val qobuz = linkedMapOf<Long, QobuzAccount>()
+        val deezer = linkedMapOf<Long, String>()
+        entries.forEach { value ->
+            if (!value.isJsonObject) return@forEach
+            val entry = value.asJsonObject
+            if (entry.text("kind") != "account" || entry.text("status") != "alive" || entry.text("service") != service) return@forEach
+            val id = entry.text("id")?.toLongOrNull()?.takeIf { it > 0 } ?: return@forEach
+            val account = decodeEntry(entry, key, service, id) ?: return@forEach
+            account.tidal.firstOrNull()?.let { tidal.putIfAbsent(id, it) }
+            account.qobuz.firstOrNull()?.let { qobuz.putIfAbsent(id, it) }
+            account.deezerArls.firstOrNull()?.let { deezer.putIfAbsent(id, it) }
         }
-        return Snapshot(tidal, qobuz, deezer)
+        val cursor = root.text("nextAfter")?.toLongOrNull()?.takeIf { it > 0 }
+        return AccountPage(Snapshot(tidal.values.toList(), qobuz.values.toList(), deezer.values.distinct(),
+            deezer.entries.associate { it.value to it.key }), cursor)
     }
 
-    private fun <T> readAccounts(reader: JsonReader, decode: (Map<String, String>) -> T?): List<T> {
-        if (reader.peek() != JsonToken.BEGIN_OBJECT) {
-            reader.skipValue()
-            return emptyList()
-        }
-        reader.beginObject()
-        var accounts = emptyList<T>()
-        var count = 0
-        while (reader.hasNext()) {
-            if (reader.nextName() != "accounts" || reader.peek() != JsonToken.BEGIN_ARRAY) {
-                reader.skipValue()
-                continue
-            }
-            reader.beginArray()
-            accounts = buildList {
-                while (reader.hasNext()) {
-                    if (++count > MAX_ACCOUNTS_PER_PROVIDER) throw IOException("Too many Source Pool accounts")
-                    if (reader.peek() == JsonToken.BEGIN_OBJECT) {
-                        decode(readFields(reader))?.let { add(it) }
-                    } else reader.skipValue()
-                }
-            }
-            reader.endArray()
-        }
-        reader.endObject()
-        return accounts
+    internal fun parseReplacement(body: String, token: String, service: String, reportedId: Long): Snapshot? {
+        val root = JsonParser.parseString(body).asJsonObject
+        val replacement = root.get("replacement")?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+        if (replacement.text("service")?.let { it != service } == true ||
+            replacement.text("kind")?.let { it != "account" } == true ||
+            replacement.text("status")?.let { it != "alive" } == true) return null
+        val id = if (replacement.has("id")) replacement.text("id")?.toLongOrNull()?.takeIf { it > 0 } ?: return null else reportedId
+        return decodeEntry(replacement, feedKey(token), service, id)
     }
 
-    private fun readFields(reader: JsonReader): Map<String, String> = buildMap {
-        reader.beginObject()
-        while (reader.hasNext()) {
-            val field = reader.nextName()
-            if (field !in accountFields) {
-                reader.skipValue()
-                continue
-            }
-            when (reader.peek()) {
-                JsonToken.STRING, JsonToken.NUMBER -> put(field, reader.nextString())
-                JsonToken.BOOLEAN -> put(field, reader.nextBoolean().toString())
-                else -> reader.skipValue()
-            }
+    private fun decodeEntry(entry: JsonObject, key: SecretKeySpec, service: String, id: Long): Snapshot? {
+        val payload = entry.get("payload")?.takeIf { it.isJsonObject }?.asJsonObject ?: entry
+        val fields = mutableMapOf<String, String>()
+        for ((name, value) in payload.entrySet()) {
+            if (!value.isJsonPrimitive) continue
+            val raw = value.asString
+            val plain = decrypt(raw, key)
+            if (raw.startsWith("enc:1:") && plain == null) return null
+            if (plain != null) fields[name] = plain
         }
-        reader.endObject()
+        val premium = (fields["premium"] ?: entry.text("premium")).toBoolean()
+        return when (service) {
+            "tidal" -> {
+                val access = fields["token"]?.takeIf(String::isNotBlank) ?: return null
+                Snapshot(tidal = listOf(TidalAccount(access, fields["refreshToken"], fields["countryCode"] ?: "US",
+                    premium, fields["clientId"], id)))
+            }
+            "qobuz" -> {
+                val access = fields["token"]?.takeIf(String::isNotBlank) ?: return null
+                val appId = fields["appId"]?.takeIf(String::isNotBlank) ?: return null
+                val secret = fields["appSecret"]?.takeIf(String::isNotBlank) ?: return null
+                Snapshot(qobuz = listOf(QobuzAccount(access, appId, secret, premium, id)))
+            }
+            "deezer" -> {
+                val arl = fields["arl"]?.takeIf { it.length >= 100 } ?: return null
+                Snapshot(deezerArls = listOf(arl), deezerPoolIds = mapOf(arl to id))
+            }
+            else -> null
+        }
     }
+
+    private fun JsonObject.text(name: String): String? = get(name)?.takeIf { it.isJsonPrimitive }?.asString
 
     /** Feed blobs are AES-256-GCM with a key derived from the read token. */
     private fun feedKey(token: String): SecretKeySpec {
@@ -241,8 +273,8 @@ object SourcePoolAccounts {
         return runCatching {
             val parts = value.substring(6).split(':', limit = 2)
             if (parts.size != 2) return null
-            val iv = Base64.decode(parts[0], Base64.DEFAULT)
-            val ciphertext = Base64.decode(parts[1], Base64.DEFAULT)
+            val iv = parts[0].decodeBase64()?.toByteArray()?.takeIf { it.size == 12 } ?: return null
+            val ciphertext = parts[1].decodeBase64()?.toByteArray() ?: return null
             val aes = Cipher.getInstance("AES/GCM/NoPadding")
             aes.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
             String(aes.doFinal(ciphertext), Charsets.UTF_8)

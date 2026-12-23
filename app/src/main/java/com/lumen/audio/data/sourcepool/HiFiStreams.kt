@@ -177,16 +177,15 @@ internal object HiFiStreams {
         cached(cacheLookupKey)?.let { return@withContext it }
         whileOnline(prefs) {
             val poolRefresh = async(start = CoroutineStart.LAZY) { SourcePoolAccounts.refresh(context) }
+            val forcedPoolRefresh = async(start = CoroutineStart.LAZY) { SourcePoolAccounts.refresh(context, force = true) }
             val jobs = order.map { provider -> async {
                 try {
-                    withTimeoutOrNull(4_000L) {
-                        when (provider) {
-                            HiFiProvider.KOUZU -> mls(song)?.let(::StreamChoice)
-                            HiFiProvider.SAAVN -> saavn(song)?.let(::StreamChoice)
-                            HiFiProvider.TIDAL -> tidal(context, song, poolRefresh)
-                            HiFiProvider.QOBUZ -> qobuz(context, song, poolRefresh)
-                            HiFiProvider.DEEZER -> deezer(context, song, poolRefresh, forLosslessDownload)
-                        }
+                    when (provider) {
+                        HiFiProvider.KOUZU -> withTimeoutOrNull(4_000L) { mls(song)?.let(::StreamChoice) }
+                        HiFiProvider.SAAVN -> withTimeoutOrNull(4_000L) { saavn(song)?.let(::StreamChoice) }
+                        HiFiProvider.TIDAL -> tidal(context, song, poolRefresh, forcedPoolRefresh)
+                        HiFiProvider.QOBUZ -> qobuz(context, song, poolRefresh, forcedPoolRefresh)
+                        HiFiProvider.DEEZER -> deezer(context, song, poolRefresh, forcedPoolRefresh, forLosslessDownload)
                     }
                 } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
             } }
@@ -258,6 +257,7 @@ internal object HiFiStreams {
                 }
             } finally {
                 poolRefresh.cancel()
+                forcedPoolRefresh.cancel()
                 jobs.forEach { it.cancel() }
             }
         }
@@ -293,17 +293,59 @@ internal object HiFiStreams {
     }
 
     private suspend fun <T> fromPool(
+        poolRefresh: Deferred<Boolean>,
+        forcedPoolRefresh: Deferred<Boolean>,
         accounts: (SourcePoolAccounts.Snapshot) -> List<T>,
-        resolve: suspend (T, () -> Boolean) -> StreamData?
+        resolve: suspend (T, () -> Boolean, SourcePoolAccounts.Snapshot) -> StreamData?
     ): StreamChoice? {
-        val snapshot = SourcePoolAccounts.snapshot
-        return SourcePoolAccounts.withSnapshot(snapshot) { isCurrent ->
-            for (account in accounts(snapshot)) {
-                if (!isCurrent()) break
-                resolve(account, isCurrent)?.let { return@withSnapshot StreamChoice(it, snapshot) }
+        suspend fun pass(): StreamChoice? {
+            val attempted = mutableSetOf<T>()
+            repeat(128) {
+                val snapshot = SourcePoolAccounts.snapshot
+                val account = accounts(snapshot).firstOrNull { it !in attempted } ?: return null
+                attempted.add(account)
+                val choice = SourcePoolAccounts.withSnapshot(snapshot) { isCurrent ->
+                    try {
+                        resolve(account, isCurrent, snapshot)?.let { StreamChoice(it, snapshot) }
+                    } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+                }
+                if (choice != null) return choice
             }
-            null
+            return null
         }
+        pass()?.let { return it }
+        val exhausted = SourcePoolAccounts.snapshot
+        poolRefresh.await()
+        if (SourcePoolAccounts.snapshot !== exhausted) pass()?.let { return it }
+        forcedPoolRefresh.await()
+        return pass()
+    }
+
+    private suspend fun reportFailure(
+        service: String, id: Long?, error: Throwable, isCurrent: () -> Boolean, snapshot: SourcePoolAccounts.Snapshot?
+    ) {
+        val reason = poolAuthFailureReason(error) ?: return
+        if (id != null && snapshot != null && isCurrent()) SourcePoolAccounts.report(service, id, reason, snapshot)
+    }
+
+    private suspend fun accountAttempt(
+        service: String, id: Long?, isCurrent: () -> Boolean, snapshot: SourcePoolAccounts.Snapshot?,
+        resolve: suspend () -> StreamData?
+    ): StreamData? = try {
+        resolve()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        reportFailure(service, id, error, isCurrent, snapshot)
+        null
+    }
+
+    private fun personalAccount(context: Context, service: String): JSONObject? = try {
+        AudioProviderAccounts.read(context, service)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
     }
 
     private suspend fun json(endpoint: String, params: Map<String, String>, headers: Map<String, String> = emptyMap()): JSONObject {
@@ -380,32 +422,39 @@ internal object HiFiStreams {
         return stream(auth.optString("auth_url"), "audio/mp4", "aac", "JioSaavn", rate * 1000)
     }
 
-    private suspend fun tidal(context: Context, song: SongItem, poolRefresh: Deferred<Boolean>): StreamChoice? {
+    private suspend fun tidal(
+        context: Context, song: SongItem, poolRefresh: Deferred<Boolean>, forcedPoolRefresh: Deferred<Boolean>
+    ): StreamChoice? {
         // The user's own account resolves first; leased community accounts only fill the gap.
-        TidalDeviceAuth.current(context)?.let { account ->
+        val own = try { TidalDeviceAuth.current(context) }
+            catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+        own?.let { account ->
             tidalStream(song, account.optString("access_token"), account.optString("country", "US"), "TIDAL")?.let { return StreamChoice(it) }
         }
-        if (!poolRefresh.await()) return null
-        return fromPool({ it.tidal }) { lease, isCurrent ->
-            tidalStream(song, lease.token, lease.countryCode, "TIDAL", isCurrent)
+        return fromPool(poolRefresh, forcedPoolRefresh, { it.tidal }) { lease, isCurrent, snapshot ->
+            tidalStream(song, lease.token, lease.countryCode, "TIDAL", isCurrent, lease.poolId, snapshot)
         }
     }
 
     private suspend fun tidalStream(
-        song: SongItem, accessToken: String, country: String, label: String, isCurrent: () -> Boolean = { true }
-    ): StreamData? {
-        if (accessToken.isBlank() || !isCurrent()) return null
+        song: SongItem, accessToken: String, country: String, label: String,
+        isCurrent: () -> Boolean = { true }, poolId: Long? = null, snapshot: SourcePoolAccounts.Snapshot? = null
+    ): StreamData? = accountAttempt("tidal", poolId, isCurrent, snapshot) {
+        if (accessToken.isBlank() || !isCurrent()) return@accountAttempt null
         val api = "https://api.tidal.com/v1"
         val headers = mapOf("Authorization" to "Bearer " + accessToken)
         val matches = json("$api/search/tracks", mapOf("countryCode" to country.ifBlank { "US" },
-            "query" to "${song.title} ${song.artist}", "limit" to "10"), headers)
+            "query" to "${song.title} ${song.artist}", "limit" to "10"), headers).requirePoolAuthorization()
         val track = best(song, matches.optJSONArray("items")) { Candidate(it, it.optString("title"),
-            it.optJSONObject("artist")?.optString("name").orEmpty(), it.optLong("duration")) } ?: return null
+            it.optJSONObject("artist")?.optString("name").orEmpty(), it.optLong("duration")) } ?: return@accountAttempt null
         for (quality in listOf("HI_RES_LOSSLESS", "HI_RES", "LOSSLESS")) {
-            if (!isCurrent()) return null
+            if (!isCurrent()) return@accountAttempt null
             val response = try { json("$api/tracks/${track.getLong("id")}/playbackinfopostpaywall",
-                mapOf("audioquality" to quality, "playbackmode" to "STREAM", "assetpresentation" to "FULL"), headers)
-            } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { continue }
+                mapOf("audioquality" to quality, "playbackmode" to "STREAM", "assetpresentation" to "FULL"), headers).requirePoolAuthorization()
+            } catch (cancelled: CancellationException) { throw cancelled } catch (error: Exception) {
+                if (poolAuthFailureReason(error) != null) throw error
+                continue
+            }
             val raw = response.optString("manifest").trim()
             if (raw.length > 131072) continue
             val text = when {
@@ -419,26 +468,24 @@ internal object HiFiStreams {
             val actualQuality = response.optString("audioQuality", quality)
             val flac = manifest?.let { it.optString("codecs").contains("flac", true) || it.optString("mimeType").contains("flac", true) }
                 ?: (actualQuality.contains("LOSSLESS") || actualQuality == "HI_RES")
-            stream(value, if (flac) "audio/flac" else "audio/mp4", if (flac) "flac" else "aac", label)?.let { return it }
+            stream(value, if (flac) "audio/flac" else "audio/mp4", if (flac) "flac" else "aac", label)?.let { return@accountAttempt it }
         }
-        return null
+        null
     }
 
-    private suspend fun qobuz(context: Context, song: SongItem, poolRefresh: Deferred<Boolean>): StreamChoice? {
+    private suspend fun qobuz(
+        context: Context, song: SongItem, poolRefresh: Deferred<Boolean>, forcedPoolRefresh: Deferred<Boolean>
+    ): StreamChoice? {
         // The user's own account resolves first; leased community accounts only fill the gap.
-        val ownToken = AudioProviderAccounts.read(context, "qobuz")?.optString("token")
+        val ownToken = personalAccount(context, "qobuz")?.optString("token")
         if (!ownToken.isNullOrBlank()) {
             qobuzStream(song, ownToken, BuildConfig.QOBUZ_APP_ID, BuildConfig.QOBUZ_APP_SECRET)?.let { return StreamChoice(it) }
         }
-        val firstSnapshot = SourcePoolAccounts.snapshot
-        poolRefresh.start()
-        suspend fun leased() = fromPool({ it.qobuz }) { lease, isCurrent ->
-            qobuzStream(song, lease.token, lease.appId, lease.appSecret, isCurrent)
-        }
-        leased()?.let { return it }
+        fromPool(poolRefresh, forcedPoolRefresh, { it.qobuz }) { lease, isCurrent, snapshot ->
+            qobuzStream(song, lease.token, lease.appId, lease.appSecret, isCurrent, lease.poolId, snapshot)
+        }?.let { return it }
         // Last resort, matching the release: resolve through the gateway's shared API mirrors.
-        workerQobuz(song)?.let { return StreamChoice(it) }
-        return if (poolRefresh.await() && SourcePoolAccounts.snapshot !== firstSnapshot) leased() else null
+        return workerQobuz(song)?.let { StreamChoice(it) }
     }
 
     /** Mirrors the release's LosslessStreamResolver: search via /api/get-music, download via /api/download-music. */
@@ -523,50 +570,65 @@ internal object HiFiStreams {
     }
 
     private suspend fun qobuzStream(
-        song: SongItem, token: String, appId: String, appSecret: String, isCurrent: () -> Boolean = { true }
-    ): StreamData? {
-        if (appId.isBlank() || appSecret.isBlank() || !isCurrent()) return null
+        song: SongItem, token: String, appId: String, appSecret: String,
+        isCurrent: () -> Boolean = { true }, poolId: Long? = null, snapshot: SourcePoolAccounts.Snapshot? = null
+    ): StreamData? = accountAttempt("qobuz", poolId, isCurrent, snapshot) {
+        if (appId.isBlank() || appSecret.isBlank() || !isCurrent()) return@accountAttempt null
         val headers = mapOf("X-App-Id" to appId, "X-User-Auth-Token" to token)
         val api = "https://www.qobuz.com/api.json/0.2"
-        val matches = json("$api/track/search", mapOf("query" to "${song.title} ${song.artist}", "limit" to "10"), headers)
+        val matches = json("$api/track/search", mapOf("query" to "${song.title} ${song.artist}", "limit" to "10"), headers).requirePoolAuthorization()
         val track = best(song, matches.optJSONObject("tracks")?.optJSONArray("items")) {
             if (!it.optBoolean("streamable", true)) null else Candidate(it, it.optString("title"),
                 it.optJSONObject("performer")?.optString("name").orEmpty(), it.optLong("duration"))
-        } ?: return null
+        } ?: return@accountAttempt null
         val id = track.getLong("id").toString()
         for (tier in listOf("27", "7", "6")) {
             val timestamp = (System.currentTimeMillis() / 1000).toString()
             val source = "trackgetFileUrlformat_id${tier}intentstreamtrack_id$id$timestamp$appSecret"
             val signature = MessageDigest.getInstance("MD5").digest(source.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
-            if (!isCurrent()) return null
+            if (!isCurrent()) return@accountAttempt null
             val response = try { json("$api/track/getFileUrl", mapOf("format_id" to tier, "track_id" to id,
-                "intent" to "stream", "request_ts" to timestamp, "request_sig" to signature), headers)
-            } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { continue }
+                "intent" to "stream", "request_ts" to timestamp, "request_sig" to signature), headers).requirePoolAuthorization()
+            } catch (cancelled: CancellationException) { throw cancelled } catch (error: Exception) {
+                if (poolAuthFailureReason(error) != null) throw error
+                continue
+            }
             if (response.optBoolean("sample", false) || !response.optString("mime_type", "audio/flac").contains("flac", true)) continue
-            stream(response.optString("url"), "audio/flac", "flac", "Qobuz")?.let { return it }
+            stream(response.optString("url"), "audio/flac", "flac", "Qobuz")?.let { return@accountAttempt it }
         }
-        return null
+        null
     }
 
-    private suspend fun deezer(context: Context, song: SongItem, poolRefresh: Deferred<Boolean>, forDownload: Boolean): StreamChoice? {
+    private suspend fun deezer(
+        context: Context, song: SongItem, poolRefresh: Deferred<Boolean>, forcedPoolRefresh: Deferred<Boolean>, forDownload: Boolean
+    ): StreamChoice? {
         val seconds = song.duration.takeIf { it > 0 }?.div(1000)
         val operation = currentCoroutineContext()
         val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
         fun online() = operation.isActive && !prefs.getBoolean("offline_only_mode", false)
-        suspend fun resolve(arl: String, allowWrapped: Boolean, isCurrent: () -> Boolean): StreamData? {
-            val match = DeezerAudioProvider.resolveSuspend(song.title, song.artist, seconds, arl, isCurrent) ?: return null
+        suspend fun resolve(
+            arl: String, allowWrapped: Boolean, poolId: Long? = null, snapshot: SourcePoolAccounts.Snapshot? = null,
+            isCurrent: () -> Boolean
+        ): StreamData? {
+            var authFailure: String? = null
+            val match = DeezerAudioProvider.resolveSuspend(song.title, song.artist, seconds, arl, isCurrent) { authFailure = it }
+            authFailure?.let {
+                if (poolId != null && snapshot != null && isCurrent()) SourcePoolAccounts.report("deezer", poolId, it, snapshot)
+            }
+            if (match == null) return null
             if (!allowWrapped && match.key != null) return null
             return deezerStream(match)
         }
-        val own = AudioProviderAccounts.read(context, "deezer")?.optString("token")
+        val own = personalAccount(context, "deezer")?.optString("token")
         if (!own.isNullOrBlank()) {
             resolve(own, allowWrapped = !forDownload) {
-                online() && AudioProviderAccounts.read(context, "deezer")?.optString("token") == own
+                online() && personalAccount(context, "deezer")?.optString("token") == own
             }?.let { return StreamChoice(it) }
         }
-        if (!poolRefresh.await()) return null
-        return fromPool({ it.deezerArls }) { arl, isCurrent ->
-            resolve(arl, allowWrapped = false) { online() && isCurrent() }
+        return fromPool(poolRefresh, forcedPoolRefresh, { snapshot ->
+            snapshot.deezerArls.map { it to snapshot.deezerPoolIds[it] }
+        }) { (arl, poolId), isCurrent, snapshot ->
+            resolve(arl, allowWrapped = false, poolId = poolId, snapshot = snapshot) { online() && isCurrent() }
         }
     }
 }

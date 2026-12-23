@@ -2,6 +2,8 @@ package com.lumen.audio.data.deezer
 
 import android.util.Log
 import com.lumen.audio.data.sourcepool.TrackMatching
+import com.lumen.audio.data.sourcepool.poolAuthFailureReason
+import com.lumen.audio.data.sourcepool.requirePoolAuthorization
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -51,7 +53,7 @@ object DeezerAudioProvider {
         .callTimeout(3, TimeUnit.SECONDS)
         .build()
 
-    private suspend fun okhttp3.Call.awaitJson(): JSONObject = JSONObject(awaitResponseText())
+    private suspend fun okhttp3.Call.awaitJson(): JSONObject = JSONObject(awaitResponseText()).requirePoolAuthorization()
 
     data class Account(
         val arl: String,
@@ -88,7 +90,7 @@ object DeezerAudioProvider {
                     options?.optBoolean("mobile_lossless", false) == true
         )
     } catch (cancelled: CancellationException) { throw cancelled }
-    catch (error: Exception) { Log.w(TAG, "ARL verification failed: ${error.message}"); null }
+    catch (error: Exception) { Log.w(TAG, "ARL verification failed (${error.javaClass.simpleName})"); null }
 
     private data class Session(
         val arl: String,
@@ -175,7 +177,8 @@ object DeezerAudioProvider {
         artist: String,
         durationSeconds: Long?,
         customArl: String? = null,
-        isCurrent: () -> Boolean = { true }
+        isCurrent: () -> Boolean = { true },
+        onAuthFailure: (String) -> Unit = {}
     ): Resolved? {
         val query = Query(
             mediaId = "",
@@ -184,7 +187,7 @@ object DeezerAudioProvider {
             album = null,
             durationMs = durationSeconds?.times(1000L)
         )
-        return accounts.use(customArl) { account, cache -> resolveSuspend(query, FORMAT_FLAC, account, cache, isCurrent) }
+        return accounts.use(customArl) { account, cache -> resolveSuspend(query, FORMAT_FLAC, account, cache, isCurrent, onAuthFailure) }
             ?.takeIf { isCurrent() }
     }
 
@@ -198,7 +201,8 @@ object DeezerAudioProvider {
         format: String,
         account: Account,
         cache: AccountCache,
-        isCurrent: () -> Boolean = { true }
+        isCurrent: () -> Boolean = { true },
+        onAuthFailure: (String) -> Unit = {}
     ): Resolved? {
         if (!isCurrent()) return null
         val now = System.currentTimeMillis()
@@ -215,16 +219,28 @@ object DeezerAudioProvider {
 
         val session = try { session(account, cache, isCurrent) }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { Log.w(TAG, "Failed to establish session: ${error.message}"); null } ?: return null
+            catch (error: Exception) {
+                if (isCurrent()) poolAuthFailureReason(error)?.let(onAuthFailure)
+                Log.w(TAG, "Failed to establish session (${error.javaClass.simpleName})")
+                null
+            } ?: return null
 
         val match = try { matchTrack(session, query, cache, isCurrent) }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { Log.w(TAG, "Search match failed: ${error.message}"); null } ?: return null
+            catch (error: Exception) {
+                if (isCurrent()) poolAuthFailureReason(error)?.let(onAuthFailure)
+                Log.w(TAG, "Search match failed (${error.javaClass.simpleName})")
+                null
+            } ?: return null
 
         val trackId = match.id
         val media = try { requestUrl(session, trackId, format, isCurrent) }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { Log.w(TAG, "requestUrl failed for track $trackId: ${error.message}"); null }
+            catch (error: Exception) {
+                if (isCurrent()) poolAuthFailureReason(error)?.let(onAuthFailure)
+                Log.w(TAG, "requestUrl failed (${error.javaClass.simpleName})")
+                null
+            }
 
         if (media == null) {
             if (!isCurrent()) return null
