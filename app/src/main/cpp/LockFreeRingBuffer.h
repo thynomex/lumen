@@ -19,9 +19,8 @@
 class LockFreeRingBuffer {
 public:
     explicit LockFreeRingBuffer(size_t capacityBytes)
-        : mCapacity(nextPowerOfTwo(capacityBytes)),
-          mMask(mCapacity - 1),
-          mBuffer(mCapacity, 0),
+        : mCapacity(capacityBytes),
+          mBuffer(capacityBytes, 0),
           mReadIndex(0),
           mWriteIndex(0) {}
 
@@ -35,18 +34,17 @@ public:
      * Writes PCM bytes into the ring buffer.
      * Called strictly by the Media3 Decoder / JNI thread (Single Producer).
      */
-    size_t write(const uint8_t* __restrict data, size_t bytesToWrite, size_t frameSize = 1) noexcept {
-        if (__builtin_expect(!data || bytesToWrite == 0 || frameSize == 0, 0)) return 0;
+    size_t write(const uint8_t* __restrict data, size_t bytesToWrite) noexcept {
+        if (__builtin_expect(!data || bytesToWrite == 0, 0)) return 0;
 
-        const auto currentRead = mReadIndex.load(std::memory_order_acquire);
-        const auto currentWrite = mWriteIndex.load(std::memory_order_relaxed);
-        const size_t availableSpace = mCapacity - (currentWrite - currentRead);
-        const size_t writable = std::min(bytesToWrite, availableSpace);
-        const size_t toWrite = writable - writable % frameSize;
+        const uint64_t currentRead = mReadIndex.load(std::memory_order_acquire);
+        const uint64_t currentWrite = mWriteIndex.load(std::memory_order_relaxed);
+        const size_t availableSpace = mCapacity - static_cast<size_t>(currentWrite - currentRead);
+        const size_t toWrite = std::min(bytesToWrite, availableSpace);
 
         if (__builtin_expect(toWrite == 0, 0)) return 0;
 
-        const size_t writePos = static_cast<size_t>(currentWrite) & mMask;
+        const size_t writePos = static_cast<size_t>(currentWrite % mCapacity);
         const size_t firstChunk = std::min(toWrite, mCapacity - writePos);
         std::memcpy(&mBuffer[writePos], data, firstChunk);
 
@@ -63,18 +61,17 @@ public:
      * Reads PCM bytes from the ring buffer into the destination buffer.
      * Called strictly by the Oboe audio callback thread (Single Consumer).
      */
-    size_t read(uint8_t* __restrict destination, size_t bytesToRead, size_t frameSize = 1) noexcept {
-        if (__builtin_expect(!destination || bytesToRead == 0 || frameSize == 0, 0)) return 0;
+    size_t read(uint8_t* __restrict destination, size_t bytesToRead) noexcept {
+        if (__builtin_expect(!destination || bytesToRead == 0, 0)) return 0;
 
-        const auto currentWrite = mWriteIndex.load(std::memory_order_acquire);
-        const auto currentRead = mReadIndex.load(std::memory_order_relaxed);
-        const size_t availableData = currentWrite - currentRead;
-        const size_t readable = std::min(bytesToRead, availableData);
-        const size_t toRead = readable - readable % frameSize;
+        const uint64_t currentWrite = mWriteIndex.load(std::memory_order_acquire);
+        const uint64_t currentRead = mReadIndex.load(std::memory_order_relaxed);
+        const size_t availableData = static_cast<size_t>(currentWrite - currentRead);
+        const size_t toRead = std::min(bytesToRead, availableData);
 
         if (__builtin_expect(toRead == 0, 0)) return 0;
 
-        const size_t readPos = static_cast<size_t>(currentRead) & mMask;
+        const size_t readPos = static_cast<size_t>(currentRead % mCapacity);
         const size_t firstChunk = std::min(toRead, mCapacity - readPos);
         std::memcpy(destination, &mBuffer[readPos], firstChunk);
 
@@ -88,24 +85,36 @@ public:
     }
 
     /**
-     * Resets the buffer to empty state.
-     * Should only be called when audio stream is stopped/paused or format changes.
+     * Drops buffered bytes safely by advancing read index to write index
+     * rather than zeroing both indices (keeps SPSC invariants intact).
      */
     void reset() noexcept {
-        mReadIndex.store(0, std::memory_order_relaxed);
-        mWriteIndex.store(0, std::memory_order_relaxed);
+        const uint64_t currentWrite = mWriteIndex.load(std::memory_order_acquire);
+        mReadIndex.store(currentWrite, std::memory_order_release);
     }
 
+    /**
+     * Returns the number of unread bytes currently buffered.
+     */
     size_t getAvailableRead() const noexcept {
-        const auto currentWrite = mWriteIndex.load(std::memory_order_acquire);
-        const auto currentRead = mReadIndex.load(std::memory_order_relaxed);
-        return (currentWrite >= currentRead) ? (currentWrite - currentRead) : 0;
+        const uint64_t currentWrite = mWriteIndex.load(std::memory_order_acquire);
+        const uint64_t currentRead = mReadIndex.load(std::memory_order_relaxed);
+        return (currentWrite >= currentRead) ? static_cast<size_t>(currentWrite - currentRead) : 0;
+    }
+
+    /**
+     * Returns the fraction of the ring buffer (0.0 - 1.0) currently occupied.
+     * Useful for adaptive buffering decisions.
+     */
+    double fillRatio() const noexcept {
+        const size_t avail = getAvailableRead();
+        return mCapacity > 0 ? static_cast<double>(avail) / static_cast<double>(mCapacity) : 0.0;
     }
 
     size_t getAvailableWrite() const noexcept {
-        const auto currentRead = mReadIndex.load(std::memory_order_acquire);
-        const auto currentWrite = mWriteIndex.load(std::memory_order_relaxed);
-        const size_t used = currentWrite - currentRead;
+        const uint64_t currentRead = mReadIndex.load(std::memory_order_acquire);
+        const uint64_t currentWrite = mWriteIndex.load(std::memory_order_relaxed);
+        const size_t used = static_cast<size_t>(currentWrite - currentRead);
         return (mCapacity > used) ? (mCapacity - used) : 0;
     }
 
@@ -114,18 +123,11 @@ public:
     }
 
 private:
-    static size_t nextPowerOfTwo(size_t value) noexcept {
-        if (value < 2) return 2;
-        --value;
-        for (size_t shift = 1; shift < sizeof(size_t) * 8; shift <<= 1) value |= value >> shift;
-        return value + 1;
-    }
-
     const size_t mCapacity;
-    const size_t mMask;
     std::vector<uint8_t> mBuffer;
 
-    // Cache-line isolation (64 bytes) prevents multi-core cache invalidation thrashing
+    // Cache-line isolation (64 bytes) prevents multi-core cache invalidation thrashing;
+    // 64-bit monotonic indices avoid 32-bit modulo wraparound on long sessions.
     alignas(64) std::atomic<uint64_t> mReadIndex{0};
     alignas(64) std::atomic<uint64_t> mWriteIndex{0};
 };

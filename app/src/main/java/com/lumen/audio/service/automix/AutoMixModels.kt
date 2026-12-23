@@ -2,6 +2,7 @@ package com.lumen.audio.service.automix
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.annotation.Keep
+import com.lumen.audio.model.SongItem
 
 const val AUTO_MIX_CURVE_STEP_MS = 250L
 
@@ -84,6 +85,19 @@ object AutoMixUiState {
     val analysis = MutableStateFlow(AutoMixAnalysisStates())
     val transitionWindow = MutableStateFlow<AutoMixTransitionWindow?>(null)
     val mixing = MutableStateFlow(false)
+    val isProcessing = MutableStateFlow(false)
+    val status = MutableStateFlow("")
+    val outgoingSong = MutableStateFlow<SongItem?>(null)
+    val incomingSong = MutableStateFlow<SongItem?>(null)
+    val mixProgress = MutableStateFlow(0f)
+
+    fun resetTransition() {
+        mixing.value = false
+        outgoingSong.value = null
+        incomingSong.value = null
+        mixProgress.value = 0f
+        transitionWindow.value = null
+    }
 }
 
 enum class AutoMixStyle {

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PersonOutline
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.material.icons.filled.SwitchAccount
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -93,6 +94,7 @@ fun AccountScreen(
     val history by viewModel.history.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val context = LocalContext.current
+    var showAccountSwitcher by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (AccountManager.isLoggedIn(context)) {
@@ -108,6 +110,13 @@ fun AccountScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                    }
+                },
+                actions = {
+                    if (AccountManager.isLoggedIn(context)) {
+                        IconButton(onClick = { showAccountSwitcher = true }) {
+                            Icon(Icons.Default.SwitchAccount, contentDescription = "Switch account or channel")
+                        }
                     }
                 },
                 scrollBehavior = scrollBehavior
@@ -126,6 +135,16 @@ fun AccountScreen(
                 onClose = onBack,
                 onNavigateToSignIn = onNavigateToSignIn
             )
+            if (showAccountSwitcher) {
+                AccountSwitcherBottomSheet(
+                    viewModel = viewModel,
+                    onDismissRequest = { showAccountSwitcher = false },
+                    onAddAccount = {
+                        showAccountSwitcher = false
+                        onNavigateToSignIn()
+                    }
+                )
+            }
         }
     }
 }

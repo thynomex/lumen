@@ -100,6 +100,10 @@ fun LumenTheme(
     }
     val amoledEnabled by prefs.observeKey("amoled_black", false)
     val albumArtThemeEnabled by prefs.observeKey("dynamic_album_theme", true)
+    val appFontKey by prefs.observeKey(FontManager.KEY_APP_FONT, "google_sans_flex")
+    val appTypography = remember(context, appFontKey) {
+        runCatching { FontManager.getAppTypography(context, appFontKey) }.getOrDefault(Typography)
+    }
 
     val themeAlbumColor = dynamicAlbumColor.takeIf { albumArtThemeEnabled }
     val colorScheme = remember(context, darkTheme, amoledEnabled, themeAlbumColor) {
@@ -280,7 +284,7 @@ fun LumenTheme(
 
     MaterialExpressiveTheme(
         colorScheme = colorScheme,
-        typography = Typography,
+        typography = appTypography,
         motionScheme = MotionScheme.expressive(),
         content = { SharedDrawClock(content) }
     )

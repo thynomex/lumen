@@ -2,6 +2,8 @@ package com.lumen.audio.data.lyrics.security
 
 import com.lumen.audio.data.innertube.SharedHttpClients
 import com.lumen.audio.data.innertube.awaitResponseText
+import com.lumen.audio.data.lyrics.providers.UnifiedLyricsAccess
+import android.content.Context
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +37,14 @@ internal object BetterLyricsTokenManager {
 
     fun isCurrentJwt(token: String, nowSeconds: Long = System.currentTimeMillis() / 1000): Boolean =
         token.none(Char::isWhitespace) && (expiry(token) ?: 0L) > nowSeconds
+
+    /** Returns the encrypted BetterLyrics token already configured by the lyrics settings UI. */
+    suspend fun getOrRefreshToken(context: Context, forceRefresh: Boolean = false): String? =
+        withContext(Dispatchers.IO) {
+            // Turnstile refresh is an explicit UI flow. A forced request retries only when the
+            // existing vault token remains usable, avoiding a hidden WebView from a worker.
+            UnifiedLyricsAccess.read(context)?.takeIf(::isUsable)
+        }
 
     suspend fun exchange(proof: String, calls: Call.Factory? = null): String = withContext(Dispatchers.IO) {
         require(proof.length in 1..2048 && proof.none(Char::isWhitespace)) { "BetterLyrics verification failed" }

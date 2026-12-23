@@ -46,32 +46,17 @@ public:
      */
     int64_t getHardwareTimestampUs();
 
-    int32_t getSampleRate() const noexcept { return getActualSampleRate(); }
-    int32_t getActualSampleRate() const noexcept {
-        std::lock_guard<std::mutex> lock(mStreamMutex);
-        return mStream ? mStream->getSampleRate() : 0;
-    }
-    int32_t getChannelCount() const noexcept {
-        std::lock_guard<std::mutex> lock(mStreamMutex);
-        return mStream ? mStream->getChannelCount() : 0;
-    }
-    int32_t getBitDepth() const noexcept {
-        std::lock_guard<std::mutex> lock(mStreamMutex);
-        return mStream ? mBitDepth : 0;
-    }
-    bool isStreamOpen() const noexcept { return mActiveStream.load(std::memory_order_acquire) != nullptr; }
-    bool isExclusive() const noexcept { return isStreamOpen(); }
-    const char* getSharingModeName() const noexcept { return isStreamOpen() ? "Exclusive" : "Closed"; }
-    const char* getAudioApiName() const noexcept { return isStreamOpen() ? "AAudio" : "None"; }
+    int32_t getSampleRate() const noexcept { return mSampleRate; }
+    int32_t getActualSampleRate() const noexcept;
+    int32_t getChannelCount() const noexcept { return mChannelCount; }
+    int32_t getBitDepth() const noexcept { return mBitDepth; }
+    bool isStreamOpen() const noexcept;
+    bool isExclusive() const noexcept;
+    const char* getSharingModeName() const noexcept;
+    const char* getAudioApiName() const noexcept;
     const char* getLastOpenResultText() const noexcept;
-    int32_t getFramesPerBurst() const noexcept {
-        std::lock_guard<std::mutex> lock(mStreamMutex);
-        return mStream ? mStream->getFramesPerBurst() : 0;
-    }
-    int32_t getBufferSizeInFrames() const noexcept {
-        std::lock_guard<std::mutex> lock(mStreamMutex);
-        return mStream ? mStream->getBufferSizeInFrames() : 0;
-    }
+    int32_t getFramesPerBurst() const noexcept;
+    int32_t getBufferSizeInFrames() const noexcept;
     uint32_t getUnderflowCount() const noexcept {
         return mUnderflowCount.load(std::memory_order_relaxed);
     }
@@ -102,20 +87,21 @@ private:
     std::shared_ptr<oboe::AudioStream> mStream;
     std::unique_ptr<LockFreeRingBuffer> mRingBuffer;
     mutable std::mutex mStreamMutex;
-    std::atomic<oboe::AudioStream*> mActiveStream{nullptr};
-    std::atomic<int32_t> mActiveBufferSizeInFrames{0};
 
     int32_t mSampleRate{44100};
     int32_t mChannelCount{2};
     int32_t mBitDepth{16};
     size_t mBytesPerFrame{4};
+    std::atomic<size_t> mBytesPerFrameAtomic{4};
+    bool mConvertFloatToInt32{false};
 
-    std::atomic<int64_t> mHardwareFrames{0};
-    std::atomic<int64_t> mFinalDataFrame{0};
-    std::atomic<int32_t> mFinalBufferSizeInFrames{0};
+    std::atomic<int64_t> mTotalFramesWritten{0};
     std::atomic<int64_t> mTotalFramesRendered{0};
     std::atomic<uint32_t> mUnderflowCount{0};
+    std::atomic<bool> mStreamDisconnected{false};
+    std::atomic<bool> mFlushRequested{false};
 
     DisconnectCallback mDisconnectCallback{nullptr};
     oboe::Result mLastOpenResult{oboe::Result::OK};
+    oboe::Result mExclusiveOpenResult{oboe::Result::OK};
 };

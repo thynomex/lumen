@@ -476,6 +476,10 @@ class LyricsFetchManager private constructor(context: Context) {
         // ═══════════════════════════════════════════
         providers.add(EmbeddedLyricsProvider())
         providers.add(com.lumen.audio.data.lyrics.providers.KouzuLyricsProvider())
+        providers.add(com.lumen.audio.data.lyrics.providers.DeezerProvider(client))
+        providers.add(com.lumen.audio.data.lyrics.providers.LrcRedProvider(client))
+        providers.add(com.lumen.audio.data.lyrics.providers.NetEaseProvider(client))
+        providers.add(com.lumen.audio.data.lyrics.providers.QQMusicProvider(client))
         val unified = com.lumen.audio.data.lyrics.providers.UnifiedLyrics(appContext)
         providers.addAll(com.lumen.audio.data.lyrics.providers.UnifiedLyrics.Source.entries.map(unified::provider))
         providers.addAll(com.lumen.audio.data.lyrics.providers.PaxsenixCaptionProvider.entries)

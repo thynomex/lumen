@@ -17,11 +17,15 @@ data class OnlineSong(
     val durationMs: Long = 0,           // milliseconds
     val thumbnailUrl: String? = null,
     val isExplicit: Boolean = false,
-    val setVideoId: String? = null
+    val setVideoId: String? = null,
+    /** InnerTubeX's typed video classification, when available. */
+    val isVideo: Boolean = false,
+    val musicVideoType: String? = null,
+    val thumbnailRatio: Float? = null
 )
 
 fun OnlineSong.toPlayableSong() = com.lumen.audio.model.SongItem.createOnlineSong(
-    videoId, title, artist, null, durationMs, thumbnailUrl, artistId, isExplicit
+    videoId, title, artist, null, durationMs, thumbnailUrl, artistId, isExplicit, musicVideoType, isVideo, thumbnailRatio
 )
 
 /** Represents an online album */
@@ -160,6 +164,30 @@ data class UserProfile(
     val handle: String? = null,
     val email: String? = null,
     val avatarUrl: String? = null
+)
+
+/** Represents a YouTube channel/brand account returned from accounts list */
+data class YouTubeChannelAccount(
+    val name: String,
+    val handle: String? = null,
+    val email: String? = null,
+    val avatarUrl: String? = null,
+    val pageId: String? = null,
+    val isSelected: Boolean = false
+)
+
+/** Represents a locally saved Google/YouTube Music session */
+data class SavedAccount(
+    val id: String,
+    val name: String,
+    val handle: String? = null,
+    val email: String? = null,
+    val avatarUrl: String? = null,
+    val cookie: String,
+    val visitorData: String? = null,
+    val dataSyncId: String? = null,
+    val pageId: String? = null,
+    val isActive: Boolean = false
 )
 
 

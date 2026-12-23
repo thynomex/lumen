@@ -23,6 +23,8 @@ object AccountManager {
 
     private const val PREFS_NAME = "AppSettings"
     private const val KEY_COOKIE_DATA = "yt_cookies"
+    private const val KEY_PAGE_ID = "yt_page_id"
+    private const val KEY_SAVED_ACCOUNTS = "yt_saved_accounts_json"
     private const val KEY_SYNC_ENABLED = "sync_enabled"
     private const val KEY_SEARCH_PURGE_PENDING = "search_cache_purge_pending"
     private const val KEY_SEARCH_PURGE_REVISION = "search_cache_purge_revision"
@@ -138,6 +140,102 @@ object AccountManager {
         InnerTubeClient.visitorData = null
         _sessionRevision.update { it + 1L }
         return purge
+    }
+
+    fun getSavedAccounts(context: Context): List<SavedAccount> {
+        val raw = getPrefs(context).getString(KEY_SAVED_ACCOUNTS, null) ?: return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id", "")
+                    val cookie = obj.optString("cookie", "")
+                    if (id.isBlank() || cookie.isBlank()) continue
+                    add(
+                        SavedAccount(
+                            id = id,
+                            name = obj.optString("name", "Connected Account"),
+                            handle = obj.optString("handle", "").takeIf { it.isNotBlank() },
+                            email = obj.optString("email", "").takeIf { it.isNotBlank() },
+                            avatarUrl = obj.optString("avatarUrl", "").takeIf { it.isNotBlank() },
+                            cookie = cookie,
+                            visitorData = obj.optString("visitorData", "").takeIf { it.isNotBlank() },
+                            dataSyncId = obj.optString("dataSyncId", "").takeIf { it.isNotBlank() },
+                            pageId = obj.optString("pageId", "").takeIf { it.isNotBlank() },
+                            isActive = obj.optBoolean("isActive", false)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveAccounts(context: Context, accounts: List<SavedAccount>) {
+        val arr = org.json.JSONArray()
+        accounts.forEach { acc ->
+            arr.put(org.json.JSONObject().apply {
+                put("id", acc.id)
+                put("name", acc.name)
+                acc.handle?.let { put("handle", it) }
+                acc.email?.let { put("email", it) }
+                acc.avatarUrl?.let { put("avatarUrl", it) }
+                put("cookie", acc.cookie)
+                acc.visitorData?.let { put("visitorData", it) }
+                acc.dataSyncId?.let { put("dataSyncId", it) }
+                acc.pageId?.let { put("pageId", it) }
+                put("isActive", acc.isActive)
+            })
+        }
+        getPrefs(context).edit { putString(KEY_SAVED_ACCOUNTS, arr.toString()) }
+    }
+
+    fun switchChannel(
+        context: Context,
+        pageId: String?,
+        channelName: String? = null,
+        channelAvatar: String? = null
+    ) {
+        val cleanPageId = pageId?.takeIf { it.isNotBlank() }
+        val cookie = getAuthCookie(context)
+        getPrefs(context).edit {
+            if (cleanPageId != null) putString(KEY_PAGE_ID, cleanPageId) else remove(KEY_PAGE_ID)
+        }
+        val currentAccounts = getSavedAccounts(context).map { acc ->
+            if (acc.isActive) {
+                acc.copy(
+                    pageId = cleanPageId,
+                    name = channelName?.takeIf { it.isNotBlank() } ?: acc.name,
+                    avatarUrl = channelAvatar ?: acc.avatarUrl
+                )
+            } else {
+                acc
+            }
+        }
+        if (currentAccounts.isNotEmpty()) saveAccounts(context, currentAccounts)
+        InnerTubeBase.syncSession(cookie = cookie, pageId = cleanPageId, force = true)
+        _sessionRevision.update { it + 1L }
+    }
+
+    fun switchAccount(context: Context, accountId: String): Boolean {
+        val accounts = getSavedAccounts(context)
+        val target = accounts.firstOrNull { it.id == accountId } ?: return false
+        val updated = accounts.map { it.copy(isActive = it.id == accountId) }
+        saveAccounts(context, updated)
+        getPrefs(context).edit {
+            putString(KEY_COOKIE_DATA, target.cookie)
+            if (!target.pageId.isNullOrBlank()) putString(KEY_PAGE_ID, target.pageId) else remove(KEY_PAGE_ID)
+        }
+        InnerTubeClient.cookie = target.cookie
+        InnerTubeClient.visitorData = target.visitorData
+        InnerTubeBase.syncSession(
+            cookie = target.cookie,
+            pageId = target.pageId,
+            visitorData = target.visitorData,
+            force = true
+        )
+        _sessionRevision.update { it + 1L }
+        return true
     }
 
     private fun finishPurge(context: Context, revision: Long, deletion: Deferred<Unit>): Deferred<Unit> =

@@ -16,6 +16,7 @@ import com.lumen.audio.data.db.MusicDatabase
 import com.lumen.audio.data.db.PlaylistEntity
 import com.lumen.audio.model.toSongItem
 import com.lumen.audio.ui.SnackbarController
+import com.lumen.audio.ui.dialogs.PlaylistExportBottomSheet
 import com.lumen.audio.viewmodel.PlayerSharedViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -41,9 +42,18 @@ internal fun LocalPlaylistOptions(
     var name by remember { mutableStateOf(playlist.title) }
     var action by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var showExport by remember { mutableStateOf(false) }
     val rename = action == "Rename"
     val delete = action == "Delete"
     fun finish() { dismiss(); afterChange() }
+    if (showExport) {
+        PlaylistExportBottomSheet(
+            playlist = playlist,
+            songs = rows,
+            onDismissRequest = { showExport = false }
+        )
+        return
+    }
     AlertDialog(
         onDismissRequest = { if (!busy) dismiss() },
         title = { Text(if (rename) "Rename playlist" else if (delete) "Delete playlist?" else playlist.title) },
@@ -69,6 +79,9 @@ internal fun LocalPlaylistOptions(
                         }
                         context.startActivity(Intent.createChooser(share, "Share playlist"))
                     }) { Text("Share playlist") }
+                    TextButton(enabled = songs.isNotEmpty(), onClick = { showExport = true }) {
+                        Text("Export playlist")
+                    }
                     TextButton(onClick = { action = "Delete" }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
                 }
             }

@@ -3,6 +3,7 @@ package com.lumen.audio.ui
 import com.lumen.audio.model.ArtistCredit
 import android.annotation.SuppressLint
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -61,6 +62,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -132,24 +134,35 @@ fun QueueBottomSheetContent(
     val songListMetadata by viewModel.songListSnapshot.collectAsStateWithLifecycle()
     val songList = songListMetadata.value
     val currentSongIndex by viewModel.currentSongIndexFlow.collectAsStateWithLifecycle()
+    var queueQuery by rememberSaveable { mutableStateOf("") }
 
-    val displayedSongs = songList
+    val displayedSongs = remember(songList, queueQuery) {
+        if (queueQuery.isBlank()) songList else songList.filter { song ->
+            song.title.contains(queueQuery, ignoreCase = true) ||
+                song.artist.contains(queueQuery, ignoreCase = true) ||
+                song.albumName.orEmpty().contains(queueQuery, ignoreCase = true)
+        }
+    }
     val queueKeys = remember { QueueSongKeys() }.forSongs(displayedSongs)
+    val displayedCurrentIndex = remember(displayedSongs, songList, currentSongIndex) {
+        val current = songList.getOrNull(currentSongIndex)
+        displayedSongs.indexOfFirst { it === current || (current != null && it.sameTrackAs(current)) }
+    }
 
     val lazyListState = rememberLazyListState()
     val dragDropState = rememberDragDropState(lazyListState = lazyListState) { from, to ->
-        viewModel.reorderQueue(from, to)
+        if (queueQuery.isBlank()) viewModel.reorderQueue(from, to)
     }
 
     // Auto-scroll to currently playing track on initial load
     LaunchedEffect(currentSongIndex) {
         if (dragDropState.currentIndexOfDraggedItem != null) return@LaunchedEffect
-        if (currentSongIndex in displayedSongs.indices) {
-            val distance = abs(lazyListState.firstVisibleItemIndex - currentSongIndex)
+        if (displayedCurrentIndex in displayedSongs.indices) {
+            val distance = abs(lazyListState.firstVisibleItemIndex - displayedCurrentIndex)
             if (distance > 24) {
-                lazyListState.scrollToItem(currentSongIndex)
+                lazyListState.scrollToItem(displayedCurrentIndex)
             } else {
-                lazyListState.animateScrollToItem(currentSongIndex)
+                lazyListState.animateScrollToItem(displayedCurrentIndex)
             }
         }
     }
@@ -178,7 +191,7 @@ fun QueueBottomSheetContent(
                     .background(MaterialTheme.colorScheme.outlineVariant)
             )
 
-            com.lumen.audio.ui.library.SaveQueueToPlaylist(displayedSongs, currentIndex = currentSongIndex)
+            com.lumen.audio.ui.library.SaveQueueToPlaylist(songList, currentIndex = currentSongIndex)
             if (!isLandscape) {
                 // PORTRAIT: Standard Flow Layout
                 Spacer(modifier = Modifier.height(20.dp))
@@ -205,6 +218,18 @@ fun QueueBottomSheetContent(
                         fontWeight = FontWeight.Bold
                     )
                 }
+
+                androidx.compose.material3.OutlinedTextField(
+                    value = queueQuery,
+                    onValueChange = { queueQuery = it },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                    singleLine = true,
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = "Search queue") },
+                    placeholder = { Text("Search queue") },
+                    trailingIcon = if (queueQuery.isNotEmpty()) {
+                        { IconButton(onClick = { queueQuery = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear search") } }
+                    } else null
+                )
 
                 HorizontalDivider(
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -251,7 +276,8 @@ fun QueueBottomSheetContent(
                                 key = { index, _ -> queueKeys[index] },
                                 contentType = { _, _ -> "queue-song" }
                             ) { index, song ->
-                                val isPlaying = (index == currentSongIndex)
+                                val originalIndex = songList.indexOfFirst { it === song || it.sameTrackAs(song) }
+                                val isPlaying = (originalIndex == currentSongIndex)
                                 val shapes = ListItemDefaults.segmentedShapes(index = index, count = displayedSongs.size)
                                 
                                 val isDragging by remember(index, dragDropState) {
@@ -278,17 +304,20 @@ fun QueueBottomSheetContent(
                                         dragDropState = dragDropState,
                                         index = index,
                                         onMoveUp = {
-                                            if (index > 0) {
+                                            if (queueQuery.isBlank() && index > 0) {
                                                 viewModel.reorderQueue(index, index - 1)
                                             }
                                         },
                                         onMoveDown = {
-                                            if (index < displayedSongs.size - 1) {
+                                            if (queueQuery.isBlank() && index < displayedSongs.size - 1) {
                                                 viewModel.reorderQueue(index, index + 1)
                                             }
                                         },
+                                        onRemove = {
+                                            if (originalIndex >= 0) viewModel.removeFromQueue(originalIndex)
+                                        },
                                         onClick = {
-                                            viewModel.playSongAtIndex(index)
+                                            if (originalIndex >= 0) viewModel.playSongAtIndex(originalIndex)
                                         }
                                     )
                                 }
@@ -381,7 +410,7 @@ fun QueueBottomSheetContent(
                                 state = lazyListState,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .dragContainer(dragDropState, enabled = true),
+                                    .dragContainer(dragDropState, enabled = queueQuery.isBlank()),
                                 contentPadding = PaddingValues(end = 20.dp, bottom = 24.dp),
                                 verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
                             ) {
@@ -390,7 +419,8 @@ fun QueueBottomSheetContent(
                                     key = { index, _ -> queueKeys[index] },
                                     contentType = { _, _ -> "queue-song" }
                                 ) { index, song ->
-                                    val isPlaying = (index == currentSongIndex)
+                                    val originalIndex = songList.indexOfFirst { it === song || it.sameTrackAs(song) }
+                                    val isPlaying = (originalIndex == currentSongIndex)
                                     val shapes = ListItemDefaults.segmentedShapes(index = index, count = displayedSongs.size)
                                     
                                     val isDragging by remember(index, dragDropState) {
@@ -415,17 +445,20 @@ fun QueueBottomSheetContent(
                                             shapes = shapes,
                                             showReorderControls = true,
                                             onMoveUp = {
-                                                if (index > 0) {
+                                                if (queueQuery.isBlank() && index > 0) {
                                                     viewModel.reorderQueue(index, index - 1)
                                                 }
                                             },
                                             onMoveDown = {
-                                                if (index < displayedSongs.size - 1) {
+                                                if (queueQuery.isBlank() && index < displayedSongs.size - 1) {
                                                     viewModel.reorderQueue(index, index + 1)
                                                 }
                                             },
+                                            onRemove = {
+                                                if (originalIndex >= 0) viewModel.removeFromQueue(originalIndex)
+                                            },
                                             onClick = {
-                                                viewModel.playSongAtIndex(index)
+                                                if (originalIndex >= 0) viewModel.playSongAtIndex(originalIndex)
                                             }
                                         )
                                     }

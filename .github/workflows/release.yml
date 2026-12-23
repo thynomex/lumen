@@ -75,236 +75,32 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: Lumen ${{ github.ref_name }}
           files: |
             app/build/outputs/apk/release/app-release.apk
             app/build/outputs/apk/release/checksum.txt
           body: |
-            # Lumen 1.8
-            
-            ## The Biggest Update Yet
-            
-            Lumen 1.8 transforms the app from a traditional offline music player into a complete music ecosystem.
-            
-            ### Major New Features
-            * YouTube Music Streaming
-            * Online Search & Discovery
-            * Karaoke Lyrics
-            * Multi-Provider Lyrics Engine
-            * Music Haptics
-            * Listening Recap
-            * Download Manager
-            * Material 3 Expressive UI
-            * Personal Library
-            * Global Lyrics Support
-            
-            With online streaming, YouTube Music integration, karaoke lyrics, listening analytics, cloud-powered discovery, and a modern Material 3 Expressive experience, Lumen is now more than just a local music player.
-            
-            ---
-            
-            # Stream Millions of Songs
-            
-            ## Online Music Streaming
-            
-            Lumen is no longer limited to local audio files.
-            
-            ### New in 1.8
-            
-            * Stream music directly from YouTube Music
-            * Search millions of tracks instantly
-            * Browse artists, albums, and playlists
-            * Discover forgotten favorites
-            * Continue listening across sessions
-            
-            # Personal Music Library
-            
-            ## Your Music, Your Collection
-            
-            Build a personal library using both local and online content.
-            
-            ### New Features
-            
-            * Save favorite songs
-            * Create unlimited playlists
-            * Import YouTube Music playlists
-            * Recently played tracks
-            * Listening history
-            * Smart collections
-            * Playlist management
-            
-            # Karaoke Lyrics
-            
-            ## Sing Along Word-by-Word
-            
-            One of the most advanced lyric systems available in any Android music player.
-            
-            ### Karaoke Providers
-            
-            * SyncLRC
-            * Apple Music Karaoke
-            * Spotify Lyrics
-            * LRCLIB
-            * YouTube Music Lyrics
-            * Paxsenix Lyrics
-            
-            ### Features
-            
-            * Word-by-word karaoke highlighting
-            * Real-time lyric synchronization
-            * Automatic provider selection
-            * Lyrics provider switching
-            * Refind lyrics instantly
-            * Multi-source fallback system
-            
-            # Global Lyrics Support
-            
-            ## Lyrics In Your Language
-            
-            Read lyrics from music around the world.
-            
-            ### Supported
-            
-            * English
-            * Hindi
-            * Marathi
-            * Telugu
-            * Japanese
-            * Korean
-            * Tamil
-            * Many more languages
-            
-            ### Features
-            
-            * Native script rendering
-            * Multi-language lyric support
-            * Synchronized lyric highlighting
-            * Better typography and readability
-            
-            # Synced Lyrics Experience
-            
-            ## Follow Every Line Live
-            
-            Lyrics now move perfectly with the music.
-            
-            ### New Features
-            
-            * Live synchronized lyrics
-            * Smooth scrolling
-            * Active line highlighting
-            * Background lyric fading
-            * Enhanced readability
-            * Improved lyric animations
-            
-            # Music Haptics
-            
-            ## Feel The Music
-            
-            Lumen introduces Music Haptics.
-            
-            ### Features
-            
-            * Beat-based vibration feedback
-            * Rhythm synchronization
-            * Bass response haptics
-            * Playback interaction haptics
-            * Adjustable vibration intensity
-            
-            # Material 3 Expressive UI
-            
-            ## Complete UI Redesign
-            
-            Lumen now adopts a modern Material 3 Expressive design language.
-            
-            ### Improvements
-            
-            * Dynamic layouts
-            * Better spacing
-            * Modern controls
-            * Improved navigation
-            * Refined animations
-            * Better visual hierarchy
-            * Tablet optimization
-            * Landscape optimization
-            
-            # Enhanced Audio Effects
-            
-            ## Customize Every Sound
-            
-            Audio processing has been significantly expanded.
-            
-            ### Improvements
-            
-            * Refined Equalizer
-            * Improved Bass Boost
-            * Better audio processing
-            * Cleaner controls
-            * Improved effect stability
-            
-            # Personal Listening Recap
-            
-            ## Your Music Statistics
-            
-            Get insights into your listening habits.
-            
-            ### Features
-            
-            * Total listening time
-            * Most played songs
-            * Top artists
-            * Listening trends
-            * Personal highlights
-            * Music journey recap
-            
-            # Stream Without Limits
-            
-            ## Background Streaming
-            
-            Music keeps playing wherever you are.
-            
-            ### Features
-            
-            * Background playback
-            * Notification controls
-            * Lock screen controls
-            * Media session integration
-            * Seamless playback continuation
-            
-            # One-Click Downloads
-            
-            ## Download Music Instantly
-            
-            Save your favorite tracks for offline listening.
-            
-            ### Features
-            
-            * One-click downloads
-            * Download progress tracking
-            * Download notifications
-            * Offline playback support
-            * Download management
-            
-            # Core Platform Improvements
-            
-            ### New Features
-            
-            * YouTube Music integration
-            * Streaming engine
-            * Search suggestions
-            * Search history
-            * Sleep timer
-            * Streaming quality controls
-            * Queue improvements
-            * Backup & Restore
-            * Feedback & Issue Reporting
-            * GitHub integration
-            * Haptics settings
-            * Audio focus controls
-            
-            ---
-            
-            ## The Result
-            
-            Lumen 1.8 is no longer just an offline music player.
-            
-            It is now a modern hybrid music platform that combines streaming, discovery, lyrics, downloads, personalization, audio effects, and beautiful Android-native design into one seamless experience.
+            # Lumen v1.8.3.1
+
+            ## Highlights
+
+            ### Streaming & Playback Engine
+            * **InnerTubeX + PoToken Extraction**: Unified InnerTubeX runtime (`v0.14.0`) with WebView PoToken minting, chunked range data source, YTM region selector, and persistent home feed disk cache.
+            * **Crossmix & Transport Transitions**: Beat-aware DJ-style AutoMix engine with configurable mix length, tempo match, DJ styles, stunts, gapless album preservation, and transport effects (Echo, Rewind, Tape Stop, Filter Sweep, Reverb Wash).
+            * **USB DAC & Bit-Perfect Audio**: Upgraded native Oboe C++ engine (`lumen_audio`), lock-free ring buffer, native disconnect callback fixes, and Android mixer attributes probing for bit-perfect USB DAC output.
+            * **Google Cast & Video Casting**: Media3 `RemoteCastPlayer` integration with Cast route management, audio/video mode switching, and Cast-compatible stream normalization.
+            * **Background Lossless Quality Upgrade**: Automatic and on-demand lossless upgrade probing with safe rollback, adaptive endpoint health checking, Monochrome support, and Lossless Addons.
+            * **SponsorBlock & Personalization**: Preserves Lumen's SponsorBlock integration, native Float DSP chain, widgets, and offline/online library sync.
+
+            ### Lyrics, Visuals & UI/UX
+            * **Expanded Multi-Provider Lyrics**: BetterLyrics Unified, SimpMusic, KuGou, NetEase, QQ Music/QRC, Musixmatch, Deezer, Paxsenix, and YouTube subtitles alongside Lumen's phonetic romanizer and bounded disk LRU cache.
+            * **Lyrics Share Studio**: Share synced lyric cards and export animated lyric videos with Media3 Transformer.
+            * **Liquid Glass & Player Visuals**: New Liquid Glass backdrop/preferences, Apple Music & animated fluid backgrounds, artwork morph/display styles, dot-matrix sweep, and floating light canvas.
+            * **Account Switcher & Listening Recap**: Multi-account/channel switching bottom sheet, custom recap story pass/chapters, and playlist export.
+            * **Toolchain Upgrade**: Gradle 9.7.1, AGP 9.3.2, Kotlin 2.4.20, Media3 1.11.1, Compose BOM 2026.06.01, Hilt 2.61, and KSP 2.3.12.
+
+            ### Downloads
+            * `app-release.apk` — Android release APK (`com.lumen.audio`, `versionCode 12`, `versionName 1.8.3.1`)
+            * `checksum.txt` — SHA-256 verification checksum
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

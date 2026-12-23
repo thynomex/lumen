@@ -68,6 +68,8 @@ internal data class AudioRouteState(
 internal object UsbDacManager {
     private val mutableState = MutableStateFlow(AudioRouteState())
     val state = mutableState.asStateFlow()
+    private val mutableDacConnected = MutableStateFlow(false)
+    val isDacConnected = mutableDacConnected.asStateFlow()
     private var manager: AudioManager? = null
     private var usbManager: UsbManager? = null
     private var callback: AudioDeviceCallback? = null
@@ -106,6 +108,7 @@ internal object UsbDacManager {
             val changed = device?.id != usb?.id || previousPreference != preferredId
             if (changed) clearMixer()
             device = usb
+            mutableDacConnected.value = usb != null
             val hardware = if (usb == null) null else runCatching {
                 val candidates = usbManager?.deviceList?.values.orEmpty()
                 val match = candidates.firstOrNull { it.productName == usb.productName?.toString() }
@@ -132,6 +135,7 @@ internal object UsbDacManager {
         manager = null
         usbManager = null
         device = null
+        mutableDacConnected.value = false
         preferredDevice = null
         preferredId = null
         refreshDevices = null
@@ -258,8 +262,70 @@ internal object UsbDacManager {
 
     fun output(description: String) = mutableState.update { it.copy(output = description) }
 
+    /** Applies only a mixer mode that exactly matches the requested PCM stream. */
+    internal fun applyBitPerfectMixer(
+        device: AudioDeviceInfo?,
+        sampleRateHz: Int,
+        bitDepth: Int,
+        apiLevel: Int,
+        provider: MixerAttributesProvider,
+        attributes: AudioAttributes? = null,
+        preferFloat: Boolean = false,
+        channelCount: Int = 2
+    ): BitPerfectResult {
+        if (apiLevel < 34 || sampleRateHz <= 0 || bitDepth !in setOf(16, 24, 32) || channelCount !in 1..8) {
+            return BitPerfectResult.Unavailable
+        }
+        val expectedMask = when (channelCount) {
+            1 -> AudioFormat.CHANNEL_OUT_MONO
+            2 -> AudioFormat.CHANNEL_OUT_STEREO
+            else -> AudioFormat.CHANNEL_OUT_DEFAULT
+        }
+        val encodings = when (bitDepth) {
+            16 -> listOf(AudioFormat.ENCODING_PCM_16BIT)
+            24 -> listOf(AudioFormat.ENCODING_PCM_24BIT_PACKED)
+            else -> if (preferFloat) listOf(AudioFormat.ENCODING_PCM_FLOAT, AudioFormat.ENCODING_PCM_32BIT)
+                else listOf(AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT)
+        }
+        val supported = runCatching { provider.getSupported(device) }.getOrDefault(emptyList())
+        val matching = encodings.firstNotNullOfOrNull { encoding ->
+            supported.firstOrNull {
+                it.mixerBehavior == MixerAttribute.BEHAVIOR_BIT_PERFECT &&
+                    it.sampleRate == sampleRateHz && it.encoding == encoding &&
+                    Integer.bitCount(it.channelMask) == channelCount &&
+                    (channelCount > 2 || it.channelMask == expectedMask)
+            }
+        }
+        val preferred = runCatching { provider.getPreferred(attributes, device) }.getOrNull()
+        val preferredMatches = preferred != null && matchesMixer(preferred, sampleRateHz, matching)
+        if (matching == null) {
+            if (preferred?.mixerBehavior == MixerAttribute.BEHAVIOR_BIT_PERFECT) {
+                runCatching { provider.clear(attributes, device) }
+            }
+            return BitPerfectResult.Fallback("No matching bit-perfect mixer format is available")
+        }
+        if (!preferredMatches && preferred?.mixerBehavior == MixerAttribute.BEHAVIOR_BIT_PERFECT) {
+            runCatching { provider.clear(attributes, device) }
+        }
+        val nowPreferred = runCatching { provider.getPreferred(attributes, device) }.getOrNull()
+        if (!matchesMixer(nowPreferred, sampleRateHz, matching)) {
+            val accepted = runCatching { provider.set(attributes, device, matching) }.getOrDefault(false)
+            if (!accepted) return BitPerfectResult.Fallback("Android rejected the bit-perfect mixer format")
+        }
+        val verified = runCatching { provider.getPreferred(attributes, device) }.getOrNull()
+        if (!matchesMixer(verified, sampleRateHz, matching)) {
+            runCatching { provider.clear(attributes, device) }
+            return BitPerfectResult.Fallback("Android did not verify the requested bit-perfect mixer format")
+        }
+        return BitPerfectResult.Verified(sampleRateHz, bitDepth)
+    }
+
+    private fun matchesMixer(actual: MixerAttribute?, sampleRateHz: Int, expected: MixerAttribute?): Boolean =
+        actual != null && expected != null && actual.mixerBehavior == MixerAttribute.BEHAVIOR_BIT_PERFECT &&
+            actual.sampleRate == sampleRateHz && actual.encoding == expected.encoding && actual.channelMask == expected.channelMask
+
     @Synchronized fun clearMixer() {
-        val previous = mixerDevice ?: return
+        val previous = mixerDevice ?: device ?: return
         mixerDevice = null
         if (Build.VERSION.SDK_INT >= 34) runCatching { manager?.clearPreferredMixerAttributes(mediaAttributes(), previous) }
     }
@@ -279,19 +345,22 @@ internal object UsbDacManager {
             C.ENCODING_PCM_32BIT -> AudioFormat.ENCODING_PCM_32BIT
             else -> format.pcmEncoding
         }
-        val matching = audio.getSupportedMixerAttributes(selected).firstOrNull {
-            it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT &&
-                it.format.sampleRate == format.sampleRate && it.format.encoding == encoding &&
-                it.format.channelCount == format.channelCount
+        val bitDepth = when (encoding) {
+            AudioFormat.ENCODING_PCM_16BIT -> 16
+            AudioFormat.ENCODING_PCM_24BIT_PACKED -> 24
+            AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT -> 32
+            else -> return null
         }
-        if (matching == null) {
-            clearMixer()
-            return null
-        }
-        if (audio.getPreferredMixerAttributes(attrs, selected) != matching &&
-            !audio.setPreferredMixerAttributes(attrs, selected, matching)) return null
+        val provider = AndroidMixerAttributesProvider(audio)
+        val result = applyBitPerfectMixer(
+            selected, format.sampleRate, bitDepth, Build.VERSION.SDK_INT, provider,
+            attributes = attrs,
+            preferFloat = encoding == AudioFormat.ENCODING_PCM_FLOAT,
+            channelCount = format.channelCount
+        )
+        if (result !is BitPerfectResult.Verified) return null
         mixerDevice = selected
-        return matching.format.takeIf { audio.getPreferredMixerAttributes(attrs, selected) == matching }
+        return provider.getPreferred(attrs, selected)?.raw?.format
     }
 
     private fun mediaAttributes() = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)

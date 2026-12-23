@@ -67,6 +67,36 @@ object SongDownloader {
     private val _downloadProgress = MutableStateFlow<Map<String, Int>>(emptyMap())
     val downloadProgress: StateFlow<Map<String, Int>> = _downloadProgress.asStateFlow()
 
+    private data class PausedDownloadRequest(
+        val song: SongItem,
+        val format: DownloadFormat,
+        val playlistTitle: String?,
+        val replaceExisting: Boolean
+    )
+
+    private val activeJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+    private val pausedRequests = java.util.concurrent.ConcurrentHashMap<String, PausedDownloadRequest>()
+
+    fun pauseDownload(context: Context, videoId: String) {
+        activeJobs.remove(videoId)?.cancel()
+        _downloadProgress.update { it - videoId }
+        val notificationId = videoId.hashCode().and(Int.MAX_VALUE).coerceAtLeast(1)
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(notificationId)
+    }
+
+    fun resumeDownload(context: Context, videoId: String) {
+        val paused = pausedRequests.remove(videoId) ?: return
+        downloadSong(context, paused.song, paused.format, paused.playlistTitle, paused.replaceExisting)
+    }
+
+    fun cancelDownload(context: Context, videoId: String) {
+        pausedRequests.remove(videoId)
+        activeJobs.remove(videoId)?.cancel()
+        _downloadProgress.update { it - videoId }
+        val notificationId = videoId.hashCode().and(Int.MAX_VALUE).coerceAtLeast(1)
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(notificationId)
+    }
+
     private val migrationStarted = AtomicBoolean()
     @Volatile private var downloadIndex: DownloadedSongIndex? = null
 

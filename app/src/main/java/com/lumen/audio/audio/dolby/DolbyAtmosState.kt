@@ -59,6 +59,10 @@ data class DolbyAtmosDiagnostics(
     val activeMimeType: String? = null,
     val channelCount: Int = 2
 ) {
+    /** True when the current Android route reports an active Dolby/spatial output path. */
+    val isOsDolbyActive: Boolean
+        get() = isSpatializerAvailable && isSpatializerEnabled && canCurrentRouteSpatialize
+
     val isReadyForAtmos: Boolean
         get() = capability == DolbyAtmosCapability.FULLY_SUPPORTED && isAtmosPreferred
 

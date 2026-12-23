@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -113,6 +114,7 @@ import com.lumen.audio.R
 import com.lumen.audio.data.lyrics.LyricLine
 import com.lumen.audio.data.lyrics.LyricsResult
 import com.lumen.audio.model.SongItem
+import com.lumen.audio.ui.player.betterlyrics.BetterLyricsMiniPlayer
 import kotlin.math.max
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -124,6 +126,15 @@ internal fun FullScreenLyricsOverlay(
     isLoading: Boolean,
     lyricsError: Throwable?,
     currentPositionProvider: () -> Int,
+    isPlaying: Boolean,
+    durationMs: Int,
+    isVideoModeEnabled: Boolean,
+    onVideoModeChanged: (Boolean) -> Unit,
+    onPlayPauseClick: () -> Unit,
+    onPreviousClick: () -> Unit,
+    onNextClick: () -> Unit,
+    isFavorite: Boolean,
+    onFavoriteClick: () -> Unit,
     contentReady: Boolean,
     backgroundBrush: Brush,
     revealProgressProvider: () -> Float,
@@ -187,6 +198,14 @@ internal fun FullScreenLyricsOverlay(
     val grain = remember(qol.lyricsFilmGrainEnabled) { if (qol.lyricsFilmGrainEnabled && Build.VERSION.SDK_INT >= 33) LyricsGrain.cached else null }
     val consumeClicks = remember { MutableInteractionSource() }
     var showProvidersSheet by remember { mutableStateOf(false) }
+    var betterLyricsMode by remember(resolvedKey) { mutableStateOf(false) }
+    var showShareStudio by remember(resolvedKey) { mutableStateOf(false) }
+    val betterLyricsLines = remember(syncedLyrics, plainLyrics) {
+        syncedLyrics?.filterNot { it.isInterlude && it.content.isBlank() }?.takeIf { it.isNotEmpty() }
+            ?: plainLyrics.orEmpty().lines().mapIndexedNotNull { index, line ->
+                line.trim().takeIf { it.isNotEmpty() }?.let { LyricLine(index * 4000L, it) }
+            }
+    }
 
     val view = LocalView.current
     DisposableEffect(view) {
@@ -302,17 +321,41 @@ internal fun FullScreenLyricsOverlay(
 
                 Box(
                     modifier = Modifier
-                        .width(44.dp)
+                        .width(132.dp)
                         .graphicsLayer { alpha = headerAlpha.value },
                     contentAlignment = Alignment.CenterEnd
                 ) {
-                    IconButton(enabled = effectiveControlsVisible, onClick = { resetTimer(); showProvidersSheet = true }) {
-                        Icon(
-                            imageVector = Icons.Default.MoreVert,
-                            contentDescription = "Lyrics Options",
-                            tint = contentColor.copy(alpha = 0.85f),
-                            modifier = Modifier.size(24.dp)
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            enabled = effectiveControlsVisible && betterLyricsLines.isNotEmpty(),
+                            onClick = { resetTimer(); betterLyricsMode = !betterLyricsMode }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = if (betterLyricsMode) "Exit BetterLyrics mode" else "Open BetterLyrics mode",
+                                tint = if (betterLyricsMode) dynamicAccentColor else contentColor.copy(alpha = 0.85f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        IconButton(
+                            enabled = effectiveControlsVisible && betterLyricsLines.isNotEmpty(),
+                            onClick = { resetTimer(); showShareStudio = true }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = "Open Share Studio",
+                                tint = contentColor.copy(alpha = 0.85f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        IconButton(enabled = effectiveControlsVisible, onClick = { resetTimer(); showProvidersSheet = true }) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "Lyrics Options",
+                                tint = contentColor.copy(alpha = 0.85f),
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -331,6 +374,27 @@ internal fun FullScreenLyricsOverlay(
             ) {
                 when {
                     !contentReady -> Unit
+
+                    betterLyricsMode && betterLyricsLines.isNotEmpty() -> {
+                        BetterLyricsMiniPlayer(
+                            song = currentSong,
+                            lyrics = betterLyricsLines,
+                            isPlaying = isPlaying,
+                            currentPositionProvider = currentPositionProvider,
+                            durationMs = durationMs,
+                            onSeekTo = onSeekTo,
+                            onNext = onNextClick,
+                            onPrevious = onPreviousClick,
+                            onTogglePlay = onPlayPauseClick,
+                            isFavorite = isFavorite,
+                            onToggleFavorite = onFavoriteClick,
+                            isVideoModeEnabled = isVideoModeEnabled,
+                            onVideoModeChanged = onVideoModeChanged,
+                            contentColor = contentColor,
+                            dynamicAccentColor = dynamicAccentColor,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
 
                     !syncedLyrics.isNullOrEmpty() -> {
                         SyncedLyricsCompose(
@@ -474,6 +538,14 @@ internal fun FullScreenLyricsOverlay(
                     "[%02d:%02d.%03d]".format(java.util.Locale.ROOT, time / 60000, time / 1000 % 60, time % 1000) + it.content
                 } ?: plainLyrics.orEmpty(),
                     onDismiss = { showEditor = false; resetTimer() }, onSaved = onRetryLyrics)
+            }
+            if (showShareStudio && betterLyricsLines.isNotEmpty()) {
+                LyricShareBottomSheet(
+                    currentSong = currentSong,
+                    allLyrics = betterLyricsLines,
+                    initialLine = betterLyricsLines.first(),
+                    onDismiss = { showShareStudio = false; resetTimer() }
+                )
             }
             if (showProvidersSheet && contentReady) {
                 val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)

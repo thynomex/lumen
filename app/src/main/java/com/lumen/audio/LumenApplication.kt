@@ -11,8 +11,15 @@ import coil.request.CachePolicy
 import com.lumen.audio.data.innertube.InnerTubeClient
 import com.lumen.audio.data.innertube.SharedHttpClients
 import com.lumen.audio.data.innertube.NewPipeStreamExtractor
+import com.lumen.audio.data.innertube.InnerTubeBase
+import com.lumen.audio.data.innertube.InnerTubeXResolver
+import com.lumen.audio.data.innertube.YtmRegionManager
+import com.lumen.audio.data.innertube.potoken.PoTokenGenerator
+import com.lumen.audio.data.innertube.potoken.PoTokenWebView
+import com.lumen.audio.data.cache.CacheAutoTrimWorker
 import com.lumen.audio.data.lyrics.providers.UnifiedLyricsAccess
 import com.lumen.audio.data.sourcepool.SourcePoolAccounts
+import com.lumen.audio.service.cast.CastManager
 import androidx.work.Configuration
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
@@ -70,11 +77,20 @@ class LumenApplication : Application(), ImageLoaderFactory, Configuration.Provid
         super.onCreate()
         instance = this
         com.lumen.audio.util.CrashHandler.init(this)
+        CastManager.initializeApp(this)
         com.lumen.audio.data.innertube.AccountManager.configure(this)
         
         // Bind preferences without initializing network clients or the extractor.
         InnerTubeClient.initialize(this)
         NewPipeStreamExtractor.configure(this)
+        val poTokenGenerator = PoTokenGenerator(
+            createMinter = { PoTokenWebView.getNewPoTokenGenerator(this@LumenApplication) }
+        )
+        YtmRegionManager.init(this)
+        InnerTubeBase.init(this, poTokenGenerator.asTokenProvider())
+        startupScope.launch {
+            InnerTubeBase.sessionGeneration.collect { InnerTubeXResolver.onSessionChanged() }
+        }
         com.lumen.audio.util.SongDownloader.initialize(this)
 
         // Initialize global theme mode
@@ -102,6 +118,10 @@ class LumenApplication : Application(), ImageLoaderFactory, Configuration.Provid
         startupScope.launch {
             val prefs = getSharedPreferences("AppSettings", MODE_PRIVATE)
             UnifiedLyricsAccess.migrate(this@LumenApplication)
+            CacheAutoTrimWorker.schedulePeriodicTrim(this@LumenApplication)
+            if (prefs.getBoolean("smart_trim_on_startup", true)) {
+                CacheAutoTrimWorker.trimNow(this@LumenApplication)
+            }
             if (!prefs.getBoolean("offline_only_mode", false)) {
                 SourcePoolAccounts.refresh(this@LumenApplication)
             }

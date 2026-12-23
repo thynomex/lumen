@@ -52,12 +52,14 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
@@ -88,6 +90,7 @@ import com.lumen.audio.ui.explore.GoogleSignInScreen
 import com.lumen.audio.ui.library.LibraryScreen
 import com.lumen.audio.ui.theme.LumenTheme
 import com.lumen.audio.ui.theme.observeKey
+import com.lumen.audio.ui.animation.AppMotion
 import com.lumen.audio.ui.onboarding.OnboardingScreen
 import android.content.Context
 import com.lumen.audio.update.GitHubReleaseClient
@@ -128,6 +131,7 @@ class MainActivity : AppCompatActivity() {
     private var externalPlaybackJob: Job? = null
     private var firstFrameDrawn = false
     private var deferredStartupDone = false
+    private var motionScaleObserver: android.database.ContentObserver? = null
     @Volatile private var systemBarsConfigured = false
     private var configuredDarkTheme: Boolean? = null
     lateinit var updateManager: UpdateManager
@@ -180,6 +184,13 @@ class MainActivity : AppCompatActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         updateManager = UpdateManager(this)
+        val appSettings = getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+        AppMotion.syncFromPrefs(appSettings)
+        motionScaleObserver = AppMotion.followSystemScale(this)
+        val motionRecomposer = window.decorView.createLifecycleAwareWindowRecomposer(
+            AppMotion.durationScale,
+            lifecycle
+        )
         playerViewModel.onRequestAudioServiceBind = {
             if (firstFrameDrawn || isExternalPlaybackIntent(intent)) startAudioService()
         }
@@ -187,8 +198,16 @@ class MainActivity : AppCompatActivity() {
         // The ViewModel restores playback once in its own initialization.
         // Permissions are now handled in Onboarding Screen
 
-        setContent {
+        setContent(parent = motionRecomposer) {
             val prefs = remember { getSharedPreferences("AppSettings", Context.MODE_PRIVATE) }
+            val animationsEnabled by prefs.observeKey(AppMotion.KEY_ANIMATIONS_ENABLED, true)
+            val animationSpeed by prefs.observeKey(AppMotion.KEY_ANIMATION_SPEED, 1f)
+            val elementBlurEnabled by prefs.observeKey(AppMotion.KEY_ELEMENT_BLUR, true)
+            LaunchedEffect(animationsEnabled, animationSpeed, elementBlurEnabled) {
+                AppMotion.enabled = animationsEnabled
+                AppMotion.speed = animationSpeed.coerceIn(0.5f, 2f)
+                AppMotion.elementBlur = elementBlurEnabled
+            }
             val themeMode by prefs.observeKey("theme_mode", "system")
             val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
             val isDarkTheme = when (themeMode) {
@@ -233,6 +252,7 @@ class MainActivity : AppCompatActivity() {
                 val topLevelRoutes = remember { setOf("explore", "spotify", "library", "effects", "settings") }
 
                 val currentNavController = rememberNavController()
+                var showSpatialSplash by rememberSaveable { mutableStateOf(true) }
                 com.lumen.audio.ui.settings.ReleaseStartupPrompts(hasSeenOnboarding,
                     onSpotify = { currentNavController.navigate("spotify_login") },
                     onAccount = {
@@ -277,7 +297,7 @@ class MainActivity : AppCompatActivity() {
                 val isPlayerCollapsed by remember(playerExpansionFractionState) {
                     derivedStateOf { playerExpansionFractionState.value < 0.1f }
                 }
-                val reducedMotion = com.lumen.audio.ui.components.rememberReducedMotion()
+                val reducedMotion = com.lumen.audio.ui.components.rememberReducedMotion() || !AppMotion.enabled
                 LaunchedEffect(currentRoute, tabBlur, routeBlur, reducedMotion) {
                     if (Build.VERSION.SDK_INT < 31 || currentRoute in webViewRoutes) {
                         transitionBlur.snapTo(0f)
@@ -604,10 +624,25 @@ class MainActivity : AppCompatActivity() {
                                     )
                                 }
                                 composable("recap_stories") {
-                                    com.lumen.audio.ui.recap.RecapStoriesScreen(
-                                        onClose = { currentNavController.navigateUp() },
-                                        onSharePng = { pngBytes -> shareRecapPng(pngBytes) }
-                                    )
+                                    val recap by playerViewModel.listeningRecapFlow.collectAsStateWithLifecycle()
+                                    if (recap != null) {
+                                        com.lumen.audio.ui.library.recap.RecapStoryDialog(
+                                            recap = recap!!,
+                                            timeRangeLabel = "Listening Recap",
+                                            viewModel = playerViewModel,
+                                            onDismissRequest = { currentNavController.navigateUp() }
+                                        )
+                                    } else {
+                                        androidx.compose.foundation.layout.Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "No listening recap is available yet.",
+                                                style = MaterialTheme.typography.titleMedium
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -628,6 +663,12 @@ class MainActivity : AppCompatActivity() {
                             PlayerBottomSheetCompose(
                                 activity = this@MainActivity,
                                 viewModel = playerViewModel
+                            )
+                        }
+                        if (showSpatialSplash) {
+                            com.lumen.audio.ui.components.SpatialSplashScreen(
+                                onFinish = { showSpatialSplash = false },
+                                modifier = Modifier.fillMaxSize()
                             )
                         }
                     }
@@ -989,6 +1030,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        motionScaleObserver?.let { observer ->
+            contentResolver.unregisterContentObserver(observer)
+            motionScaleObserver = null
+        }
         super.onDestroy()
         releaseServiceBinding()
     }

@@ -136,13 +136,21 @@ class PlayerSharedViewModel @Inject constructor(
         val thumbnailUrl: String?
     )
 
+    data class MusicPersonality(
+        val title: String,
+        val subtitle: String
+    )
+
     data class ListeningRecap(
         val totalPlayCount: Int,
         val totalMinutes: Long,
         val topSongs: List<TopSongStat>,
         val topArtists: List<TopArtistStat>,
         val peakMood: String,
-        val peakMoodDescription: String
+        val peakMoodDescription: String,
+        val listeningStreakDays: Int = 1,
+        val longestSessionMinutes: Long = totalMinutes.coerceAtLeast(1L),
+        val personality: MusicPersonality = MusicPersonality(peakMood, peakMoodDescription)
     )
 
     // Room returns only bounded aggregate rows; collection and recap assembly run off Main.
@@ -166,6 +174,14 @@ class PlayerSharedViewModel @Inject constructor(
     }.flowOn(Dispatchers.Default).stateIn(bgScope, SharingStarted.WhileSubscribed(5000), null)
 
     val artistProfileMap = mutableStateMapOf<String, String>()
+
+    fun getArtistProfileImage(name: String): String? {
+        val artistName = ArtistCredit.known(name) ?: return null
+        val cached = artistProfileMap[artistName]
+        if (cached != null) return cached
+        resolveArtistProfileImage(artistName)
+        return null
+    }
 
     fun resolveArtistProfileImage(name: String) {
         val artistName = ArtistCredit.known(name) ?: return
@@ -196,6 +212,44 @@ class PlayerSharedViewModel @Inject constructor(
     fun createLocalPlaylist(title: String) {
         bgScope.launch(Dispatchers.IO) {
             playlistDao.insertPlaylist(PlaylistEntity(title = title))
+        }
+    }
+
+    fun createLocalPlaylistWithSongs(
+        title: String,
+        songs: List<SongItem>,
+        thumbnailUrl: String? = null
+    ) {
+        bgScope.launch(Dispatchers.IO) {
+            val playlistId = playlistDao.insertPlaylist(
+                PlaylistEntity(title = title, thumbnailUrl = thumbnailUrl)
+            )
+            songs.forEachIndexed { index, song ->
+                playlistDao.insertPlaylistSong(song.toPlaylistSongEntity(playlistId, index))
+            }
+        }
+    }
+
+    fun createYouTubePlaylistWithSongs(
+        title: String,
+        songs: List<SongItem>,
+        onComplete: (Boolean, String?) -> Unit = { _, _ -> }
+    ) {
+        bgScope.launch(Dispatchers.IO) {
+            val videoIds = songs.mapNotNull { it.videoId?.takeIf(String::isNotBlank) }.distinct()
+            val result = YouTubeMusic.createPlaylist(
+                title = title,
+                description = "Created with Lumen Listening Recap",
+                privacyStatus = "PRIVATE",
+                videoIds = videoIds
+            )
+            withContext(Dispatchers.Main) {
+                result.onSuccess { playlistId ->
+                    onComplete(true, playlistId)
+                }.onFailure {
+                    onComplete(false, null)
+                }
+            }
         }
     }
 
@@ -322,6 +376,7 @@ class PlayerSharedViewModel @Inject constructor(
         }
         if (_currentSong.value?.sameTrackAs(song) != true) lyricsController.clearForSongChange(song)
         _currentSong.value = song
+        syncVideoModeForSong(song)
         _songUri.value = song.preparePlaybackUri()
         _currentPosition.value = service.player.currentPosition.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
         val duration = service.player.duration.takeIf { it > 0L } ?: song.duration
@@ -351,6 +406,7 @@ class PlayerSharedViewModel @Inject constructor(
         setLocalSongs(oldVm.librarySourceSnapshot.value.songs)
         _currentSongIndex.value = oldVm._currentSongIndex.value
         _currentSong.value = oldVm._currentSong.value
+        syncVideoModeForSong(_currentSong.value)
         _songUri.value = oldVm._songUri.value
         _isPlaying.value = oldVm._isPlaying.value
         _currentPosition.value = oldVm._currentPosition.value
@@ -449,6 +505,8 @@ class PlayerSharedViewModel @Inject constructor(
 
     private val _currentSong = MetadataState<SongItem?>(null)
     val currentSong: StateFlow<SongItem?> = _currentSong.asStateFlow()
+    private val _isVideoModeEnabled = MutableStateFlow(false)
+    val isVideoModeEnabled: StateFlow<Boolean> = _isVideoModeEnabled.asStateFlow()
     internal val currentSongSnapshot = _currentSong.snapshots
 
     private val _currentSongArtwork = MutableStateFlow<ByteArray?>(null)
@@ -1252,6 +1310,7 @@ class PlayerSharedViewModel @Inject constructor(
                 _songList.value = saved.queue
                 _currentSongIndex.value = saved.index
                 _currentSong.value = lastSong
+                syncVideoModeForSong(lastSong)
                 _duration.value = lastSong.duration.toInt()
                 _currentPosition.value = saved.positionMs.coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                 _songUri.value = lastSong.preparePlaybackUri()
@@ -1468,6 +1527,7 @@ class PlayerSharedViewModel @Inject constructor(
                 lyricsController.clearForSongChange(song)
             }
             _currentSong.value = song
+            syncVideoModeForSong(song)
             _songUri.value = song.preparePlaybackUri()
             _currentPosition.value = audioService?.player?.currentPosition?.toInt()?.coerceAtLeast(0) ?: 0
             savePlaybackState()
@@ -1693,6 +1753,7 @@ class PlayerSharedViewModel @Inject constructor(
         val updated = current?.takeIf(original::sameTrackAs)?.withRecoveredMetadata(artist, original.artistId, title)
         if (updated != null && updated !== current) {
             _currentSong.value = updated
+            syncVideoModeForSong(updated)
             audioService?.updateSelectedMetadata(updated)
         }
         if (updatedQueue !== queue || updated != null && updated !== current) {
@@ -1725,6 +1786,25 @@ class PlayerSharedViewModel @Inject constructor(
             lyricsController.clearForSongChange(song)
         }
         _currentSong.value = song
+        syncVideoModeForSong(song)
+    }
+
+    private fun syncVideoModeForSong(song: SongItem?) {
+        when {
+            song?.isRealMusicVideo == true -> _isVideoModeEnabled.value = true
+            song?.hasRealVideo != true -> _isVideoModeEnabled.value = false
+        }
+    }
+
+    fun setVideoModeEnabled(enabled: Boolean) {
+        val song = _currentSong.value
+        if (enabled && song?.hasRealVideo != true) {
+            _isVideoModeEnabled.value = false
+            audioService?.onCastVideoModeChanged(false)
+            return
+        }
+        _isVideoModeEnabled.value = enabled
+        audioService?.onCastVideoModeChanged(enabled)
     }
 
     fun playSongAtIndex(index: Int) {
@@ -1764,6 +1844,7 @@ class PlayerSharedViewModel @Inject constructor(
         _currentSongIndex.value = index
         lyricsController.clearForSongChange(song)
         _currentSong.value = song
+        syncVideoModeForSong(song)
         _songUri.value = song.preparePlaybackUri()
         _currentPosition.value = positionMs.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
         val playingDuration = if (ready) audioService?.player?.duration?.takeIf { it > 0L } else null
@@ -1821,6 +1902,7 @@ class PlayerSharedViewModel @Inject constructor(
         relatedQueueJob?.cancel()
         pendingPlaybackStart = false
         _currentSong.value = null
+        syncVideoModeForSong(null)
         audioService?.dismissService()
     }
 

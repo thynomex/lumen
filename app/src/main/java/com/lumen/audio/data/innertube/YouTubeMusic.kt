@@ -2,6 +2,14 @@ package com.lumen.audio.data.innertube
 
 import android.util.Log
 import com.google.gson.JsonObject
+import com.metrolist.innertubex.models.YouTubeClient
+import com.metrolist.innertubex.models.response.AccountsListResponse
+import com.metrolist.innertubex.pages.browsePage
+import com.metrolist.innertubex.pages.charts
+import com.metrolist.innertubex.pages.moreSearchResults
+import com.metrolist.innertubex.pages.moreSections
+import com.metrolist.innertubex.pages.searchPage
+import io.ktor.client.call.body
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -42,6 +50,7 @@ object YouTubeMusic {
     )
     private val webMetadataCache = PlayerWebMetadataCache(appScope, InnerTubeClient::playerWebRemix)
     private val nativeRetryPolicy = NativePlayerRetryPolicy()
+    private val innerTubeX get() = InnerTubeBase.innerTube
     private val prefetchLock = Any()
     private var prefetchJob: Job? = null
     private var prefetchedVideoId: String? = null
@@ -109,6 +118,20 @@ object YouTubeMusic {
 
     suspend fun search(query: String, filter: SearchFilter? = null): Result<SearchResult> = withContext(Dispatchers.IO) {
         requestWithDeadline(20_000L) {
+            val innerTubeXResult = try {
+                val page = InnerTubeBase.withAnonymousFallbackOnAuthError {
+                    innerTubeX.searchPage(query, InnerTubePageMapper.toItxSearchFilter(filter))
+                }
+                withContext(Dispatchers.Default) { InnerTubePageMapper.toSearchResult(page) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "InnerTubeX search failed, using legacy client: ${error.message}")
+                null
+            }
+            if (innerTubeXResult != null && innerTubeXResult.items.isNotEmpty()) {
+                return@requestWithDeadline innerTubeXResult.also { rememberItems(it.items) }
+            }
             val mobileResult = try {
                 InnerTubeParser.parseSearchResponse(InnerTubeClient.searchAndroidMusic(query, filter?.value))
             } catch (cancelled: CancellationException) {
@@ -128,6 +151,23 @@ object YouTubeMusic {
 
     suspend fun searchContinuation(continuation: String): Result<SearchResult> = withContext(Dispatchers.IO) {
         requestWithDeadline(20_000L) {
+            val innerTubeXResult = try {
+                val page = InnerTubeBase.withAnonymousFallbackOnAuthError {
+                    innerTubeX.moreSearchResults(InnerTubePageMapper.resolveContinuation(continuation))
+                }
+                SearchResult(
+                    items = page.items.map(InnerTubePageMapper::toSearchItem),
+                    continuation = InnerTubePageMapper.rememberContinuation(page.continuation)
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "InnerTubeX search continuation failed, using legacy client: ${error.message}")
+                null
+            }
+            if (innerTubeXResult != null && innerTubeXResult.items.isNotEmpty()) {
+                return@requestWithDeadline innerTubeXResult.also { rememberItems(it.items) }
+            }
             val mobileResult = try {
                 InnerTubeParser.parseSearchResponse(InnerTubeClient.searchAndroidMusic("", continuation = continuation))
             } catch (cancelled: CancellationException) {
@@ -232,8 +272,30 @@ object YouTubeMusic {
             while (selectedStream == null) {
                 val key = NewPipeStreamExtractor.selectionKey(videoId)
                 val stream = streamUrlCache.get(key) {
-                    val selected = selectedPlayerResult(key)
-                    ResolvedStream.from(videoId, selected.streams.first()).withMetadataFrom(selected)
+                    val innerTubeXStream = try {
+                        withTimeoutOrNull(12_000L) {
+                            InnerTubeXResolver.extractAudio(
+                                videoId = videoId,
+                                preferOpus = key.preferOpus,
+                                isDataSaver = key.quality == StreamQuality.DATA_SAVER
+                            )
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Log.w(TAG, "InnerTubeX audio extraction failed, falling back: ${error.message}")
+                        null
+                    }
+                    if (innerTubeXStream != null) {
+                        ResolvedStream(
+                            url = innerTubeXStream.url,
+                            bitrateBps = innerTubeXStream.kbps.takeIf { it > 0 }?.times(1000),
+                            youtubeVideoId = videoId
+                        )
+                    } else {
+                        val selected = selectedPlayerResult(key)
+                        ResolvedStream.from(videoId, selected.streams.first()).withMetadataFrom(selected)
+                    }
                 } ?: throw IOException("No playable audio found")
                 if (key == NewPipeStreamExtractor.selectionKey(videoId)) {
                     selectedStream = stream.withMetadataFrom(trackMetadata[videoId])
@@ -300,7 +362,22 @@ object YouTubeMusic {
      */
     suspend fun home(): Result<HomePage> = withContext(Dispatchers.IO) {
         runCatching {
-            kotlinx.coroutines.withTimeout(7000L.milliseconds) {
+            val context = InnerTubeBase.getAppContext()
+            val region = YtmRegionManager.getRegionCode(context)
+            val cached = context?.let { HomeFeedDiskCache.load(it, region) }
+            val result = runCatching {
+                kotlinx.coroutines.withTimeout(15_000L) {
+                    val page = InnerTubeBase.withAnonymousFallbackOnAuthError { innerTubeX.browsePage("FEmusic_home") }
+                    withContext(Dispatchers.Default) { InnerTubePageMapper.toHomePage(page) }
+                }
+            }.getOrNull()
+            if (result != null) {
+                rememberSections(result.sections)
+                context?.let { HomeFeedDiskCache.save(it, region, result.sections, result.moods) }
+                result
+            } else if (cached != null) {
+                HomePage(cached.sections, moods = cached.moods).also { rememberSections(it.sections) }
+            } else {
                 val response = InnerTubeClient.browse(browseId = "FEmusic_home")
                 InnerTubeParser.parseHomePage(response).also { rememberSections(it.sections) }
             }
@@ -312,9 +389,12 @@ object YouTubeMusic {
      */
     suspend fun homeContinuation(continuation: String): Result<HomePage> = withContext(Dispatchers.IO) {
         runCatching {
-            kotlinx.coroutines.withTimeout(7000L.milliseconds) {
-                val response = InnerTubeClient.browse(continuation = continuation)
-                InnerTubeParser.parseHomePage(response).also { rememberSections(it.sections) }
+            kotlinx.coroutines.withTimeout(15_000L) {
+                val page = InnerTubeBase.withAnonymousFallbackOnAuthError {
+                    innerTubeX.moreSections(InnerTubePageMapper.resolveContinuation(continuation))
+                }
+                withContext(Dispatchers.Default) { InnerTubePageMapper.toHomePage(page) }
+                    .also { rememberSections(it.sections) }
             }
         }
     }
@@ -324,9 +404,12 @@ object YouTubeMusic {
      */
     suspend fun explore(): Result<HomePage> = withContext(Dispatchers.IO) {
         runCatching {
-            kotlinx.coroutines.withTimeout(7000L.milliseconds) {
-                val response = InnerTubeClient.browse(browseId = "FEmusic_explore")
-                InnerTubeParser.parseHomePage(response).also { rememberSections(it.sections) }
+            kotlinx.coroutines.withTimeout(15_000L) {
+                val page = InnerTubeBase.withAnonymousFallbackOnAuthError {
+                    runCatching { innerTubeX.browsePage("FEmusic_explore") }.getOrElse { innerTubeX.charts() }
+                }
+                withContext(Dispatchers.Default) { InnerTubePageMapper.toHomePage(page) }
+                    .also { rememberSections(it.sections) }
             }
         }
     }
@@ -461,6 +544,35 @@ object YouTubeMusic {
         runCatching {
             val response = InnerTubeClient.next(videoId, playlistId = playlistId)
             InnerTubeParser.parseQueueSongs(response).also { it.forEach(trackMetadata::remember) }
+        }
+    }
+
+    // ========== Account Channels ==========
+
+    suspend fun accountsList(): Result<List<YouTubeChannelAccount>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val response = innerTubeX.accountsList(YouTubeClient.WEB_REMIX)
+            val list = response.body<AccountsListResponse>().extractAccounts()
+                .map(InnerTubePageMapper::toChannelAccount)
+            if (list.isEmpty()) {
+                val profile = accountProfile().getOrNull()
+                if (profile != null) {
+                    listOf(
+                        YouTubeChannelAccount(
+                            name = profile.name,
+                            handle = profile.handle,
+                            email = profile.email,
+                            avatarUrl = profile.avatarUrl,
+                            pageId = InnerTubeBase.innerTube.sessionSnapshot().delegatedSessionId,
+                            isSelected = true,
+                        )
+                    )
+                } else {
+                    emptyList()
+                }
+            } else {
+                list
+            }
         }
     }
 

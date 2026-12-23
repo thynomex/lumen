@@ -23,12 +23,35 @@ data class SongItem(
     @JvmField var artistId: String? = null
     @JvmField var lufs: Float? = null
     @JvmField var isExplicit: Boolean = false
+    @JvmField var hasDolbyAtmos: Boolean = false
+    @JvmField var atmosStreamUri: String? = null
     @JvmField var albumName: String? = null
+    @JvmField var musicVideoType: String? = null
+    @JvmField var isVideo: Boolean = false
+    @JvmField var thumbnailRatio: Float? = null
     /** MediaStore modification/size revision, read during the existing background scan. */
     @JvmField var artworkVersion: Long = 0L
     @Transient private var artworkSource: LocalArtworkSource? = null
 
     private var uriString: String? = null
+
+    val isRealMusicVideo: Boolean
+        get() = !videoId.isNullOrBlank() && (
+            musicVideoType == "MUSIC_VIDEO_TYPE_OMV" ||
+                musicVideoType == "MUSIC_VIDEO_TYPE_UGC" || isVideo
+            )
+
+    val hasRealVideo: Boolean
+        get() {
+            if (!isRealMusicVideo) return false
+            val currentPath = path
+            if (currentPath != null && !currentPath.startsWith("http", ignoreCase = true) &&
+                !currentPath.startsWith("content://", ignoreCase = true)
+            ) {
+                if (id > 0 && (currentPath.startsWith("/storage") || currentPath.startsWith("/data"))) return false
+            }
+            return true
+        }
 
     var contentUri: Uri
         get() = uriString?.toUri() ?: "content://media/external/audio/media/$id".toUri()
@@ -98,6 +121,11 @@ data class SongItem(
             it.artistId = artistId
             it.albumName = albumName
             it.isExplicit = isExplicit
+            it.hasDolbyAtmos = hasDolbyAtmos
+            it.atmosStreamUri = atmosStreamUri
+            it.musicVideoType = musicVideoType
+            it.isVideo = isVideo
+            it.thumbnailRatio = thumbnailRatio
             it.lufs = lufs
             it.artworkVersion = artworkVersion
         }
@@ -131,7 +159,7 @@ data class SongItem(
     companion object {
         @JvmStatic
         @JvmOverloads
-        fun createOnlineSong(videoId: String?, title: String?, artist: String?, streamUrl: String?, durationMs: Long, thumbnailUrl: String?, artistId: String? = null, isExplicit: Boolean = false): SongItem {
+        fun createOnlineSong(videoId: String?, title: String?, artist: String?, streamUrl: String?, durationMs: Long, thumbnailUrl: String?, artistId: String? = null, isExplicit: Boolean = false, musicVideoType: String? = null, isVideo: Boolean = false, thumbnailRatio: Float? = null): SongItem {
             val id = videoId?.hashCode()?.toLong() ?: (streamUrl?.hashCode()?.toLong() ?: System.currentTimeMillis())
             val song = SongItem(id, title?.takeIf { it.isNotBlank() } ?: "Unknown Title", ArtistCredit.known(artist).orEmpty(),
                 -1, streamUrl, durationMs, System.currentTimeMillis(), streamUrl)
@@ -140,6 +168,9 @@ data class SongItem(
             song.videoId = videoId
             song.artistId = artistId
             song.isExplicit = isExplicit
+            song.musicVideoType = musicVideoType
+            song.isVideo = isVideo
+            song.thumbnailRatio = thumbnailRatio
             return song
         }
 

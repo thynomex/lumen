@@ -303,6 +303,126 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         sliderPreferences.set(KEY_CROSSFADE_DURATION, duration)
     }
 
+    // ── Crossmix & Transitions ───────────────────────────────────────────────
+    private val _dacBitPerfect = MutableStateFlow(prefs.getBoolean("dac_bit_perfect", true))
+    val dacBitPerfect: StateFlow<Boolean> = _dacBitPerfect.asStateFlow()
+
+    private val _dacDirectMode = MutableStateFlow(prefs.getBoolean("dac_direct_mode", true))
+    val dacDirectMode: StateFlow<Boolean> = _dacDirectMode.asStateFlow()
+
+    private val _transitionMode = MutableStateFlow(
+        runCatching {
+            com.lumen.audio.crossmix.CrossmixMode.valueOf(
+                prefs.getString(KEY_CROSSMIX_MODE, null)
+                    ?: when {
+                        prefs.getBoolean(KEY_AUTOMIX_ENABLED, false) -> com.lumen.audio.crossmix.CrossmixMode.CROSSMIX.name
+                        prefs.getBoolean(KEY_CROSSFADE_ENABLED, false) && usesAutomaticCrossfade() -> com.lumen.audio.crossmix.CrossmixMode.AUTO_CROSSFADE.name
+                        prefs.getBoolean(KEY_CROSSFADE_ENABLED, false) -> com.lumen.audio.crossmix.CrossmixMode.MANUAL_CROSSFADE.name
+                        else -> com.lumen.audio.crossmix.CrossmixMode.OFF.name
+                    }
+            )
+        }.getOrDefault(com.lumen.audio.crossmix.CrossmixMode.OFF)
+    )
+    val transitionMode: StateFlow<com.lumen.audio.crossmix.CrossmixMode> = _transitionMode.asStateFlow()
+
+    fun setTransitionMode(mode: com.lumen.audio.crossmix.CrossmixMode) {
+        _transitionMode.value = mode
+        val enableCrossfade = mode == com.lumen.audio.crossmix.CrossmixMode.AUTO_CROSSFADE ||
+            mode == com.lumen.audio.crossmix.CrossmixMode.MANUAL_CROSSFADE
+        val enableAutoMix = mode == com.lumen.audio.crossmix.CrossmixMode.CROSSMIX
+        _crossfadeEnabled.value = enableCrossfade
+        _autoMixEnabled.value = enableAutoMix
+        _automaticCrossfade.value = mode == com.lumen.audio.crossmix.CrossmixMode.AUTO_CROSSFADE
+        prefs.edit {
+            putString(KEY_CROSSMIX_MODE, mode.name)
+            putBoolean(KEY_CROSSFADE_ENABLED, enableCrossfade)
+            putBoolean(KEY_AUTOMIX_ENABLED, enableAutoMix)
+            if (enableCrossfade) {
+                putString(
+                    KEY_CROSSFADE_MODE,
+                    if (mode == com.lumen.audio.crossmix.CrossmixMode.AUTO_CROSSFADE) "auto" else "custom"
+                )
+            }
+        }
+    }
+
+    private val _crossmixStyle = MutableStateFlow(prefs.getString(KEY_CROSSMIX_STYLE, "auto") ?: "auto")
+    val crossmixStyle: StateFlow<String> = _crossmixStyle.asStateFlow()
+
+    fun setCrossmixStyle(style: String) {
+        _crossmixStyle.value = style
+        prefs.edit { putString(KEY_CROSSMIX_STYLE, style) }
+    }
+
+    private val _crossmixLength = MutableStateFlow(
+        runCatching {
+            com.lumen.audio.crossmix.CrossmixLength.valueOf(
+                prefs.getString(KEY_CROSSMIX_LENGTH, com.lumen.audio.crossmix.CrossmixLength.MEDIUM.name)
+                    ?: com.lumen.audio.crossmix.CrossmixLength.MEDIUM.name
+            )
+        }.getOrDefault(com.lumen.audio.crossmix.CrossmixLength.MEDIUM)
+    )
+    val crossmixLength: StateFlow<com.lumen.audio.crossmix.CrossmixLength> = _crossmixLength.asStateFlow()
+
+    fun setCrossmixLength(length: com.lumen.audio.crossmix.CrossmixLength) {
+        _crossmixLength.value = length
+        prefs.edit { putString(KEY_CROSSMIX_LENGTH, length.name) }
+    }
+
+    private val _crossmixTempoMatch = MutableStateFlow(
+        runCatching {
+            com.lumen.audio.crossmix.CrossmixTempoMatch.valueOf(
+                prefs.getString(KEY_CROSSMIX_TEMPO_MATCH, com.lumen.audio.crossmix.CrossmixTempoMatch.OFF.name)
+                    ?: com.lumen.audio.crossmix.CrossmixTempoMatch.OFF.name
+            )
+        }.getOrDefault(com.lumen.audio.crossmix.CrossmixTempoMatch.OFF)
+    )
+    val crossmixTempoMatch: StateFlow<com.lumen.audio.crossmix.CrossmixTempoMatch> = _crossmixTempoMatch.asStateFlow()
+
+    fun setCrossmixTempoMatch(tempo: com.lumen.audio.crossmix.CrossmixTempoMatch) {
+        _crossmixTempoMatch.value = tempo
+        prefs.edit { putString(KEY_CROSSMIX_TEMPO_MATCH, tempo.name) }
+    }
+
+    private val _crossmixAlwaysMix = MutableStateFlow(prefs.getBoolean(KEY_CROSSMIX_ALWAYS_MIX, false))
+    val crossmixAlwaysMix: StateFlow<Boolean> = _crossmixAlwaysMix.asStateFlow()
+
+    fun setCrossmixAlwaysMix(enabled: Boolean) {
+        _crossmixAlwaysMix.value = enabled
+        prefs.edit { putBoolean(KEY_CROSSMIX_ALWAYS_MIX, enabled) }
+    }
+
+    private val _crossmixStunts = MutableStateFlow(prefs.getBoolean(KEY_CROSSMIX_STUNTS, false))
+    val crossmixStunts: StateFlow<Boolean> = _crossmixStunts.asStateFlow()
+
+    fun setCrossmixStunts(enabled: Boolean) {
+        _crossmixStunts.value = enabled
+        prefs.edit { putBoolean(KEY_CROSSMIX_STUNTS, enabled) }
+    }
+
+    private val _crossfadeGapless = MutableStateFlow(prefs.getBoolean(KEY_CROSSFADE_GAPLESS, true))
+    val crossfadeGapless: StateFlow<Boolean> = _crossfadeGapless.asStateFlow()
+
+    fun setCrossfadeGapless(enabled: Boolean) {
+        _crossfadeGapless.value = enabled
+        prefs.edit { putBoolean(KEY_CROSSFADE_GAPLESS, enabled) }
+    }
+
+    private val _transportEffect = MutableStateFlow(
+        runCatching {
+            com.lumen.audio.crossmix.TransportEffect.valueOf(
+                prefs.getString(KEY_TRANSPORT_EFFECT, com.lumen.audio.crossmix.TransportEffect.OFF.name)
+                    ?: com.lumen.audio.crossmix.TransportEffect.OFF.name
+            )
+        }.getOrDefault(com.lumen.audio.crossmix.TransportEffect.OFF)
+    )
+    val transportEffect: StateFlow<com.lumen.audio.crossmix.TransportEffect> = _transportEffect.asStateFlow()
+
+    fun setTransportEffect(effect: com.lumen.audio.crossmix.TransportEffect) {
+        _transportEffect.value = effect
+        prefs.edit { putString(KEY_TRANSPORT_EFFECT, effect.name) }
+    }
+
     // ── Volume Normalization ─────────────────────────────────────────────────
     private val _volumeNormalizationEnabled = MutableStateFlow(prefs.getBoolean(KEY_VOLUME_NORMALIZATION_ENABLED, false))
     val volumeNormalizationEnabled: StateFlow<Boolean> = _volumeNormalizationEnabled.asStateFlow()
@@ -421,6 +541,25 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val _hapticFavorite = MutableStateFlow(prefs.getBoolean(KEY_HAPTIC_FAVORITE, true))
     val hapticFavorite: StateFlow<Boolean> = _hapticFavorite.asStateFlow()
 
+    // Shared haptics state used by the full three-mode settings and test bench.
+    // Keep these values in AppSettings so the playback engine and settings stay in sync.
+    private val _hasHapticsState = MutableStateFlow(hasHaptics)
+    val hasHapticsState: StateFlow<Boolean> = _hasHapticsState.asStateFlow()
+    private val _hapticsEnabled = MutableStateFlow(prefs.getBoolean("haptics_enabled", false))
+    val hapticsEnabled: StateFlow<Boolean> = _hapticsEnabled.asStateFlow()
+    private val _hapticAudioMode = MutableStateFlow(prefs.getString("haptic_audio_mode", "full") ?: "full")
+    val hapticAudioMode: StateFlow<String> = _hapticAudioMode.asStateFlow()
+    private val _hapticPunchBoost = MutableStateFlow(prefs.getBoolean("haptic_punch_boost", false))
+    val hapticPunchBoost: StateFlow<Boolean> = _hapticPunchBoost.asStateFlow()
+    private val _hapticUiFeedback = MutableStateFlow(prefs.getBoolean("haptic_ui_feedback", true))
+    val hapticUiFeedback: StateFlow<Boolean> = _hapticUiFeedback.asStateFlow()
+    private val _hapticSliderTicks = MutableStateFlow(prefs.getBoolean("haptic_slider_ticks", true))
+    val hapticSliderTicks: StateFlow<Boolean> = _hapticSliderTicks.asStateFlow()
+    private val _hapticPauseInBackground = MutableStateFlow(prefs.getBoolean("haptic_pause_background", true))
+    val hapticPauseInBackground: StateFlow<Boolean> = _hapticPauseInBackground.asStateFlow()
+    private val _hapticBatterySaver = MutableStateFlow(prefs.getBoolean("haptic_battery_saver", true))
+    val hapticBatterySaver: StateFlow<Boolean> = _hapticBatterySaver.asStateFlow()
+
     fun setHapticPlayPause(enabled: Boolean) {
         _hapticPlayPause.value = enabled
         prefs.edit {putBoolean(KEY_HAPTIC_PLAY_PAUSE, enabled)}
@@ -434,6 +573,42 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setHapticFavorite(enabled: Boolean) {
         _hapticFavorite.value = enabled
         prefs.edit {putBoolean(KEY_HAPTIC_FAVORITE, enabled)}
+    }
+
+    fun setHapticsEnabled(enabled: Boolean) {
+        _hapticsEnabled.value = enabled
+        prefs.edit { putBoolean("haptics_enabled", enabled) }
+    }
+
+    fun setHapticAudioMode(mode: String) {
+        val normalized = mode.takeIf { it in setOf("full", "beats", "subbass") } ?: "full"
+        _hapticAudioMode.value = normalized
+        prefs.edit { putString("haptic_audio_mode", normalized) }
+    }
+
+    fun setHapticPunchBoost(enabled: Boolean) {
+        _hapticPunchBoost.value = enabled
+        prefs.edit { putBoolean("haptic_punch_boost", enabled) }
+    }
+
+    fun setHapticUiFeedback(enabled: Boolean) {
+        _hapticUiFeedback.value = enabled
+        prefs.edit { putBoolean("haptic_ui_feedback", enabled) }
+    }
+
+    fun setHapticSliderTicks(enabled: Boolean) {
+        _hapticSliderTicks.value = enabled
+        prefs.edit { putBoolean("haptic_slider_ticks", enabled) }
+    }
+
+    fun setHapticPauseInBackground(enabled: Boolean) {
+        _hapticPauseInBackground.value = enabled
+        prefs.edit { putBoolean("haptic_pause_background", enabled) }
+    }
+
+    fun setHapticBatterySaver(enabled: Boolean) {
+        _hapticBatterySaver.value = enabled
+        prefs.edit { putBoolean("haptic_battery_saver", enabled) }
     }
 
 
@@ -541,6 +716,13 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         _hapticPlayPause.value = prefs.getBoolean(KEY_HAPTIC_PLAY_PAUSE, true)
         _hapticQueue.value = prefs.getBoolean(KEY_HAPTIC_QUEUE, true)
         _hapticFavorite.value = prefs.getBoolean(KEY_HAPTIC_FAVORITE, true)
+        _hapticsEnabled.value = prefs.getBoolean("haptics_enabled", false)
+        _hapticAudioMode.value = prefs.getString("haptic_audio_mode", "full") ?: "full"
+        _hapticPunchBoost.value = prefs.getBoolean("haptic_punch_boost", false)
+        _hapticUiFeedback.value = prefs.getBoolean("haptic_ui_feedback", true)
+        _hapticSliderTicks.value = prefs.getBoolean("haptic_slider_ticks", true)
+        _hapticPauseInBackground.value = prefs.getBoolean("haptic_pause_background", true)
+        _hapticBatterySaver.value = prefs.getBoolean("haptic_battery_saver", true)
         _volumeNormalizationEnabled.value = prefs.getBoolean(KEY_VOLUME_NORMALIZATION_ENABLED, false)
         _targetLufs.value = prefs.getFloat(KEY_TARGET_LUFS, -14f)
     }
@@ -611,6 +793,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         const val KEY_DYNAMIC_ALBUM_THEME = "dynamic_album_theme"
         const val KEY_VOLUME_NORMALIZATION_ENABLED = "volume_normalization_enabled"
         const val KEY_TARGET_LUFS = "target_lufs"
+        const val KEY_CROSSMIX_MODE = "crossmix_mode"
+        const val KEY_CROSSMIX_STYLE = "crossmix_style"
+        const val KEY_CROSSMIX_LENGTH = "crossmix_length"
+        const val KEY_CROSSMIX_TEMPO_MATCH = "crossmix_tempo_match"
+        const val KEY_CROSSMIX_ALWAYS_MIX = "crossmix_always_mix"
+        const val KEY_CROSSMIX_STUNTS = "crossmix_stunts"
+        const val KEY_CROSSFADE_GAPLESS = "crossfade_gapless"
+        const val KEY_TRANSPORT_EFFECT = "transport_effect"
     }
 }
 
@@ -844,6 +1034,9 @@ fun SettingsScreenContent(
                 onDynamicNavStyleChange = { viewModel.setDynamicNavStyle(it) }
             )
         }
+        composable(SettingsRoute.LiquidGlassSettings.route) {
+            com.lumen.audio.ui.settings.LiquidGlassSettingsScreen(navController)
+        }
         composable(SettingsRoute.Playback.route) {
             PlaybackScreen(
                 navController = navController,
@@ -948,6 +1141,7 @@ sealed class SettingsRoute(val route: String) {
     object Account : SettingsRoute("account")
     object LastFm : SettingsRoute("lastfm")
     object Appearance : SettingsRoute("appearance")
+    object LiquidGlassSettings : SettingsRoute("liquid_glass_settings")
     object Playback : SettingsRoute("playback")
     object Haptics : SettingsRoute("haptics")
     object About : SettingsRoute("about")
@@ -997,6 +1191,11 @@ private fun SettingsMainScreen(navController: androidx.navigation.NavController)
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 16.dp, bottom = 16.dp)
+        )
+
+        com.lumen.audio.ui.settings.SettingsSearchBar(
+            onNavigateRoute = { route -> navController.navigate(route) },
+            modifier = Modifier.padding(bottom = 16.dp)
         )
 
         val primaryBadge = MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
@@ -1945,6 +2144,13 @@ private fun AppearanceScreen(
             val appearancePrefs = remember(appearanceContext) {
                 appearanceContext.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
             }
+            val animationsEnabled by appearancePrefs.observeKey(com.lumen.audio.ui.animation.AppMotion.KEY_ANIMATIONS_ENABLED, true)
+            val animationSpeed by appearancePrefs.observeKey(com.lumen.audio.ui.animation.AppMotion.KEY_ANIMATION_SPEED, 1f)
+            val splashShapeId by appearancePrefs.observeKey("splash_animation_shape", "sunny")
+            val artworkDisplayStyle by appearancePrefs.observeKey("artwork_display_style", "canvas_only")
+            var showFontPicker by remember { mutableStateOf(false) }
+            var showSplashShapePicker by remember { mutableStateOf(false) }
+            var showArtworkStylePicker by remember { mutableStateOf(false) }
             val navStylePref by appearancePrefs.observeKey("nav_style", "")
             val legacyGlass by appearancePrefs.observeKey("nav_bar_blur_option", "blur")
             val glassQualityPref by appearancePrefs.observeKey("glass_quality", com.lumen.audio.ui.player.PlayerAppearancePrefs.legacyGlassQuality(legacyGlass))
@@ -1952,6 +2158,102 @@ private fun AppearanceScreen(
             var glassQualityName by remember(glassQualityPref) { mutableStateOf(glassQualityPref) }
             var canvasStyle by remember {
                 mutableStateOf(com.lumen.audio.ui.canvas.CanvasTransitionStyle.load(appearancePrefs))
+            }
+
+            SettingsHeader("Motion")
+            SettingsGroupCard(buildList {
+                add {
+                    ListItem(
+                        modifier = Modifier.clickable {
+                            appearancePrefs.edit {
+                                putBoolean(com.lumen.audio.ui.animation.AppMotion.KEY_ANIMATIONS_ENABLED, !animationsEnabled)
+                            }
+                        },
+                        headlineContent = { Text("Animations", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = {
+                            Text("Use animated screen and player transitions", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        },
+                        trailingContent = {
+                            Switch(checked = animationsEnabled, onCheckedChange = { enabled ->
+                                appearancePrefs.edit {
+                                    putBoolean(com.lumen.audio.ui.animation.AppMotion.KEY_ANIMATIONS_ENABLED, enabled)
+                                }
+                            })
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+                add {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Animation speed", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                com.lumen.audio.ui.animation.animationSpeedLabel(animationSpeed),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Slider(
+                            value = animationSpeed.coerceIn(0.5f, 2f),
+                            onValueChange = { speed ->
+                                appearancePrefs.edit {
+                                    putFloat(com.lumen.audio.ui.animation.AppMotion.KEY_ANIMATION_SPEED, speed)
+                                }
+                            },
+                            valueRange = 0.5f..2f,
+                            steps = 5,
+                            enabled = animationsEnabled
+                        )
+                    }
+                }
+            })
+
+            SettingsHeader("Typography & Splash")
+            SettingsGroupCard(items = listOf(
+                {
+                    ListItem(
+                        modifier = Modifier.clickable { showFontPicker = true },
+                        headlineContent = { Text("App font", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = { Text("Choose a system or custom typeface", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                },
+                {
+                    ListItem(
+                        modifier = Modifier.clickable { showSplashShapePicker = true },
+                        headlineContent = { Text("Splash shape", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = { Text(com.lumen.audio.ui.components.SplashShape.fromId(splashShapeId).displayName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                },
+                {
+                    ListItem(
+                        modifier = Modifier.clickable { showArtworkStylePicker = true },
+                        headlineContent = { Text("Artwork display style", style = MaterialTheme.typography.bodyLarge) },
+                        supportingContent = { Text("Choose how artwork fills the player", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+            ))
+            if (showFontPicker) {
+                com.lumen.audio.ui.settings.FontPickerBottomSheet(onDismissRequest = { showFontPicker = false })
+            }
+            if (showSplashShapePicker) {
+                com.lumen.audio.ui.components.SplashShapeBottomSheet(
+                    onDismissRequest = { showSplashShapePicker = false },
+                    currentShapeId = splashShapeId,
+                    onShapeSelect = { shape -> appearancePrefs.edit { putString("splash_animation_shape", shape.id) } }
+                )
+            }
+            if (showArtworkStylePicker) {
+                com.lumen.audio.ui.player.ArtworkDisplayStyleBottomSheet(
+                    onDismissRequest = { showArtworkStylePicker = false },
+                    currentStyle = artworkDisplayStyle,
+                    onStyleSelect = { style -> appearancePrefs.edit { putString("artwork_display_style", style) } }
+                )
             }
 
             com.lumen.audio.ui.settings.AppIconPreference()
@@ -1963,6 +2265,15 @@ private fun AppearanceScreen(
             })
 
             SettingsHeader("Glass & Visual Effects")
+            SettingsGroupCard(items = listOf {
+                ListItem(
+                    modifier = Modifier.clickable { navController.navigate(SettingsRoute.LiquidGlassSettings.route) },
+                    headlineContent = { Text("Liquid Glass settings", style = MaterialTheme.typography.bodyLarge) },
+                    supportingContent = { Text("Tune refraction, blur, vibrancy and performance", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                    trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                )
+            })
             SettingsGroupCard(buildList {
                 listOf(
                     Triple("liquid", "Liquid Glass Refraction", "Live optical refraction across Floating Navigation Bar and Mini Player"),
@@ -4284,6 +4595,7 @@ fun YouTubeMusicLoginDialog(
 @Composable
 private fun FeedbackScreen(navController: androidx.navigation.NavController) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val debugInfo = remember {
         """
         Device: ${Build.MANUFACTURER} ${Build.MODEL}
@@ -4372,12 +4684,17 @@ private fun FeedbackScreen(navController: androidx.navigation.NavController) {
                             leadingContent = { Icon(Icons.Rounded.Description, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                             modifier = Modifier.clickable {
-                                val sendIntent: Intent = Intent().apply {
-                                    action = Intent.ACTION_SEND
-                                    putExtra(Intent.EXTRA_TEXT, debugInfo)
-                                    type = "text/plain"
+                                scope.launch {
+                                    val file = com.lumen.audio.util.LogExportHelper.exportLogsToFile(
+                                        context = context,
+                                        additionalInfo = debugInfo
+                                    )
+                                    if (file != null) {
+                                        com.lumen.audio.util.LogExportHelper.shareLogFile(context, file)
+                                    } else {
+                                        SnackbarController.showMessage("Could not export logs")
+                                    }
                                 }
-                                context.startActivity(Intent.createChooser(sendIntent, "Export Logs"))
                             }
                         )
                     }

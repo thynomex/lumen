@@ -129,7 +129,7 @@ class SpotifyTrackMatcher(
                     cachedMatch(track)?.let { return@withPermit it }
                     val query = listOfNotNull(track.title.trim(), artist).joinToString(" ")
                     val candidates = search.search(query)
-                    val best = closestMatch(track, candidates)
+                    val best = selectBestCandidate(track, candidates)
                         ?: throw SpotifyException("No close YouTube Music match was found for this track.")
                     val entry = MatchEntry(best.videoId, track.title, (artist ?: candidateArtist(best)).orEmpty(),
                         best.durationMs.takeIf { it > 0 } ?: track.durationMs,
@@ -233,6 +233,7 @@ class SpotifyTrackMatcher(
         private val accents = Regex("\\p{M}+")
         private val decorations = Regex("\\b(official|audio|video|lyrics|lyric|hd|hq|visualizer)\\b")
         private val topicSuffix = Regex("(?i)\\s+[-–—]\\s*topic$")
+        private val artistSplit = Regex("(?i)\\s*(?:[,;&]|\\s+x\\s+|\\b(?:feat|ft|featuring|with)\\b\\.?)\\s*")
         private val variants = listOf("live", "remix", "acoustic", "cover", "karaoke", "instrumental", "nightcore", "sped up", "slowed")
 
         fun normalize(value: String): String = punctuation.replace(
@@ -252,7 +253,7 @@ class SpotifyTrackMatcher(
         private fun candidateArtist(candidate: OnlineSong): String? =
             ArtistCredit.known(topicSuffix.replace(candidate.artist.trim(), ""))
 
-        private fun closestMatch(track: SpotifyTrack, candidates: List<OnlineSong>): OnlineSong? {
+        internal fun selectBestCandidate(track: SpotifyTrack, candidates: List<OnlineSong>): OnlineSong? {
             val scored = candidates.filter { it.videoId.isNotBlank() }.map { it to score(track, it) }
             val bestScore = scored.maxOfOrNull { it.second }?.takeIf { it >= MIN_SCORE } ?: return null
             val tied = scored.filter { it.second == bestScore }.map { it.first }
@@ -270,11 +271,17 @@ class SpotifyTrackMatcher(
             val targetTitle = normalize(decorations.replace(requestedTitle, ""))
             val titleSimilarity = similarity(targetTitle, cleanTitle)
             var score = if (targetTitle == cleanTitle) 60 else (titleSimilarity * 50).toInt()
-            val artist = candidateArtist(candidate)?.let(::normalize)
-            val targetArtist = ArtistCredit.known(track.artist)?.let(::normalize)
+            val rawCandidateArtist = candidateArtist(candidate)
+            val artist = rawCandidateArtist?.let(::normalize)
+            val rawTargetArtist = ArtistCredit.known(track.artist)
+            val targetArtist = rawTargetArtist?.let(::normalize)
             if (artist != null && targetArtist != null) {
+                val candidateCredits = splitArtistCredits(rawCandidateArtist)
+                val targetCredits = splitArtistCredits(rawTargetArtist)
+                val creditMatch = targetCredits.any { t -> candidateCredits.any { c -> c == t || similarity(t, c) >= 0.8 } }
                 score += when {
                     targetArtist == artist -> 50
+                    creditMatch -> 40
                     similarity(targetArtist, artist) >= 0.6 -> 30
                     else -> -45
                 }
@@ -301,6 +308,9 @@ class SpotifyTrackMatcher(
             }
             return if (titleSimilarity < 0.4) score - 80 else score
         }
+
+        private fun splitArtistCredits(value: String): List<String> =
+            value.split(artistSplit).map(::normalize).filter(String::isNotBlank)
 
         private fun similarity(first: String, second: String): Double {
             val left = first.split(' ').filter(String::isNotBlank).toSet()

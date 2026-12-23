@@ -255,6 +255,7 @@ internal fun FullPlayer(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val isVideoModeEnabled by viewModel.isVideoModeEnabled.collectAsStateWithLifecycle()
     val appearance = rememberPlayerAppearanceState(context)
     val isDark = isSystemInDarkTheme()
     val contentColor = if (isDark) Color.White else Color(0xFF1C1B1F)
@@ -332,6 +333,7 @@ internal fun FullPlayer(
     var showPlayerOptionsSheet by remember { mutableStateOf(false) }
     var showTrackInfoSheet by remember { mutableStateOf(false) }
     var showAudioOutputSheet by remember { mutableStateOf(false) }
+    var showCastSheet by remember { mutableStateOf(false) }
     var showAddToPlaylistDialog by remember { mutableStateOf(false) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     val localPlaylists by viewModel.localPlaylistsFlow.collectAsStateWithLifecycle(emptyList())
@@ -724,6 +726,15 @@ internal fun FullPlayer(
                 isLoading = isLyricsLoading,
                 lyricsError = lyricsError,
                 currentPositionProvider = currentPositionProvider,
+                isPlaying = uiState.isPlaying,
+                durationMs = uiState.duration,
+                onPlayPauseClick = onPlayPauseClick,
+                onPreviousClick = onPreviousClick,
+                onNextClick = onNextClick,
+                isFavorite = uiState.isCurrentSongFavorite,
+                onFavoriteClick = onFavoriteClick,
+                isVideoModeEnabled = isVideoModeEnabled,
+                onVideoModeChanged = viewModel::setVideoModeEnabled,
                 contentReady = lyricsContentReady,
                 backgroundBrush = lyricsBackgroundBrush,
                 revealProgressProvider = { lyricsRevealProgress.value },
@@ -843,7 +854,15 @@ internal fun FullPlayer(
                     else onArtistClick(song.artistId, song.artist)
                     }
                 },
-                onAudioOutputClick = { showAudioOutputSheet = true }
+                onAudioOutputClick = { showAudioOutputSheet = true },
+                onCastClick = { showCastSheet = true }
+            )
+        }
+        if (showCastSheet) {
+            CastBottomSheet(
+                currentSong = uiState.currentSong,
+                viewModel = viewModel,
+                onDismissRequest = { showCastSheet = false }
             )
         }
 

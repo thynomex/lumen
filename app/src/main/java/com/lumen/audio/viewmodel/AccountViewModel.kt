@@ -9,6 +9,7 @@ import com.lumen.audio.data.innertube.OnlineArtist
 import com.lumen.audio.data.innertube.OnlinePlaylist
 import com.lumen.audio.data.innertube.OnlineSong
 import com.lumen.audio.data.innertube.UserProfile
+import com.lumen.audio.data.innertube.YouTubeChannelAccount
 import com.lumen.audio.data.innertube.YouTubeMusic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +44,12 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
 
     private val _userProfile = MutableStateFlow<UserProfile?>(null)
     val userProfile = _userProfile.asStateFlow()
+
+    private val _availableChannels = MutableStateFlow<List<YouTubeChannelAccount>>(emptyList())
+    val availableChannels = _availableChannels.asStateFlow()
+
+    private val _isLoadingChannels = MutableStateFlow(false)
+    val isLoadingChannels = _isLoadingChannels.asStateFlow()
 
     private val libraryLoader = AccountLibraryLoader(viewModelScope, object : AccountLibrarySource {
         override suspend fun playlists() = YouTubeMusic.libraryPlaylists()
@@ -165,8 +172,54 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
         AccountManager.setSyncEnabled(getApplication(), enabled)
     }
     
+    fun loadAvailableChannels() {
+        val context = getApplication<Application>()
+        if (!AccountManager.isLoggedIn(context)) {
+            _availableChannels.value = emptyList()
+            return
+        }
+        viewModelScope.launch {
+            _isLoadingChannels.value = true
+            try {
+                _availableChannels.value = YouTubeMusic.accountsList().getOrDefault(emptyList())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                android.util.Log.w("AccountViewModel", "Failed to load channels", error)
+            } finally {
+                _isLoadingChannels.value = false
+            }
+        }
+    }
+
+    fun switchChannel(channel: YouTubeChannelAccount) {
+        val context = getApplication<Application>()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                AccountManager.switchChannel(context, channel.pageId, channel.name, channel.avatarUrl)
+            }
+            refreshAll(force = true)
+            loadAvailableChannels()
+        }
+    }
+
+    fun switchAccount(accountId: String) {
+        val context = getApplication<Application>()
+        viewModelScope.launch {
+            val switched = withContext(Dispatchers.IO) {
+                AccountManager.switchAccount(context, accountId)
+            }
+            if (switched) {
+                YouTubeMusic.setCookie(AccountManager.getAuthCookie(context))
+                refreshAll(force = true)
+                loadAvailableChannels()
+            }
+        }
+    }
+
     fun logout() {
         AccountManager.logout(getApplication())
+        _availableChannels.value = emptyList()
         syncSession()
     }
 }

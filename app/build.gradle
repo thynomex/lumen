@@ -3,6 +3,7 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
     alias(libs.plugins.hilt)
     id("com.github.ben-manes.versions") version "0.54.0"
@@ -25,6 +26,7 @@ com.lumen.audio.data.innertube.PlayerArtistSource
 }
 
 composeCompiler {
+    enableStrongSkippingMode = true
     stabilityConfigurationFiles.add(composeStabilityConfig)
 }
 
@@ -71,13 +73,18 @@ android {
         externalNativeBuild {
             cmake { arguments '-DANDROID_STL=c++_static' }
         }
-        ['SHARE_API_URL', 'COMMUNITY_GATEWAY_URL', 'APPLE_MUSIC_DEVELOPER_TOKEN', 'TIDAL_CLIENT_ID',
-         'TIDAL_CLIENT_SECRET', 'QOBUZ_APP_ID', 'QOBUZ_APP_SECRET', 'LASTFM_API_KEY', 'LASTFM_API_SECRET'].each { key ->
+        ['SHARE_API_URL', 'COMMUNITY_GATEWAY_URL', 'APP_HANDSHAKE_SALT', 'SOURCE_POOL_KEY',
+         'SOURCE_PROVIDER_URL', 'MONOCHROME_API_URL', 'MONOCHROME_MIRRORS',
+         'DEEZER_GATEWAY_URL', 'DEEZER_MEDIA_URL', 'DEEZER_API_URL', 'JIOSAAVN_API_URL', 'LIVE_API_URL',
+         'TIDAL_API_URL', 'TIDAL_AUTH_URL', 'QOBUZ_API_URL',
+         'PAXSENIX_API_URL', 'ITUNES_API_URL', 'APPLE_MUSIC_DEVELOPER_TOKEN',
+         'APPLE_MUSIC_FALLBACK_TOKEN', 'TIDAL_CLIENT_ID', 'TIDAL_CLIENT_SECRET',
+         'QOBUZ_APP_ID', 'QOBUZ_APP_SECRET', 'LASTFM_API_KEY', 'LASTFM_API_SECRET'].each { key ->
             def value = localProps.getProperty(key) ?: System.getenv(key) ?: ''
             buildConfigField 'String', key, groovy.json.JsonOutput.toJson(value)
         }
-        versionCode 11
-        versionName "1.8.2"
+        versionCode 12
+        versionName "1.8.3.1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -194,7 +201,10 @@ dependencies {
     implementation libs.kuromoji.ipadic
     implementation libs.zxing.core
     implementation libs.backdrop
+    implementation libs.shapes
+    implementation libs.reorderable
     implementation libs.haze
+    implementation libs.haze.materials
     implementation libs.media3.exoplayer.hls
     implementation libs.material.icons.extended
     implementation libs.compose.runtime.livedata
@@ -218,11 +228,27 @@ dependencies {
 
     // Media3 / ExoPlayer
     implementation libs.media3.exoplayer
+    implementation libs.media3.exoplayer.dash
     implementation libs.media3.session
     implementation libs.media3.common
     implementation libs.media3.ui
+    implementation libs.media3.ui.compose
+    implementation libs.media3.cast
+    implementation libs.media3.transformer
+    implementation libs.media3.effect
     // Lane 1 can switch its DataSource factory after merge; match all Media3 modules.
     implementation libs.media3.datasource.okhttp
+
+    // InnerTubeX, PoToken, and Ktor streaming infrastructure
+    implementation libs.innertubex
+    implementation libs.ktor.client.okhttp
+    implementation libs.ktor.client.content.negotiation
+    implementation libs.ktor.serialization.kotlinx.json
+    implementation libs.ktor.client.encoding
+    implementation libs.kotlinx.serialization.json
+    implementation libs.androidx.webkit
+    implementation libs.security.crypto
+    implementation libs.work.runtime.ktx
 
     // NewPipe Extractor — local YouTube stream extraction (no proxy dependency)
     implementation libs.newpipeextractor
@@ -232,5 +258,5 @@ dependencies {
     ksp libs.hilt.compiler
 
     // Graphics Shapes
-    implementation 'androidx.graphics:graphics-shapes:1.0.1'
+    implementation libs.androidx.graphics.shapes
 }
