@@ -42,8 +42,10 @@ jobs:
             echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
             echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
             echo "ANDROID_KEY_ALIAS_PASSWORD=$ANDROID_KEY_ALIAS_PASSWORD" >> "$GITHUB_ENV"
+            echo "HAS_RELEASE_KEYSTORE=true" >> "$GITHUB_ENV"
           else
             echo "ANDROID_KEYSTORE_* secrets not configured; falling back to debug signing."
+            echo "HAS_RELEASE_KEYSTORE=false" >> "$GITHUB_ENV"
           fi
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -60,47 +62,42 @@ jobs:
       - name: Generate checksum
         run: |
           cd app/build/outputs/apk/release
-          sha256sum app-release.apk > checksum.txt
+          sha256sum lumen-release.apk > checksum.txt
 
       - name: Upload Release APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: lumen-release-apk
           path: |
-            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/apk/release/lumen-release.apk
             app/build/outputs/apk/release/checksum.txt
           retention-days: 30
 
       - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && env.HAS_RELEASE_KEYSTORE == 'true'
         uses: softprops/action-gh-release@v2
         with:
           name: Lumen ${{ github.ref_name }}
           files: |
-            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/apk/release/lumen-release.apk
             app/build/outputs/apk/release/checksum.txt
           body: |
-            # Lumen v1.8.3.1
+            # Lumen ${{ github.ref_name }}
 
             ## Highlights
 
-            ### Streaming & Playback Engine
-            * **InnerTubeX + PoToken Extraction**: Unified InnerTubeX runtime (`v0.14.0`) with WebView PoToken minting, chunked range data source, YTM region selector, and persistent home feed disk cache.
-            * **Crossmix & Transport Transitions**: Beat-aware DJ-style AutoMix engine with configurable mix length, tempo match, DJ styles, stunts, gapless album preservation, and transport effects (Echo, Rewind, Tape Stop, Filter Sweep, Reverb Wash).
-            * **USB DAC & Bit-Perfect Audio**: Upgraded native Oboe C++ engine (`lumen_audio`), lock-free ring buffer, native disconnect callback fixes, and Android mixer attributes probing for bit-perfect USB DAC output.
-            * **Google Cast & Video Casting**: Media3 `RemoteCastPlayer` integration with Cast route management, audio/video mode switching, and Cast-compatible stream normalization.
-            * **Background Lossless Quality Upgrade**: Automatic and on-demand lossless upgrade probing with safe rollback, adaptive endpoint health checking, Monochrome support, and Lossless Addons.
-            * **SponsorBlock & Personalization**: Preserves Lumen's SponsorBlock integration, native Float DSP chain, widgets, and offline/online library sync.
+            ### Streaming & Downloads
+            * **YouTube Download 403 Fix**: Switched download extraction to InnerTubeX with proper client headers and search-priority refinements.
+            * **SourcePool Overhaul**: Dedicated `SourcePoolClient`, per-account failure tracking, and periodic `SourcePoolRefreshWorker` with full unit coverage.
 
-            ### Lyrics, Visuals & UI/UX
-            * **Expanded Multi-Provider Lyrics**: BetterLyrics Unified, SimpMusic, KuGou, NetEase, QQ Music/QRC, Musixmatch, Deezer, Paxsenix, and YouTube subtitles alongside Lumen's phonetic romanizer and bounded disk LRU cache.
-            * **Lyrics Share Studio**: Share synced lyric cards and export animated lyric videos with Media3 Transformer.
-            * **Liquid Glass & Player Visuals**: New Liquid Glass backdrop/preferences, Apple Music & animated fluid backgrounds, artwork morph/display styles, dot-matrix sweep, and floating light canvas.
-            * **Account Switcher & Listening Recap**: Multi-account/channel switching bottom sheet, custom recap story pass/chapters, and playlist export.
-            * **Toolchain Upgrade**: Gradle 9.7.1, AGP 9.3.2, Kotlin 2.4.20, Media3 1.11.1, Compose BOM 2026.06.01, Hilt 2.61, and KSP 2.3.12.
+            ### Performance & Storage
+            * **Artwork Pipeline & Palette Caching**: Tiered CDN thumbnail sizing (`256/512/1000px`), shared `rememberArtworkRequest` with `RGB_565` for thumbnails, `LocalArtworkFetcher` Coil `DiskCache` + persistent negative-hit cache, zero-copy Vorbis header scanning, and unified `112px` `Dispatchers.Default` palette extraction.
+            * **Incremental Room Local Library Index (v8)**: Persisted `local_songs` table with MediaStore delta sync, instant cold open, `DownloadsScreen` reuse, non-destructive `MIGRATION_7_8` query indexes, atomic playlist deletion, and shared `SharedJson.gson` singleton.
+            * **Native C++/NEON DSP & Oboe**: Ported the stereo float DSP chain (`ParametricEq`, `Binaural`, `Realtime8D`, `MultiSpaceReverb`) into `liblumen_audio.so` with hardware FTZ and NEON biquads, plus power-of-2 bitmask `LockFreeRingBuffer`.
+            * **Font Shrink & Compose Stability**: Partially instanced `google_sans_flex.ttf` (`4.15 MB -> 433 KB`), split `ExploreUiState` into focused `StateFlow` slices, offloaded home filtering to `Dispatchers.Default`, and expanded Compose stability + Lazy list prefetch/keys.
 
             ### Downloads
-            * `app-release.apk` — Android release APK (`com.lumen.audio`, `versionCode 12`, `versionName 1.8.3.1`)
+            * `lumen-release.apk` — Android release APK (`com.lumen.audio`, `versionCode 13`, `versionName 1.8.4`)
             * `checksum.txt` — SHA-256 verification checksum
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

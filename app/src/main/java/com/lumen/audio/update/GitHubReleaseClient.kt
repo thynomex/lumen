@@ -28,7 +28,8 @@ class GitHubReleaseClient(private val owner: String, private val repo: String) {
                     tag
                 }
             }.getOrNull()?.let { tag ->
-                val names = abis.map { "app-$it-release.apk" } + listOf("app-universal-release.apk", "app-release.apk")
+                val names = abis.flatMap { listOf("lumen-$it-release.apk", "app-$it-release.apk") } +
+                    listOf("lumen-universal-release.apk", "lumen-release.apk", "app-universal-release.apk", "app-release.apk")
                 names.firstNotNullOfOrNull { name ->
                     val apk = "$web/download/".toHttpUrl().newBuilder().addPathSegment(tag).addPathSegment(name).build()
                     val available = runCatching {
@@ -65,12 +66,16 @@ class GitHubReleaseClient(private val owner: String, private val repo: String) {
 internal fun compatibleApk(assets: Map<String, String>, abis: List<String>): String? {
     val apks = assets.filterKeys { it.endsWith(".apk", ignoreCase = true) }
     for (abi in abis) {
+        apks["lumen-$abi-release.apk"]?.let { return it }
         apks["app-$abi-release.apk"]?.let { return it }
         apks.entries.firstOrNull { entry ->
             Regex("(?:^|[-_.])" + Regex.escape(abi) + "(?=[-.]|$)", RegexOption.IGNORE_CASE).containsMatchIn(entry.key)
         }?.let { return it.value }
     }
-    return apks["app-universal-release.apk"] ?: apks.entries.firstOrNull { it.key.contains("universal", ignoreCase = true) }?.value
+    return apks["lumen-universal-release.apk"]
+        ?: apks["app-universal-release.apk"]
+        ?: apks.entries.firstOrNull { it.key.contains("universal", ignoreCase = true) }?.value
+        ?: apks["lumen-release.apk"]
         ?: apks["app-release.apk"]
         ?: apks.entries.firstOrNull()?.value
 }

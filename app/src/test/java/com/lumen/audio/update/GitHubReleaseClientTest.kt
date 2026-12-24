@@ -17,6 +17,16 @@ class GitHubReleaseClientTest {
     }
 
     @Test
+    fun prefersLumenNamedReleaseApks() {
+        val assets = linkedMapOf(
+            "lumen-release.apk" to "https://example.test/lumen.apk",
+            "lumen-arm64-v8a-release.apk" to "https://example.test/lumen-arm64.apk"
+        )
+        assertEquals("https://example.test/lumen-arm64.apk", compatibleApk(assets, listOf("arm64-v8a")))
+        assertEquals("https://example.test/lumen.apk", compatibleApk(assets, listOf("x86_64")))
+    }
+
+    @Test
     fun ignoresNonApkAssetsWhenNoCompatibleAssetExists() {
         assertNull(compatibleApk(mapOf("checksums.txt" to "https://example.test/checksums.txt"), listOf("x86_64")))
     }

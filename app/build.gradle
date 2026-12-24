@@ -65,6 +65,10 @@ def myKeyPassword = localProps.getProperty('KEY_PASSWORD') ?: System.getenv("AND
 // Check if all required signing properties are available
 def isReleaseSigningReady = myKeystoreFile != null && myKeystorePassword != null && myKeyAlias != null && myKeyPassword != null
 
+base {
+    archivesName = "lumen"
+}
+
 android {
     namespace 'com.lumen.audio'
     compileSdk 37
@@ -96,8 +100,8 @@ android {
             def value = localProps.getProperty(key) ?: System.getenv(key) ?: ''
             buildConfigField 'String', key, groovy.json.JsonOutput.toJson(value)
         }
-        versionCode 12
-        versionName "1.8.3.1"
+        versionCode 13
+        versionName "1.8.4"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
