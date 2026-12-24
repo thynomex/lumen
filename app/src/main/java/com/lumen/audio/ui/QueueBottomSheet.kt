@@ -86,9 +86,23 @@ import coil.compose.AsyncImage
 import com.lumen.audio.R
 import com.lumen.audio.model.SongItem
 import com.lumen.audio.ui.theme.LumenTheme
+import com.lumen.audio.ui.theme.observeKey
 import com.lumen.audio.ui.player.QueueSongKeys
 import com.lumen.audio.viewmodel.PlayerSharedViewModel
+import com.google.android.material.bottomsheet.BottomSheetBehavior
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
+import android.app.Dialog
+import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Color as AndroidColor
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -106,14 +120,73 @@ class QueueBottomSheet : BottomSheetDialogFragment() {
         viewModel = ViewModelProvider(requireActivity())[PlayerSharedViewModel::class.java]
     }
 
+    override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
+        return super.onCreateDialog(savedInstanceState).also(::configureDialogWindow)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val sheetDialog = dialog as? BottomSheetDialog ?: return
+        configureDialogWindow(sheetDialog)
+        sheetDialog.findViewById<View>(com.google.android.material.R.id.container)?.fitsSystemWindows = false
+        sheetDialog.findViewById<View>(com.google.android.material.R.id.coordinator)?.fitsSystemWindows = false
+        sheetDialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.let { bottomSheet ->
+            bottomSheet.fitsSystemWindows = false
+            bottomSheet.background = ColorDrawable(AndroidColor.TRANSPARENT)
+            ViewCompat.setBackgroundTintList(bottomSheet, ColorStateList.valueOf(AndroidColor.TRANSPARENT))
+            bottomSheet.setPadding(0, 0, 0, 0)
+            ViewCompat.setOnApplyWindowInsetsListener(bottomSheet) { v, insets ->
+                v.setPadding(0, 0, 0, 0)
+                insets
+            }
+            val behavior = BottomSheetBehavior.from(bottomSheet)
+            behavior.isFitToContents = true
+            behavior.skipCollapsed = true
+            behavior.state = BottomSheetBehavior.STATE_EXPANDED
+        }
+    }
+
+    private fun configureDialogWindow(dialog: Dialog) {
+        dialog.window?.let { window ->
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
+            window.navigationBarColor = AndroidColor.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                window.navigationBarDividerColor = AndroidColor.TRANSPARENT
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isNavigationBarContrastEnforced = false
+            }
+            WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightNavigationBars = !isDarkTheme()
+        }
+    }
+
+    private fun isDarkTheme(): Boolean {
+        val prefs = requireContext().getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+        return when (prefs.getString("theme_mode", "system")) {
+            "dark" -> true
+            "light" -> false
+            else -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        }
+    }
+
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
         return ComposeView(requireContext()).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
-                LumenTheme(darkTheme = isSystemInDarkTheme()) {
+                val prefs = remember { requireContext().getSharedPreferences("AppSettings", Context.MODE_PRIVATE) }
+                val themeMode by prefs.observeKey("theme_mode", "system")
+                val systemDark = isSystemInDarkTheme()
+                val darkTheme = when (themeMode) {
+                    "dark" -> true
+                    "light" -> false
+                    else -> systemDark
+                }
+                LumenTheme(darkTheme = darkTheme) {
                     QueueBottomSheetContent(
                         viewModel = viewModel
                     )
@@ -178,6 +251,7 @@ fun QueueBottomSheetContent(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(top = 16.dp, bottom = 24.dp)
                 .then(if (isLandscape) Modifier.padding(start = 88.dp, end = 24.dp) else Modifier),
             horizontalAlignment = Alignment.CenterHorizontally

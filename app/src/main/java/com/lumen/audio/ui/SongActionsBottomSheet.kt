@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -171,11 +172,19 @@ class SongActionsBottomSheet : BottomSheetDialogFragment() {
         val bottomSheetDialog = dialog as? com.google.android.material.bottomsheet.BottomSheetDialog
         bottomSheetDialog?.let { sheetDialog ->
             configureDialogWindow(sheetDialog)
+            sheetDialog.findViewById<View>(com.google.android.material.R.id.container)?.fitsSystemWindows = false
+            sheetDialog.findViewById<View>(com.google.android.material.R.id.coordinator)?.fitsSystemWindows = false
             sheetDialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.let { bottomSheet ->
-                // The Material container must be transparent so the Compose surface owns
-                // the sheet shape and color all the way through the navigation bar.
+                // The Material container must be transparent with zero inset padding so the Compose
+                // surface owns the sheet shape and color all the way through the navigation bar.
+                bottomSheet.fitsSystemWindows = false
                 bottomSheet.background = ColorDrawable(AndroidColor.TRANSPARENT)
                 ViewCompat.setBackgroundTintList(bottomSheet, ColorStateList.valueOf(AndroidColor.TRANSPARENT))
+                bottomSheet.setPadding(0, 0, 0, 0)
+                ViewCompat.setOnApplyWindowInsetsListener(bottomSheet) { v, insets ->
+                    v.setPadding(0, 0, 0, 0)
+                    insets
+                }
             }
         }
     }
@@ -318,6 +327,7 @@ fun BottomSheetScaffoldContent(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .then(if (!isLandscape) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                 .padding(top = 12.dp, bottom = 16.dp)
                 .then(if (isLandscape) Modifier.padding(start = 88.dp, end = 20.dp) else Modifier.padding(horizontal = 20.dp)),

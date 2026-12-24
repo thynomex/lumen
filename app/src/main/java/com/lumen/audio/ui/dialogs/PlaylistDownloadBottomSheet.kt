@@ -387,15 +387,14 @@ fun PlaylistDownloadBottomSheet(
 
             // ── 3. STICKY BOTTOM ACTION CTA ──────────────────────────────────────────
             Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding(),
+                modifier = Modifier.fillMaxWidth(),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 tonalElevation = 3.dp
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .navigationBarsPadding()
                         .padding(horizontal = 20.dp, vertical = 10.dp)
                 ) {
                     val isEnabled = selectedKeys.isNotEmpty()
