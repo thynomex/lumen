@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 3-Tier Lookahead Artwork & Palette Preloader.
@@ -62,57 +63,44 @@ class ArtworkPreloader(
     }
 
     private suspend fun preloadSingleArtwork(song: SongItem) {
-        val rawUri = song.getAlbumArtUri()
-        val videoId = song.videoId
-        val artworkUrl = when {
-            rawUri != null && rawUri.toString().isNotEmpty() ->
-                SongItem.enhanceThumbnailUrl(rawUri.toString())
-            !videoId.isNullOrEmpty() ->
-                "https://img.youtube.com/vi/$videoId/hqdefault.jpg"
-            else -> null
-        } ?: return
-
+        val artworkModel = song.getArtworkModel(maxSizePx = 256)
         val cacheKey = song.id.toString()
 
         // 1. Check if palette is already cached
         if (PlayerColorExtractor.getCached(cacheKey) != null) {
-            // Palette already cached, just warm Coil cache
-            warmCoilCache(artworkUrl)
+            warmCoilCache(song.getArtworkModel())
             return
         }
 
-        // 2. Fetch bitmap off-thread to extract palette
+        // 2. Fetch bitmap through Coil (uses LocalArtworkFetcher + DiskCache + negative cache for local files)
         try {
-            val bitmap = if (rawUri != null && AudioArtworkFetcher.isAudioUri(rawUri)) {
-                AudioArtworkFetcher.extractArtworkBitmap(context, rawUri, targetWidth = 160, targetHeight = 160)
-            } else {
-                val req = ImageRequest.Builder(context.applicationContext)
-                    .data(artworkUrl)
-                    .size(160, 160)
-                    .allowHardware(false)
-                    .build()
-                val res = context.applicationContext.imageLoader.execute(req)
-                res.drawable?.let { d -> (d as? BitmapDrawable)?.bitmap ?: d.toBitmap() }
-            }
+            val req = ImageRequest.Builder(context.applicationContext)
+                .data(artworkModel)
+                .size(112, 112)
+                .allowHardware(false)
+                .allowRgb565(false)
+                .build()
+            val res = context.applicationContext.imageLoader.execute(req)
+            val bitmap = res.drawable?.let { d -> (d as? BitmapDrawable)?.bitmap ?: d.toBitmap() }
 
             if (bitmap != null) {
-                val colors = PlayerColorExtractor.extractFromBitmap(cacheKey, bitmap)
+                val colors = withContext(Dispatchers.Default) {
+                    PlayerColorExtractor.extractFromBitmap(cacheKey, bitmap)
+                }
                 PlayerColorExtractor.putInCache(cacheKey, colors)
-                Log.d(TAG, "⚡ Off-thread palette extracted and cached for track: ${song.title}")
+                Log.d(TAG, "Off-thread palette extracted and cached for track: ${song.title}")
             }
         } catch (e: Exception) {
             Log.w(TAG, "Artwork preloading non-critical issue for ${song.title}: ${e.message}")
         }
     }
 
-    private fun warmCoilCache(url: String) {
+    private fun warmCoilCache(model: Any) {
         try {
-            if (url.startsWith("http://") || url.startsWith("https://")) {
-                val req = ImageRequest.Builder(context.applicationContext)
-                    .data(url)
-                    .build()
-                context.applicationContext.imageLoader.enqueue(req)
-            }
+            val req = ImageRequest.Builder(context.applicationContext)
+                .data(model)
+                .build()
+            context.applicationContext.imageLoader.enqueue(req)
         } catch (_: Exception) {}
     }
 

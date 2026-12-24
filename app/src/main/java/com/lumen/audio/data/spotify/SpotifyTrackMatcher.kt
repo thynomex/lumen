@@ -73,7 +73,7 @@ class SpotifyTrackMatcher(
     private var pendingSave: Job? = null
     private var saveVersion = 0L
     private var loaded = false
-    private val gson = Gson()
+    private val gson = com.lumen.audio.util.SharedJson.gson
     private val mutableCacheRevision = MutableStateFlow(0L)
     override val cacheRevision = mutableCacheRevision.asStateFlow()
 

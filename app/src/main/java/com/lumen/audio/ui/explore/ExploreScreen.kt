@@ -188,33 +188,43 @@ fun ExploreScreen(
     val userProfile by accountVM.userProfile.collectAsStateWithLifecycle()
     val accountHistory by accountVM.history.collectAsStateWithLifecycle()
 
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val homeState by viewModel.homeState.collectAsStateWithLifecycle()
+    val searchState by viewModel.searchState.collectAsStateWithLifecycle()
+    val suggestionsState by viewModel.suggestionsState.collectAsStateWithLifecycle()
+    val detailState by viewModel.detailState.collectAsStateWithLifecycle()
+    val currentOnlineSong by viewModel.currentOnlineSong.collectAsStateWithLifecycle()
+    val isLoadingStream by viewModel.isLoadingStream.collectAsStateWithLifecycle()
+    val pinnedSpeedDialIds by viewModel.pinnedSpeedDialIds.collectAsStateWithLifecycle()
 
-    val searchQuery = uiState.searchQuery
-    val searchResults = uiState.searchResults
-    val suggestions = uiState.suggestions
-    val isSearching = uiState.isSearching
-    val isLoadingMoreSearch = uiState.isLoadingMoreSearch
-    val loadMoreSearchError = uiState.loadMoreSearchError
+    val searchQuery = searchState.searchQuery
+    val searchResults = searchState.searchResults
+    val suggestions = suggestionsState.suggestions
+    val isSearching = searchState.isSearching
+    val isLoadingMoreSearch = searchState.isLoadingMoreSearch
+    val loadMoreSearchError = searchState.loadMoreSearchError
     val filterStore = remember(context) { ContentFilterStore.getInstance(context) }
     val filterState by filterStore.state.collectAsStateWithLifecycle()
-    val homeSections = remember(uiState.homeSections, filterState) {
-        ContentFilterStore.filterHomeSections(uiState.homeSections, filterState)
+    val homeSections by androidx.compose.runtime.produceState(
+        initialValue = homeState.homeSections,
+        key1 = homeState.homeSections,
+        key2 = filterState
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            ContentFilterStore.filterHomeSections(homeState.homeSections, filterState)
+        }
     }
-    val isLoadingHome = uiState.isLoadingHome
-    val isLoadingStream = uiState.isLoadingStream
-    val currentMood = uiState.currentMood
-    val currentOnlineSong = uiState.currentOnlineSong
-    val error = uiState.error
-    val albumDetail = uiState.albumDetail
-    val artistDetail = uiState.artistDetail
-    val playlistDetail = uiState.playlistDetail
-    val sectionDetail = uiState.sectionDetail
-    val isLoadingDetail = uiState.isLoadingDetail
-    val isRefreshing = uiState.isRefreshing
-    val searchHistory = uiState.searchHistory
-    val homeMoods = uiState.homeMoods
-    val detailStack = uiState.detailStack
+    val isLoadingHome = homeState.isLoadingHome
+    val currentMood = homeState.currentMood
+    val error = homeState.error
+    val albumDetail = detailState.albumDetail
+    val artistDetail = detailState.artistDetail
+    val playlistDetail = detailState.playlistDetail
+    val sectionDetail = detailState.sectionDetail
+    val isLoadingDetail = detailState.isLoadingDetail
+    val isRefreshing = homeState.isRefreshing
+    val searchHistory = suggestionsState.searchHistory
+    val homeMoods = homeState.homeMoods
+    val detailStack = detailState.detailStack
 
     var isSearchActive by remember { mutableStateOf(false) }
     var selectedSongForMenu by remember { mutableStateOf<OnlineSong?>(null) }
@@ -279,7 +289,7 @@ fun ExploreScreen(
 
     val homeListState = rememberLazyListState()
     val searchListState = rememberLazyListState()
-    LaunchedEffect(searchQuery, uiState.searchFilter) { searchListState.scrollToItem(0) }
+    LaunchedEffect(searchQuery, searchState.searchFilter) { searchListState.scrollToItem(0) }
 
     val isPlayerExpanded by playerSharedViewModel.isPlayerExpanded.collectAsStateWithLifecycle()
 
@@ -630,7 +640,7 @@ fun ExploreScreen(
                                             currentOnlineSong = currentOnlineSong,
                                             isLoadingStream = isLoadingStream,
                                             onBack = { handleDetailBack() },
-                                            isPaging = uiState.isPagingPlaylist,
+                                            isPaging = detailState.isPagingPlaylist,
                                             onPlay = { index, shuffle -> viewModel.playPlaylist(detail, index, shuffle, playerSharedViewModel) },
                                             onSongMenuClick = { selectedSongForMenu = it },
                                             onStartRadioClick = { videoId ->
@@ -802,7 +812,7 @@ fun ExploreScreen(
                                                         ) {
                                                             LoadingIndicator()
                                                             Text(
-                                                                if (uiState.isSearchSlow) "Connection is slow. Still searching..." else "Searching...",
+                                                                if (searchState.isSearchSlow) "Connection is slow. Still searching..." else "Searching...",
                                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                                             )
                                                             TextButton(onClick = { viewModel.clearSearch() }) { Text("Cancel") }
@@ -833,22 +843,22 @@ fun ExploreScreen(
                                                             .background(Color.Transparent),
                                                         contentPadding = PaddingValues(bottom = 120.dp)
                                                     ) {
-                                                        if (isSearching || uiState.searchError != null || uiState.showingCachedSearchResults) {
+                                                        if (isSearching || searchState.searchError != null || searchState.showingCachedSearchResults) {
                                                             item(key = "search_status") {
                                                                 Column(
                                                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                                                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                                                 ) {
                                                                     Text(
-                                                                        text = uiState.searchError ?: when {
-                                                                            uiState.isSearchSlow -> "Connection is slow. Keeping your results while searching..."
+                                                                        text = searchState.searchError ?: when {
+                                                                            searchState.isSearchSlow -> "Connection is slow. Keeping your results while searching..."
                                                                             isSearching -> "Updating results..."
                                                                             else -> "Saved results"
                                                                         },
                                                                         style = MaterialTheme.typography.bodyMedium,
                                                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                                                     )
-                                                                    if (uiState.searchError != null) {
+                                                                    if (searchState.searchError != null) {
                                                                         TextButton(onClick = { viewModel.retrySearch() }) { Text("Retry") }
                                                                     }
                                                                 }
@@ -903,7 +913,8 @@ fun ExploreScreen(
                                                                         }
                                                                     }
                                                                 "$idx-$baseKey"
-                                                            }
+                                                            },
+                                                            contentType = { _, _ -> "search_row" }
                                                         ) { _, chunk ->
                                                             Row(
                                                                 modifier = Modifier.fillMaxWidth()
@@ -985,7 +996,7 @@ fun ExploreScreen(
                                                                 ) {
                                                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                                                         LoadingIndicator(modifier = Modifier.size(32.dp))
-                                                                        if (uiState.isSearchSlow) {
+                                                                        if (searchState.isSearchSlow) {
                                                                             Text("Connection is slow. Loading more...", style = MaterialTheme.typography.bodySmall)
                                                                         }
                                                                     }
@@ -998,14 +1009,14 @@ fun ExploreScreen(
                                                                     Text(loadMoreSearchError, style = MaterialTheme.typography.bodyMedium)
                                                                     TextButton(onClick = { viewModel.retryLoadMoreResults() }) { Text("Retry") }
                                                                 }
-                                                            } else if (uiState.hasMoreSearchResults && !isSearching && uiState.searchError == null) {
+                                                            } else if (searchState.hasMoreSearchResults && !isSearching && searchState.searchError == null) {
                                                                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                                                                     TextButton(onClick = { viewModel.loadMoreResults() }) { Text("Load more") }
                                                                 }
                                                             }
                                                         }
                                                     }
-                                                    LaunchedEffect(searchListState, searchQuery, uiState.searchFilter, searchResults.size) {
+                                                    LaunchedEffect(searchListState, searchQuery, searchState.searchFilter, searchResults.size) {
                                                         snapshotFlow {
                                                             searchListState.isScrollInProgress &&
                                                                 (searchListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) >=
@@ -1034,13 +1045,13 @@ fun ExploreScreen(
                                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                                                             )
                                                             Text(
-                                                                text = uiState.searchError ?: if (uiState.hasSearched)
+                                                                text = searchState.searchError ?: if (searchState.hasSearched)
                                                                     "No results found for \"$searchQuery\""
                                                                 else "Press Search to find music",
                                                                 style = MaterialTheme.typography.bodyLarge,
                                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                                             )
-                                                            if (uiState.searchError != null) {
+                                                            if (searchState.searchError != null) {
                                                                 TextButton(onClick = { viewModel.retrySearch() }) { Text("Retry") }
                                                             }
                                                         }
@@ -1268,7 +1279,7 @@ fun ExploreScreen(
                 // Song 3-Dot Menu Bottom Sheet (Premium Overhaul like YTM)
                 // Song 3-Dot Menu Bottom Sheet (Premium Overhaul like YTM)
                 selectedSongForMenu?.let { song ->
-                    val isPinned = uiState.pinnedSpeedDialIds.contains(song.videoId)
+                    val isPinned = pinnedSpeedDialIds.contains(song.videoId)
                     OnlineSongBottomSheet(
                         song = song,
                         isPinned = isPinned,
@@ -1368,10 +1379,7 @@ fun ExploreScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             AsyncImage(
-                                model = ImageRequest.Builder(LocalContext.current)
-                                    .data(song.thumbnailUrl)
-                                    .crossfade(true)
-                                    .build(),
+                                model = com.lumen.audio.ui.rememberArtworkRequest(song.thumbnailUrl, 96),
                                 contentDescription = null,
                                 modifier = Modifier
                                     .size(24.dp)
@@ -1417,10 +1425,7 @@ fun ExploreScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             AsyncImage(
-                                model = ImageRequest.Builder(LocalContext.current)
-                                    .data(song.thumbnailUrl)
-                                    .crossfade(true)
-                                    .build(),
+                                model = com.lumen.audio.ui.rememberArtworkRequest(song.thumbnailUrl, 512),
                                 contentDescription = song.title,
                                 modifier = Modifier
                                     .size(240.dp)
@@ -1467,10 +1472,7 @@ fun ExploreScreen(
 
                         // Center Cover Art
                         AsyncImage(
-                            model = ImageRequest.Builder(LocalContext.current)
-                                .data(song.thumbnailUrl)
-                                .crossfade(true)
-                                .build(),
+                            model = com.lumen.audio.ui.rememberArtworkRequest(song.thumbnailUrl, 720, allowRgb565 = false),
                             contentDescription = song.title,
                             modifier = Modifier
                                 .size(320.dp)
@@ -1682,10 +1684,7 @@ fun ExploreScreen(
                                         ) {
                                             if (userProfile?.avatarUrl != null) {
                                                 AsyncImage(
-                                                    model = ImageRequest.Builder(LocalContext.current)
-                                                        .data(userProfile.avatarUrl)
-                                                        .crossfade(true)
-                                                        .build(),
+                                                    model = com.lumen.audio.ui.rememberArtworkRequest(userProfile.avatarUrl, 128),
                                                     contentDescription = "Account",
                                                     modifier = Modifier
                                                         .size(28.dp)
@@ -1799,7 +1798,11 @@ fun ExploreScreen(
                                             TextButton(onClick = onClearSearchHistory) { Text("Clear all") }
                                         }
                                     }
-                                    items(searchHistory) { historyItem ->
+                                    items(
+                                        items = searchHistory,
+                                        key = { "hist-$it" },
+                                        contentType = { "search_history" }
+                                    ) { historyItem ->
                                         ListItem(
                                             headlineContent = { Text(historyItem) },
                                             leadingContent = { Icon(Icons.Default.History, null) },
@@ -1838,7 +1841,11 @@ fun ExploreScreen(
                                             )
                                         )
                                     }
-                                    itemsIndexed(accountHistory) { idx, song ->
+                                    itemsIndexed(
+                                        items = accountHistory,
+                                        key = { idx, song -> "acct-hist-$idx-${song.videoId}" },
+                                        contentType = { _, _ -> "account_history" }
+                                    ) { idx, song ->
                                         ListItem(
                                             headlineContent = {
                                                 Text(
@@ -1856,10 +1863,7 @@ fun ExploreScreen(
                                             },
                                             leadingContent = {
                                                 AsyncImage(
-                                                    model = ImageRequest.Builder(LocalContext.current)
-                                                        .data(song.thumbnailUrl)
-                                                        .crossfade(true)
-                                                        .build(),
+                                                    model = com.lumen.audio.ui.rememberArtworkRequest(song.thumbnailUrl, 160),
                                                     contentDescription = null,
                                                     modifier = Modifier
                                                         .size(40.dp)
@@ -1888,7 +1892,11 @@ fun ExploreScreen(
                                         )
                                     }
                                 }
-                                items(visibleSuggestions) { suggestion ->
+                                items(
+                                    items = visibleSuggestions,
+                                    key = { "sug-$it" },
+                                    contentType = { "suggestion" }
+                                ) { suggestion ->
                                     ListItem(
                                         headlineContent = { Text(suggestion) },
                                         leadingContent = { Icon(Icons.Default.Search, null) },
@@ -2118,7 +2126,7 @@ private fun TopResultHeroCard(
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current).data(thumbnailUrl).crossfade(true).build(),
+                    model = com.lumen.audio.ui.rememberArtworkRequest(thumbnailUrl, 256),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier

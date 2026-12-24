@@ -7,7 +7,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 internal class SpotifySessionCipher(private val key: () -> SecretKey) {
-    private val gson = Gson()
+    private val gson = com.lumen.audio.util.SharedJson.gson
 
     fun encrypt(session: SpotifySession): ByteArray {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")

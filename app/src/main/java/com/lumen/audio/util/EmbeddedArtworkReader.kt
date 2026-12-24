@@ -15,18 +15,25 @@ internal object EmbeddedArtworkReader {
     private val VORBIS_COMMENT = byteArrayOf(3) + "vorbis".toByteArray(Charsets.US_ASCII)
     private val OPUS_HEAD = "OpusHead".toByteArray(Charsets.US_ASCII)
     private val VORBIS_ID = byteArrayOf(1) + "vorbis".toByteArray(Charsets.US_ASCII)
+    private val KEY_METADATA_BLOCK_PICTURE = "metadata_block_picture=".toByteArray(Charsets.US_ASCII)
+    private val KEY_COVERART = "coverart=".toByteArray(Charsets.US_ASCII)
 
-    fun read(input: InputStream): ByteArray? = try {
+    internal data class ReadResult(val bytes: ByteArray?, val recognizedContainer: Boolean)
+
+    fun read(input: InputStream): ByteArray? = readWithStatus(input).bytes
+
+    fun readWithStatus(input: InputStream): ReadResult = try {
         val stream = DataInputStream(input.buffered())
         val magic = ByteArray(4)
         stream.readFully(magic)
         when (String(magic, Charsets.US_ASCII)) {
-            "OggS" -> readOgg(stream)
-            "fLaC" -> readFlac(stream)
-            else -> null
+            "OggS" -> ReadResult(readOgg(stream), recognizedContainer = true)
+            "fLaC" -> ReadResult(readFlac(stream), recognizedContainer = true)
+            else -> ReadResult(null, recognizedContainer = false)
         }
-    } catch (_: java.io.IOException) { null } catch (_: IllegalArgumentException) { null }
-        catch (_: java.nio.BufferUnderflowException) { null }
+    } catch (_: java.io.IOException) { ReadResult(null, false) }
+        catch (_: IllegalArgumentException) { ReadResult(null, false) }
+        catch (_: java.nio.BufferUnderflowException) { ReadResult(null, false) }
 
     private fun readOgg(stream: DataInputStream): ByteArray? {
         val packet = ByteArrayOutputStream(4096)
@@ -72,31 +79,45 @@ internal object EmbeddedArtworkReader {
 
     private fun readComments(bytes: ByteArray, offset: Int): ByteArray? {
         val comments = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).apply { position(offset) }
-        fun nextBytes(): ByteArray? {
-            if (comments.remaining() < 4) return null
-            val count = comments.int
-            if (count < 0 || count > comments.remaining()) return null
-            return ByteArray(count).also(comments::get)
-        }
-        nextBytes() ?: return null // vendor
+        if (comments.remaining() < 4) return null
+        val vendorLen = comments.int
+        if (vendorLen < 0 || vendorLen > comments.remaining()) return null
+        comments.position(comments.position() + vendorLen)
         if (comments.remaining() < 4) return null
         val count = comments.int
         if (count !in 0..100_000) return null
         repeat(count) {
-            val comment = nextBytes() ?: return null
-            val text = String(comment, Charsets.UTF_8)
-            val separator = text.indexOf('=')
-            if (separator > 0) {
-                val key = text.substring(0, separator)
-                if (key.equals("METADATA_BLOCK_PICTURE", true)) {
-                    text.substring(separator + 1).decodeBase64()?.toByteArray()?.let(::pictureBlock)?.let { return it }
+            if (comments.remaining() < 4) return null
+            val len = comments.int
+            if (len < 0 || len > comments.remaining()) return null
+            val start = comments.position()
+            comments.position(start + len)
+            when {
+                matchesKeyIgnoreAsciiCase(bytes, start, len, KEY_METADATA_BLOCK_PICTURE) -> {
+                    val valueOffset = start + KEY_METADATA_BLOCK_PICTURE.size
+                    val valueLen = len - KEY_METADATA_BLOCK_PICTURE.size
+                    val base64 = String(bytes, valueOffset, valueLen, Charsets.US_ASCII)
+                    base64.decodeBase64()?.toByteArray()?.let(::pictureBlock)?.let { return it }
                 }
-                if (key.equals("COVERART", true)) {
-                    text.substring(separator + 1).decodeBase64()?.toByteArray()?.let { return it }
+                matchesKeyIgnoreAsciiCase(bytes, start, len, KEY_COVERART) -> {
+                    val valueOffset = start + KEY_COVERART.size
+                    val valueLen = len - KEY_COVERART.size
+                    val base64 = String(bytes, valueOffset, valueLen, Charsets.US_ASCII)
+                    base64.decodeBase64()?.toByteArray()?.let { return it }
                 }
             }
         }
         return null
+    }
+
+    private fun matchesKeyIgnoreAsciiCase(bytes: ByteArray, offset: Int, length: Int, lowerKey: ByteArray): Boolean {
+        if (length < lowerKey.size) return false
+        for (i in lowerKey.indices) {
+            var b = bytes[offset + i].toInt() and 0xFF
+            if (b in 'A'.code..'Z'.code) b += 32
+            if (b != (lowerKey[i].toInt() and 0xFF)) return false
+        }
+        return true
     }
 
     private fun readFlac(stream: DataInputStream): ByteArray? {

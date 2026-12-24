@@ -94,6 +94,19 @@ private object ResolvedDownloadsCache {
 
     suspend fun resolveAll(context: Context, files: List<LegacyDownload>): List<DownloadTrack> = coroutineScope {
         val activeKeys = HashSet<DownloadResolveKey>(files.size * 2)
+        val uncachedCount = files.count { !entries.containsKey(DownloadResolveKey(it.uri, it.bytes, it.filename)) }
+        val roomIndexed = if (uncachedCount > 0) {
+            try {
+                com.lumen.audio.data.db.MusicDatabase.getDatabase(context).localSongDao().getAll()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+        val byId = if (roomIndexed.isEmpty()) emptyMap() else roomIndexed.associateBy { it.mediaStoreId }
+        val byPath = if (roomIndexed.isEmpty()) emptyMap() else roomIndexed.mapNotNull { e -> e.path?.let { it to e } }.toMap()
+
         val tasks = files.map { file ->
             val key = DownloadResolveKey(file.uri, file.bytes, file.filename)
             activeKeys.add(key)
@@ -101,11 +114,20 @@ private object ResolvedDownloadsCache {
             if (cached != null) {
                 async(Dispatchers.Unconfined) { DownloadTrack(file, cached) }
             } else {
-                async(resolveDispatcher) {
-                    ensureActive()
-                    val resolved = LocalSongResolver.resolve(context, Uri.parse(file.uri), file.filename, lumenDownload = true)
-                    entries[key] = resolved
-                    DownloadTrack(file, resolved)
+                val roomMatch = com.lumen.audio.data.library.LocalLibraryIndex.matchDownloadedEntity(
+                    file.uri, file.bytes, byId, byPath
+                )
+                if (roomMatch != null) {
+                    val song = roomMatch.toSongItem()
+                    entries[key] = song
+                    async(Dispatchers.Unconfined) { DownloadTrack(file, song) }
+                } else {
+                    async(resolveDispatcher) {
+                        ensureActive()
+                        val resolved = LocalSongResolver.resolve(context, Uri.parse(file.uri), file.filename, lumenDownload = true)
+                        entries[key] = resolved
+                        DownloadTrack(file, resolved)
+                    }
                 }
             }
         }
@@ -284,17 +306,19 @@ internal fun DownloadsScreen(player: PlayerSharedViewModel, onFolder: () -> Unit
                         }
                     }
                 } else {
-                    itemsIndexed(files, key = { _, file -> file.uri }) { index, file ->
+                    itemsIndexed(
+                        items = files,
+                        key = { _, file -> file.uri },
+                        contentType = { _, _ -> "download_row" }
+                    ) { index, file ->
                         val artworkPlaceholder = painterResource(R.drawable.ic_music_note)
                         val artSizePx = with(LocalDensity.current) { 44.dp.roundToPx().coerceAtLeast(1) }
-                        val artwork = tracks[index].getArtworkModel()
-                        val artRequest = remember(context, artwork, artSizePx) {
-                            ImageRequest.Builder(context)
-                                .data(artwork)
-                                .size(artSizePx)
-                                .crossfade(false)
-                                .build()
-                        }
+                        val artwork = tracks[index].getArtworkModel(artSizePx)
+                        val artRequest = com.lumen.audio.ui.rememberArtworkRequest(
+                            model = artwork,
+                            sizePx = artSizePx,
+                            cacheKey = tracks[index].getArtworkCacheKey()
+                        )
                         Surface(
                             onClick = { player.playQueue(tracks, index) },
                             shape = RoundedCornerShape(16.dp),

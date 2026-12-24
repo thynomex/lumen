@@ -72,37 +72,105 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
         _subscriptionChanged.value = false
     }
 
+    // Focused Compose state slices prevent typing/suggestion or detail updates from recomposing Home.
+    val homeState: StateFlow<ExploreHomeUiState> = uiState
+        .map {
+            ExploreHomeUiState(
+                homeSections = it.homeSections,
+                homeMoods = it.homeMoods,
+                currentMood = it.currentMood,
+                isLoadingHome = it.isLoadingHome,
+                isLoadingMoreHome = it.isLoadingMoreHome,
+                isRefreshing = it.isRefreshing,
+                error = it.error
+            )
+        }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ExploreHomeUiState())
+
+    val searchState: StateFlow<ExploreSearchUiState> = uiState
+        .map {
+            ExploreSearchUiState(
+                searchQuery = it.searchQuery,
+                searchResults = it.searchResults,
+                searchFilter = it.searchFilter,
+                isSearching = it.isSearching,
+                isLoadingMoreSearch = it.isLoadingMoreSearch,
+                isSearchSlow = it.isSearchSlow,
+                hasSearched = it.hasSearched,
+                hasMoreSearchResults = it.hasMoreSearchResults,
+                searchError = it.searchError,
+                loadMoreSearchError = it.loadMoreSearchError,
+                showingCachedSearchResults = it.showingCachedSearchResults
+            )
+        }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ExploreSearchUiState())
+
+    val suggestionsState: StateFlow<ExploreSuggestionsUiState> = uiState
+        .map { ExploreSuggestionsUiState(suggestions = it.suggestions, searchHistory = it.searchHistory) }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ExploreSuggestionsUiState())
+
+    val detailState: StateFlow<ExploreDetailUiState> = uiState
+        .map {
+            ExploreDetailUiState(
+                detailStack = it.detailStack,
+                albumDetail = it.albumDetail,
+                artistDetail = it.artistDetail,
+                playlistDetail = it.playlistDetail,
+                sectionDetail = it.sectionDetail,
+                isLoadingDetail = it.isLoadingDetail,
+                isPagingPlaylist = it.isPagingPlaylist
+            )
+        }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ExploreDetailUiState())
+
+    val pinnedSpeedDialIds: StateFlow<Set<String>> = uiState
+        .map { it.pinnedSpeedDialIds }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
     // Public delegated StateFlows for external backward compatibility
     val currentOnlineSong: StateFlow<OnlineSong?> = uiState
         .map { it.currentOnlineSong }
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val onlineQueue: StateFlow<List<OnlineSong>> = uiState
         .map { it.onlineQueue }
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val currentOnlineIndex: StateFlow<Int> = uiState
         .map { it.currentOnlineIndex }
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, -1)
 
     val searchFilter: StateFlow<SearchFilter?> = uiState
         .map { it.searchFilter }
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val isLoadingMoreHome: StateFlow<Boolean> = uiState
         .map { it.isLoadingMoreHome }
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     val error: StateFlow<String?> = uiState
         .map { it.error }
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val streamUrl: StateFlow<String?> = uiState
         .map { it.streamUrl }
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val isLoadingStream: StateFlow<Boolean> = uiState
         .map { it.isLoadingStream }
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private var homeContinuationToken: String? = null
@@ -1041,6 +1109,49 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
 
 
 }
+
+@androidx.compose.runtime.Immutable
+data class ExploreHomeUiState(
+    val homeSections: List<HomeSection> = emptyList(),
+    val homeMoods: List<String> = emptyList(),
+    val currentMood: String? = null,
+    val isLoadingHome: Boolean = false,
+    val isLoadingMoreHome: Boolean = false,
+    val isRefreshing: Boolean = false,
+    val error: String? = null
+)
+
+@androidx.compose.runtime.Immutable
+data class ExploreSearchUiState(
+    val searchQuery: String = "",
+    val searchResults: List<SearchItem> = emptyList(),
+    val searchFilter: SearchFilter? = null,
+    val isSearching: Boolean = false,
+    val isLoadingMoreSearch: Boolean = false,
+    val isSearchSlow: Boolean = false,
+    val hasSearched: Boolean = false,
+    val hasMoreSearchResults: Boolean = false,
+    val searchError: String? = null,
+    val loadMoreSearchError: String? = null,
+    val showingCachedSearchResults: Boolean = false
+)
+
+@androidx.compose.runtime.Immutable
+data class ExploreSuggestionsUiState(
+    val suggestions: List<String> = emptyList(),
+    val searchHistory: List<String> = emptyList()
+)
+
+@androidx.compose.runtime.Immutable
+data class ExploreDetailUiState(
+    val detailStack: List<DetailType> = emptyList(),
+    val albumDetail: AlbumPage? = null,
+    val artistDetail: ArtistPage? = null,
+    val playlistDetail: PlaylistPage? = null,
+    val sectionDetail: HomeSection? = null,
+    val isLoadingDetail: Boolean = false,
+    val isPagingPlaylist: Boolean = false
+)
 
 @Stable
 data class ExploreUiState(

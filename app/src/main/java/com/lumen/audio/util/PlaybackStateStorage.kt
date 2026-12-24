@@ -37,7 +37,7 @@ internal class PlaybackStateStorage(
         @field:SerializedName("queue") val queue: List<SongItem>,
         @field:SerializedName("index") val index: Int
     )
-    private val gson = Gson()
+    private val gson = SharedJson.gson
     private val stateLock = Any()
     @Volatile private var latestPosition: Long? = null
     @Volatile private var latestSnapshot: Snapshot? = null

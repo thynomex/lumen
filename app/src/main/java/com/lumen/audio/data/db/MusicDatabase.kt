@@ -7,11 +7,22 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [PlaylistEntity::class, PlaylistSongEntity::class, HistoryEventEntity::class, PendingScrobbleEntity::class], version = 7, exportSchema = false)
+@Database(
+    entities = [
+        PlaylistEntity::class,
+        PlaylistSongEntity::class,
+        HistoryEventEntity::class,
+        PendingScrobbleEntity::class,
+        LocalSongEntity::class
+    ],
+    version = 8,
+    exportSchema = false
+)
 abstract class MusicDatabase : RoomDatabase() {
 
     abstract fun playlistDao(): PlaylistDao
     abstract fun pendingScrobbleDao(): PendingScrobbleDao
+    abstract fun localSongDao(): LocalSongDao
 
     companion object {
         @Volatile
@@ -31,7 +42,14 @@ abstract class MusicDatabase : RoomDatabase() {
                         db.execSQL("PRAGMA synchronous = NORMAL")
                     }
                 })
-                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, mergeReleaseSchema(5), mergeReleaseSchema(6))
+                .addMigrations(
+                    MIGRATION_2_3,
+                    MIGRATION_3_4,
+                    MIGRATION_4_5,
+                    mergeReleaseSchema(5),
+                    mergeReleaseSchema(6),
+                    MIGRATION_7_8
+                )
                 .build()
                 INSTANCE = instance
                 instance
@@ -50,6 +68,34 @@ abstract class MusicDatabase : RoomDatabase() {
         val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 createPendingQueue(db)
+            }
+        }
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `local_songs` (
+                        `mediaStoreId` INTEGER NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `albumId` INTEGER NOT NULL,
+                        `albumName` TEXT,
+                        `path` TEXT,
+                        `duration` INTEGER NOT NULL,
+                        `dateAdded` INTEGER NOT NULL,
+                        `dateModified` INTEGER NOT NULL,
+                        `fileSize` INTEGER NOT NULL,
+                        PRIMARY KEY(`mediaStoreId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_local_songs_title` ON `local_songs` (`title`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_local_songs_dateModified_fileSize` ON `local_songs` (`dateModified`, `fileSize`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_history_events_hourOfDay` ON `history_events` (`hourOfDay`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_history_events_songId_timestamp_duration` ON `history_events` (`songId`, `timestamp`, `duration`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_playlist_songs_playlistId_songId` ON `playlist_songs` (`playlistId`, `songId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_playlists_createdAt` ON `playlists` (`createdAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_pending_scrobbles_attemptCount` ON `pending_scrobbles` (`attemptCount`)")
             }
         }
 

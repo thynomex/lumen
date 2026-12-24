@@ -26,7 +26,7 @@ object AutoBackupManager {
     const val LAST_BACKUP_KEY = "last_auto_backup_ms"
     private const val DAY_MS = 86_400_000L
     private val lock = Mutex()
-    private val gson = Gson()
+    private val gson = SharedJson.gson
 
     // Account sessions, entitlement state and device-local bookkeeping do not travel with a library.
     internal fun portableSetting(key: String): Boolean = key !in deviceSettings

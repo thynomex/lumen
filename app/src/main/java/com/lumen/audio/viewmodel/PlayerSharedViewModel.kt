@@ -255,11 +255,7 @@ class PlayerSharedViewModel @Inject constructor(
 
     fun deleteLocalPlaylist(playlistId: Long) {
         bgScope.launch(Dispatchers.IO) {
-            val playlist = playlistDao.getPlaylistById(playlistId)
-            if (playlist != null) {
-                playlistDao.deletePlaylist(playlist)
-                playlistDao.deleteAllSongsInPlaylist(playlistId)
-            }
+            playlistDao.deletePlaylistWithSongs(playlistId)
         }
     }
 
@@ -508,8 +504,6 @@ class PlayerSharedViewModel @Inject constructor(
     private val _isVideoModeEnabled = MutableStateFlow(false)
     val isVideoModeEnabled: StateFlow<Boolean> = _isVideoModeEnabled.asStateFlow()
     internal val currentSongSnapshot = _currentSong.snapshots
-
-    private val _currentSongArtwork = MutableStateFlow<ByteArray?>(null)
 
     private val _shouldPromptEffects = MutableStateFlow(false)
 
@@ -1034,24 +1028,15 @@ class PlayerSharedViewModel @Inject constructor(
                 engagementJob?.cancel()
                 _likesCount.value = "Like"
                 _isCurrentSongDisliked.value = false
-                _currentSongArtwork.value = null
                 if (serviceOwned) return@collectLatest
                 if (song != null) {
                     reconcileStoredArtist(song)
                     fetchEngagementAndHistoryForSong(song)
-                    // Load embedded artwork bytes for legacy notification/artwork references
-                    val embedded = (song.getArtworkModel() as? LocalArtworkSource)?.let {
-                        withContext(Dispatchers.IO) { LocalArtwork.embeddedPicture(appContext, it) }
-                    }
-                    _currentSongArtwork.value = embedded
-                    
-                    val colors = extractColorsFromArtwork(song, embedded)
+                    val colors = extractColorsFromArtwork(song)
                     _miniPlayerBlendColor.value = colors.first
                     _playerBackgroundColor.value = colors.second
                     _dynamicThemeSeed.value = colors.third.takeIf { it != 0 }
-
                 } else {
-                    _currentSongArtwork.value = null
                     _miniPlayerBlendColor.value = 0
                     _playerBackgroundColor.value = 0xFF0F0F0F.toInt()
                     _dynamicThemeSeed.value = null
@@ -1085,30 +1070,32 @@ class PlayerSharedViewModel @Inject constructor(
         }
     }
 
-    private suspend fun extractColorsFromArtwork(song: SongItem, embeddedArtwork: ByteArray?): Triple<Int, Int, Int> {
+    private suspend fun extractColorsFromArtwork(song: SongItem): Triple<Int, Int, Int> {
         val cacheKey = song.getArtworkCacheKey()
         paletteCache.get(cacheKey)?.let { return it }
-        val artworkSource = embeddedArtwork ?: song.getArtworkModel()
-        
+        // Always pass the keyed LocalArtworkSource / 256px CDN model (never raw ByteArray) so Coil hits memory & disk caches.
+        val artworkSource = song.getArtworkModel(maxSizePx = 256)
+
         val request = ImageRequest.Builder(appContext)
             .data(artworkSource)
             .allowHardware(false) // Hardware Bitmaps are not allowed for Palette extraction!
+            .allowRgb565(false)
             .size(112)
             .build()
-            
-        val colors = withContext(Dispatchers.Default) {
-            var bitmap: Bitmap? = null
+
+        val bitmap: Bitmap? = withContext(Dispatchers.IO) {
             try {
                 val result = appContext.imageLoader.execute(request)
-                if (result is SuccessResult) {
-                    bitmap = (result.drawable as? BitmapDrawable)?.bitmap
-                }
+                if (result is SuccessResult) (result.drawable as? BitmapDrawable)?.bitmap else null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Coil failed to load album art for palette: ${e.message}")
+                null
             }
+        }
 
+        val colors = withContext(Dispatchers.Default) {
             if (bitmap != null) {
                 try {
                     val palette = Palette.from(bitmap)
@@ -1765,10 +1752,21 @@ class PlayerSharedViewModel @Inject constructor(
 
     /** Refresh the existing track's cover and metadata without restarting playback. */
     fun refreshEditedSong(original: SongItem, title: String, artist: String) {
+        val resolvedArtist = ArtistCredit.known(artist) ?: ArtistCredit.known(original.artist).orEmpty()
         fun edited(song: SongItem): SongItem =
             song.withMetadata(title, ArtistCredit.known(artist) ?: ArtistCredit.known(song.artist).orEmpty())
         fun matches(song: SongItem) = song.id == original.id && song.contentUri == original.contentUri
         setLocalSongs(_librarySourceSnapshot.value.songs.map { if (matches(it)) edited(it) else it })
+        if (original.id > 0L) {
+            bgScope.launch(Dispatchers.IO) {
+                try {
+                    com.lumen.audio.data.db.MusicDatabase.getDatabase(appContext)
+                        .localSongDao()
+                        .updateMetadata(original.id, title, resolvedArtist)
+                } catch (_: Exception) {
+                }
+            }
+        }
         updateQueue(_songList.value.map { if (matches(it)) edited(it) else it })
         _currentSong.value?.takeIf(::matches)?.let { current ->
             val updated = edited(current)

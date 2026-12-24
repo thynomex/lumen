@@ -25,6 +25,13 @@ interface PlaylistDao {
     @Delete
     suspend fun deletePlaylist(playlist: PlaylistEntity)
 
+    @Transaction
+    suspend fun deletePlaylistWithSongs(playlistId: Long) {
+        val playlist = getPlaylistById(playlistId) ?: return
+        deleteAllSongsInPlaylist(playlistId)
+        deletePlaylist(playlist)
+    }
+
     @Query("SELECT * FROM playlist_songs WHERE playlistId = :playlistId ORDER BY position ASC, addedAt ASC")
     fun getSongsForPlaylist(playlistId: Long): Flow<List<PlaylistSongEntity>>
 

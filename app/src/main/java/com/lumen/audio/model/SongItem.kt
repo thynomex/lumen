@@ -31,7 +31,6 @@ data class SongItem(
     @JvmField var thumbnailRatio: Float? = null
     /** MediaStore modification/size revision, read during the existing background scan. */
     @JvmField var artworkVersion: Long = 0L
-    @Transient private var artworkSource: LocalArtworkSource? = null
 
     private var uriString: String? = null
 
@@ -86,15 +85,22 @@ data class SongItem(
     }
 
     /** Constructing an image model performs no filesystem access or artwork decoding. */
-    fun getArtworkModel(): Any {
-        thumbnailUrl?.takeIf { it.isNotBlank() }?.let { return enhanceThumbnailUrl(it).toUri() }
-        videoId?.takeIf { it.isNotBlank() }?.let { return "https://img.youtube.com/vi/$it/hqdefault.jpg".toUri() }
+    fun getArtworkModel(): Any = getArtworkModel(maxSizePx = 1000)
+
+    /**
+     * Size-aware artwork model: rewrites CDN thumbnails to the smallest crisp edge bucket
+     * (`256px` for rows, `512px` for cards, `1000px` for hero views) while keeping local
+     * tracks on [LocalArtworkSource] with zero filesystem I/O.
+     */
+    fun getArtworkModel(maxSizePx: Int): Any {
+        thumbnailUrl?.takeIf { it.isNotBlank() }?.let { return sizedThumbnailUrl(it, maxSizePx).toUri() }
+        videoId?.takeIf { it.isNotBlank() }?.let {
+            val variant = if (maxSizePx in 1..256) "mqdefault.jpg" else "hqdefault.jpg"
+            return "https://img.youtube.com/vi/$it/$variant".toUri()
+        }
         val uri = contentUri
         val revision = LocalArtwork.revision(uri)
-        val cached = artworkSource
-        if (cached != null && cached.uri == uri && cached.filePath == path &&
-            cached.version == artworkVersion && cached.revision == revision) return cached
-        return LocalArtworkSource(uri, path, artworkVersion, revision).also { artworkSource = it }
+        return LocalArtworkSource(uri, path, artworkVersion, revision)
     }
 
     fun getArtworkCacheKey(): String = when (val model = getArtworkModel()) {
@@ -174,27 +180,42 @@ data class SongItem(
             return song
         }
 
+        private val GOOGLE_SIZE_SUFFIX_REGEX = Regex("=[ws]\\d+.*$")
+        private val YT_LOW_THUMB_REGEX = Regex("/(default|mqdefault|hqdefault)\\.jpg$")
+
         @JvmStatic
-        fun enhanceThumbnailUrl(url: String): String {
+        fun enhanceThumbnailUrl(url: String): String = sizedThumbnailUrl(url, 1000)
+
+        /**
+         * Rewrites Google/YouTube CDN thumbnail URLs to an edge-cached size bucket matching [maxSizePx]:
+         * - `<= 256px` -> `=w256-h256-l85-rj` (list rows, mini-player, palette sampling)
+         * - `<= 512px` -> `=w512-h512-l88-rj` (grid cards, shelves)
+         * - `> 512px`  -> `=w1000-h1000-l90-rj` (FullPlayer, ArtworkPager, hero headers)
+         */
+        @JvmStatic
+        fun sizedThumbnailUrl(url: String, maxSizePx: Int): String {
             if (url.isEmpty()) return url
-            
-            // Handle googleusercontent/ggpht dynamic image sizing parameters
+
             if (url.contains("googleusercontent.com") || url.contains("ggpht.com")) {
-                val regex = "(=[ws]\\d+.*)$".toRegex()
-                return if (regex.containsMatchIn(url)) {
-                    url.replace(regex, "=w1000-h1000-l90-rj")
+                val suffix = when {
+                    maxSizePx in 1..256 -> "=w256-h256-l85-rj"
+                    maxSizePx in 257..512 -> "=w512-h512-l88-rj"
+                    else -> "=w1000-h1000-l90-rj"
+                }
+                return if (GOOGLE_SIZE_SUFFIX_REGEX.containsMatchIn(url)) {
+                    url.replace(GOOGLE_SIZE_SUFFIX_REGEX, suffix)
                 } else {
-                    "$url=w1000-h1000-l90-rj"
+                    "$url$suffix"
                 }
             }
-            
-            // Handle standard YouTube video thumbnails (fall back safely to hqdefault)
+
             if (url.contains("ytimg.com") || url.contains("youtube.com/vi/")) {
-                if (url.contains("/default.jpg") || url.contains("/mqdefault.jpg") || url.contains("/hqdefault.jpg")) {
-                    return url.replace(Regex("/(default|mqdefault)\\.jpg$"), "/hqdefault.jpg")
+                if (YT_LOW_THUMB_REGEX.containsMatchIn(url)) {
+                    val target = if (maxSizePx in 1..256) "/mqdefault.jpg" else "/hqdefault.jpg"
+                    return url.replace(YT_LOW_THUMB_REGEX, target)
                 }
             }
-            
+
             return url
         }
     }

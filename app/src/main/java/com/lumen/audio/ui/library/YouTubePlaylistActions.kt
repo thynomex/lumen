@@ -87,7 +87,11 @@ internal fun AddToYouTubePlaylist(songs: List<SongItem>, initialName: String = "
                         list.isFailure -> Text("Couldn't load your playlists.")
                         list.getOrThrow().isEmpty() -> Text("No playlists yet")
                         else -> LazyColumn(Modifier.heightIn(max = 280.dp)) {
-                            items(list.getOrThrow().distinctBy { it.playlistId }) { playlist ->
+                            items(
+                                items = list.getOrThrow().distinctBy { it.playlistId },
+                                key = { it.playlistId },
+                                contentType = { "yt_playlist" }
+                            ) { playlist ->
                                 TextButton(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = { submit(playlist) }) { Text(playlist.title) }
                             }
                         }
@@ -128,7 +132,11 @@ internal fun EditYouTubePlaylist(page: PlaylistPage, onRefresh: () -> Unit, onDe
             Column {
                 OutlinedTextField(name, { name = it }, singleLine = true, label = { Text("Name") })
                 LazyColumn(Modifier.heightIn(max = 280.dp)) {
-                    items(page.songs.size) { index ->
+                    items(
+                        count = page.songs.size,
+                        key = { index -> "${page.songs[index].setVideoId ?: page.songs[index].videoId}-$index" },
+                        contentType = { "yt_playlist_song" }
+                    ) { index ->
                         val song = page.songs[index]
                         Column {
                             Text(song.title)

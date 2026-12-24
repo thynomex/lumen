@@ -3,7 +3,6 @@
 package com.lumen.audio.ui.explore
  
 import com.lumen.audio.model.ArtistCredit
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,8 +27,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -780,7 +781,10 @@ fun HomeSectionRow(
 
             // 2. YOUR DAILY DISCOVER â€” Large Immersive Cards
             HomeSectionLayout.DISCOVER -> {
+                val prefetch = remember { LazyListPrefetchStrategy(nestedPrefetchItemCount = 3) }
+                val rowState = rememberLazyListState(prefetchStrategy = prefetch)
                 LazyRow(
+                    state = rowState,
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
@@ -885,7 +889,10 @@ fun HomeSectionRow(
 
             // 3. FROM THE COMMUNITY â€” Nested Card with Song Preview
             HomeSectionLayout.COMMUNITY -> {
+                val prefetch = remember { LazyListPrefetchStrategy(nestedPrefetchItemCount = 3) }
+                val rowState = rememberLazyListState(prefetchStrategy = prefetch)
                 LazyRow(
+                    state = rowState,
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
@@ -1049,11 +1056,18 @@ fun HomeSectionRow(
             else -> {
                 if (hasSongsOnly) {
                     val chunkedSongs = remember(section) { section.items.filterIsInstance<SearchItem.Song>().chunked(4) }
+                    val prefetch = remember { LazyListPrefetchStrategy(nestedPrefetchItemCount = 2) }
+                    val rowState = rememberLazyListState(prefetchStrategy = prefetch)
                     LazyRow(
+                        state = rowState,
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        itemsIndexed(items = chunkedSongs, key = { idx, _ -> "song-col-$idx-${section.title}" }) { _, songChunk ->
+                        itemsIndexed(
+                            items = chunkedSongs,
+                            key = { idx, _ -> "song-col-$idx-${section.title}" },
+                            contentType = { _, _ -> "song_column" }
+                        ) { _, songChunk ->
                             Column(modifier = Modifier.width(320.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 songChunk.forEach { item ->
                                     HomeSongListItem(
@@ -1068,7 +1082,10 @@ fun HomeSectionRow(
                         }
                     }
                 } else {
+                    val prefetch = remember { LazyListPrefetchStrategy(nestedPrefetchItemCount = 3) }
+                    val rowState = rememberLazyListState(prefetchStrategy = prefetch)
                     LazyRow(
+                        state = rowState,
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -1082,7 +1099,8 @@ fun HomeSectionRow(
                                     is SearchItem.Playlist -> "carousel-playlist-${item.playlist.playlistId}-${section.title}"
                                 }
                                 "$index-$baseKey"
-                            }
+                            },
+                            contentType = { _, item -> item::class.simpleName }
                         ) { _, item ->
                             HomeCarouselItem(
                                 item = item,
@@ -1289,17 +1307,8 @@ private fun HomeSongRow(
 }
 
 @Composable
-internal fun rememberExploreArtRequest(url: String?, sizePx: Int): ImageRequest {
-    val context = LocalContext.current
-    return remember(context, url, sizePx) {
-        ImageRequest.Builder(context)
-            .data(url)
-            .size(sizePx)
-            .allowRgb565(true)
-            .crossfade(false)
-            .build()
-    }
-}
+internal fun rememberExploreArtRequest(url: String?, sizePx: Int): ImageRequest =
+    com.lumen.audio.ui.rememberArtworkRequest(model = url, sizePx = sizePx)
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable

@@ -4,7 +4,13 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "pending_scrobbles", indices = [Index(value = ["timestampSec"], name = "index_pending_scrobbles_timestampSec")])
+@Entity(
+    tableName = "pending_scrobbles",
+    indices = [
+        Index(value = ["timestampSec"], name = "index_pending_scrobbles_timestampSec"),
+        Index(value = ["attemptCount"])
+    ]
+)
 data class PendingScrobbleEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val artist: String,

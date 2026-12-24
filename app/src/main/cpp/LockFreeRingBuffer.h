@@ -18,9 +18,19 @@
  */
 class LockFreeRingBuffer {
 public:
+    static constexpr size_t nextPowerOfTwo(size_t value) noexcept {
+        if (value <= 1) return 1;
+        size_t p = 1;
+        while (p < value && p < (size_t(1) << (sizeof(size_t) * 8 - 1))) {
+            p <<= 1;
+        }
+        return p;
+    }
+
     explicit LockFreeRingBuffer(size_t capacityBytes)
-        : mCapacity(capacityBytes),
-          mBuffer(capacityBytes, 0),
+        : mCapacity(nextPowerOfTwo(capacityBytes)),
+          mMask(mCapacity - 1),
+          mBuffer(mCapacity, 0),
           mReadIndex(0),
           mWriteIndex(0) {}
 
@@ -44,7 +54,7 @@ public:
 
         if (__builtin_expect(toWrite == 0, 0)) return 0;
 
-        const size_t writePos = static_cast<size_t>(currentWrite % mCapacity);
+        const size_t writePos = static_cast<size_t>(currentWrite) & mMask;
         const size_t firstChunk = std::min(toWrite, mCapacity - writePos);
         std::memcpy(&mBuffer[writePos], data, firstChunk);
 
@@ -71,7 +81,7 @@ public:
 
         if (__builtin_expect(toRead == 0, 0)) return 0;
 
-        const size_t readPos = static_cast<size_t>(currentRead % mCapacity);
+        const size_t readPos = static_cast<size_t>(currentRead) & mMask;
         const size_t firstChunk = std::min(toRead, mCapacity - readPos);
         std::memcpy(destination, &mBuffer[readPos], firstChunk);
 
@@ -124,6 +134,7 @@ public:
 
 private:
     const size_t mCapacity;
+    const size_t mMask;
     std::vector<uint8_t> mBuffer;
 
     // Cache-line isolation (64 bytes) prevents multi-core cache invalidation thrashing;

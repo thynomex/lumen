@@ -33,7 +33,7 @@ class SpotifyDiskCache(
     private val keyLocks = Array(16) { Mutex() }
     private val pruneLock = Mutex()
     private val writesSincePrune = java.util.concurrent.atomic.AtomicInteger(0)
-    private val gson = Gson()
+    private val gson = com.lumen.audio.util.SharedJson.gson
 
     private fun lockFor(key: String): Mutex = keyLocks[(key.hashCode() and Int.MAX_VALUE) % keyLocks.size]
 

@@ -6,9 +6,8 @@
 
 #define LOG_TAG "LumenOboe"
 
-// Ring buffer capacity: 500ms of audio at maximum resolution (384kHz, 32-bit float/int, stereo)
-// 384000 samples/sec * 8 bytes/frame * 0.5s = ~1,536,000 bytes
-static constexpr size_t DEFAULT_RING_BUFFER_CAPACITY = 1536000;
+// Ring buffer capacity: power-of-2 (2 MiB) for branchless bitmask indexing on the SCHED_FIFO callback thread.
+static constexpr size_t DEFAULT_RING_BUFFER_CAPACITY = 2097152;
 
 OboeStreamEngine::OboeStreamEngine()
     : mRingBuffer(std::make_unique<LockFreeRingBuffer>(DEFAULT_RING_BUFFER_CAPACITY)) {}
@@ -161,12 +160,13 @@ bool OboeStreamEngine::openStream(int32_t deviceId, int32_t sampleRate, int32_t 
     mSampleRate = mStream->getSampleRate();
     mLastOpenResult = result;
 
-    // Size ring proportionally (~500ms of opened stream format) so 44.1 kHz doesn't over-buffer ~8.7s
-    const size_t targetRingBytes = std::clamp<size_t>(
+    // Size ring proportionally (~500ms of opened stream format) rounded to a power of 2 for bitmask indexing.
+    const size_t desiredRingBytes = std::clamp<size_t>(
         (static_cast<size_t>(mSampleRate) * mBytesPerFrame) / 2,
         65536ULL,
         DEFAULT_RING_BUFFER_CAPACITY
     );
+    const size_t targetRingBytes = LockFreeRingBuffer::nextPowerOfTwo(desiredRingBytes);
     if (!mRingBuffer || mRingBuffer->capacity() != targetRingBytes) {
         mRingBuffer = std::make_unique<LockFreeRingBuffer>(targetRingBytes);
     } else {

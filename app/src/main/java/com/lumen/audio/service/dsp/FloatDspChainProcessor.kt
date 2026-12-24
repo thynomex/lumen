@@ -28,9 +28,47 @@ class FloatDspChainProcessor : BaseAudioProcessor() {
     private val orbit = Realtime8DStage()
     private val reverb = MultiSpaceReverbStage()
     private var stageRate = 0
+    private var kotlinStageRate = 0
     private var stagedParameters: Prepared? = null
     private var wetMix = 0f
     private var mixStep = 0f
+    private var nativeHandle = 0L
+
+    private fun ensureKotlinStagesConfigured(rate: Int) {
+        if (kotlinStageRate != rate) {
+            binaural.configure(rate)
+            orbit.configure(rate)
+            reverb.configure(rate)
+            equalizer.reset(rate)
+            kotlinStageRate = rate
+        }
+    }
+
+    private fun ensureNativeEngine(rate: Int): Long {
+        if (!NativeFloatDsp.isAvailable) return 0L
+        val current = nativeHandle
+        if (current == 0L) {
+            nativeHandle = NativeFloatDsp.nativeCreate(rate)
+        } else if (stageRate != rate) {
+            NativeFloatDsp.nativeConfigure(current, rate)
+        } else {
+            NativeFloatDsp.nativeReset(current)
+        }
+        return nativeHandle
+    }
+
+    private fun releaseNativeEngine() {
+        val handle = nativeHandle
+        if (handle != 0L) {
+            nativeHandle = 0L
+            NativeFloatDsp.nativeDestroy(handle)
+        }
+    }
+
+    @Suppress("ProtectedInFinal", "DEPRECATION")
+    protected fun finalize() {
+        releaseNativeEngine()
+    }
 
     val config: DspConfig get() = parameters.config
     val processingRequested: Boolean get() = parameters.config.processingRequested
@@ -67,17 +105,29 @@ class FloatDspChainProcessor : BaseAudioProcessor() {
             }
             stagedParameters = null
         }
-        if (stageRate != rate) {
-            binaural.configure(rate)
-            orbit.configure(rate)
-            reverb.configure(rate)
+        if (NativeFloatDsp.isAvailable) {
+            ensureNativeEngine(rate)
             stageRate = rate
+            if (kotlinStageRate == rate) {
+                binaural.reset()
+                orbit.reset()
+                reverb.reset()
+                equalizer.reset(rate)
+            }
         } else {
-            binaural.reset()
-            orbit.reset()
-            reverb.reset()
+            if (kotlinStageRate != rate) {
+                binaural.configure(rate)
+                orbit.configure(rate)
+                reverb.configure(rate)
+                kotlinStageRate = rate
+            } else {
+                binaural.reset()
+                orbit.reset()
+                reverb.reset()
+            }
+            equalizer.reset(rate)
+            stageRate = rate
         }
-        equalizer.reset(rate)
         applied = null
         wetMix = 0f
         stagedParameters = null
@@ -87,6 +137,8 @@ class FloatDspChainProcessor : BaseAudioProcessor() {
     override fun onReset() {
         applied = null
         wetMix = 0f
+        releaseNativeEngine()
+        stageRate = 0
         binaural.reset()
         orbit.reset()
         reverb.reset()
@@ -104,6 +156,54 @@ class FloatDspChainProcessor : BaseAudioProcessor() {
             return
         }
         val output = replaceOutputBuffer(byteCount)
+        val handle = nativeHandle
+        if (handle != 0L && inputBuffer.isDirect && output.isDirect) {
+            if (snapshot !== applied && snapshot.rate == stageRate) {
+                val cfg = snapshot.config
+                NativeFloatDsp.nativeUpdate(
+                    handle = handle,
+                    eqCoeffs = snapshot.coefficients,
+                    eqActiveMask = snapshot.mask,
+                    eqPreamp = snapshot.preamp,
+                    binauralEnabled = cfg.binaural.enabled,
+                    binauralStrength = cfg.binaural.strength,
+                    binauralRoomSize = cfg.binaural.roomSize,
+                    binauralCrossfeed = cfg.binaural.crossfeedEnabled,
+                    orbitEnabled = cfg.realtime8D.enabled,
+                    orbitDepth = cfg.realtime8D.depth,
+                    orbitReverbWet = cfg.realtime8D.reverbWet,
+                    orbitStepSine = snapshot.stepSine,
+                    orbitStepCosine = snapshot.stepCosine,
+                    reverbEnabled = cfg.reverb.active,
+                    reverbWet = cfg.reverb.wet,
+                    reverbRoomSize = cfg.reverb.space.roomSize,
+                    reverbDamping = cfg.reverb.space.damping,
+                    reverbWidth = cfg.reverb.space.width,
+                    reverbDecay = cfg.reverb.decay,
+                    processingRequested = cfg.processingRequested
+                )
+                applied = snapshot
+            }
+            val startPos = inputBuffer.position()
+            val frameCount = byteCount / bytesPerFrame
+            if (NativeFloatDsp.nativeProcessDirect(
+                    handle = handle,
+                    inputBuffer = inputBuffer,
+                    inputOffsetBytes = startPos,
+                    outputBuffer = output,
+                    outputOffsetBytes = 0,
+                    frameCount = frameCount,
+                    isFloat = floating
+                )
+            ) {
+                inputBuffer.position(startPos + byteCount)
+                output.position(byteCount)
+                output.flip()
+                return
+            }
+        }
+
+        if (stageRate > 0) ensureKotlinStagesConfigured(stageRate)
         if (snapshot !== applied && snapshot.rate == stageRate) {
             equalizer.update(snapshot.coefficients, snapshot.mask, snapshot.preamp)
             binaural.update(snapshot.config.binaural)

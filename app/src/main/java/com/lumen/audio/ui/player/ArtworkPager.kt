@@ -165,6 +165,7 @@ private fun ArtworkImage(song: SongItem, context: Context, active: Boolean, capt
     val artwork = remember(context, song.getArtworkCacheKey()) {
         ImageRequest.Builder(context)
             .data(song.getArtworkModel())
+            .allowRgb565(false)
             .crossfade(false)
             .precision(coil.size.Precision.EXACT)
             .build()

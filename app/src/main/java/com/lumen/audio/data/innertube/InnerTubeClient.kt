@@ -29,7 +29,7 @@ object InnerTubeClient {
     private const val JSON_MEDIA_TYPE = "application/json; charset=utf-8"
 
 
-    private val gson = Gson()
+    private val gson = com.lumen.audio.util.SharedJson.gson
 
     val httpClient: OkHttpClient
         get() = SharedHttpClients.api

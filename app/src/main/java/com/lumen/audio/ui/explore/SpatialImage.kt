@@ -289,7 +289,20 @@ fun SpatialImage(
 ) {
     val context = LocalContext.current.applicationContext
     val optimizedModel = remember(model, size, aspectRatio) {
-        if (model is String) model.resizeCDN(size.pxSize, aspectRatio) else model
+        when (model) {
+            is String -> model.resizeCDN(size.pxSize, aspectRatio)
+            is android.net.Uri -> {
+                val scheme = model.scheme
+                if (scheme.equals("http", ignoreCase = true) || scheme.equals("https", ignoreCase = true)) {
+                    val raw = model.toString()
+                    val resized = raw.resizeCDN(size.pxSize, aspectRatio)
+                    if (resized === raw) model else android.net.Uri.parse(resized)
+                } else {
+                    model
+                }
+            }
+            else -> model
+        }
     }
 
     val imageRequest = remember(optimizedModel, size, aspectRatio, crossfade, allowHardware, context) {

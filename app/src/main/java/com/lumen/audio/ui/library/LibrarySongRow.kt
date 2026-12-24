@@ -109,16 +109,15 @@ internal fun LibrarySongRow(
     val contentColor = if (isPlaying) colors.onPrimaryContainer else colors.onSurface
     val supportingColor = if (isPlaying) contentColor.copy(alpha = .8f) else colors.onSurfaceVariant
     val accent = if (isPlaying) colors.onPrimaryContainer else colors.primary
-    val context = LocalContext.current
     val density = LocalDensity.current
     val artSizePx = with(density) { 54.dp.toPx().roundToInt().coerceAtLeast(1) }
     // SongItem equality is ID-only, so the caller passes stable metadata values for invalidation.
-    val artwork = song.getArtworkModel()
-    val art = remember(context, metadata.artworkKey, artSizePx) {
-        ImageRequest.Builder(context).data(artwork)
-            .size(artSizePx)
-            .crossfade(false).build()
-    }
+    val artwork = song.getArtworkModel(artSizePx)
+    val art = com.lumen.audio.ui.rememberArtworkRequest(
+        model = artwork,
+        sizePx = artSizePx,
+        cacheKey = metadata.artworkKey
+    )
     var offset by remember { mutableFloatStateOf(0f) }
     // A provider retains the latest object even when its ID-only equality matches old metadata.
     val currentSong by rememberUpdatedState({ song })

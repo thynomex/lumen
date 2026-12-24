@@ -23,7 +23,7 @@ internal class LyricsDiskLruCache(
         @field:SerializedName("negativeUntil") val negativeUntil: Long = 0L
     )
 
-    private val gson = Gson()
+    private val gson = com.lumen.audio.util.SharedJson.gson
     private var initialized = false
     private var lastAccess = 0L
     private val entrySizes = LinkedHashMap<String, Long>()

@@ -156,7 +156,8 @@ fun AlbumDetailView(
         }
         itemsIndexed(
             items = albumPage.songs,
-            key = { index, song -> "album-song-${song.videoId}-$index" }
+            key = { index, song -> "album-song-${song.videoId}-$index" },
+            contentType = { _, _ -> "album_song" }
         ) { index, song ->
             SearchResultItem(
                 item = SearchItem.Song(song),
@@ -267,7 +268,8 @@ fun PlaylistDetailView(
         }
         itemsIndexed(
             items = playlistPage.songs,
-            key = { index, song -> "playlist-song-${song.videoId}-$index" }
+            key = { index, song -> "playlist-song-${song.videoId}-$index" },
+            contentType = { _, _ -> "playlist_song" }
         ) { index, song ->
             Row(
                 modifier = Modifier.fillMaxWidth().padding(start = 12.dp),
@@ -641,7 +643,7 @@ fun AdaptiveDetailContainer(
             // Ambient glass backdrop in landscape mode
             if (!thumbnailUrl.isNullOrBlank()) {
                 AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current).data(thumbnailUrl).size(128).build(),
+                    model = com.lumen.audio.ui.rememberArtworkRequest(thumbnailUrl, 128),
                     contentDescription = null,
                     modifier = Modifier
                         .fillMaxSize()
@@ -770,10 +772,7 @@ fun AdaptiveDetailContainer(
         Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             // Ambient dynamic blurred background art
             if (!thumbnailUrl.isNullOrBlank()) {
-                val context = LocalContext.current
-                val ambientArtRequest = remember(context, thumbnailUrl) {
-                    ImageRequest.Builder(context).data(thumbnailUrl).size(128).build()
-                }
+                val ambientArtRequest = com.lumen.audio.ui.rememberArtworkRequest(thumbnailUrl, 128)
                 AsyncImage(
                     model = ambientArtRequest,
                     contentDescription = null,
@@ -931,7 +930,7 @@ private fun ArtistTopSongRow(
     ) {
         Box(modifier = Modifier.size(56.dp)) {
             AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current).data(song.thumbnailUrl).crossfade(false).build(),
+                model = com.lumen.audio.ui.rememberArtworkRequest(song.thumbnailUrl, 224),
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(6.dp)),
                 contentScale = ContentScale.Crop
@@ -1177,7 +1176,8 @@ fun SectionDetailView(
             }
             itemsIndexed(
                 items = songs,
-                key = { index, song -> "section-song-${song.videoId}-$index" }
+                key = { index, song -> "section-song-${song.videoId}-$index" },
+                contentType = { _, _ -> "section_song" }
             ) { index, song ->
                 SearchResultItem(
                     item = SearchItem.Song(song),
@@ -1197,6 +1197,9 @@ fun SectionDetailView(
             null -> null
         }
 
+        val columns = if (isLandscape) 4 else 2
+        val chunked = remember(section.items, columns) { section.items.chunked(columns) }
+
         AdaptiveDetailContainer(
             isLandscape = isLandscape,
             thumbnailUrl = firstItemThumb,
@@ -1213,10 +1216,11 @@ fun SectionDetailView(
                 )
             }
 
-            val columns = if (isLandscape) 4 else 2
-            val chunked = section.items.chunked(columns)
-
-            itemsIndexed(chunked) { _, rowItems ->
+            itemsIndexed(
+                items = chunked,
+                key = { idx, _ -> "section-grid-row-$idx" },
+                contentType = { _, _ -> "section_grid_row" }
+            ) { _, rowItems ->
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp)

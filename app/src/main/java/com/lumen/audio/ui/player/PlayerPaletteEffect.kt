@@ -113,86 +113,85 @@ fun PlayerPaletteEffect(
                 }
             }
 
-            // 3. Fallback: track album artwork
+            // 3. Fallback: track album artwork (keyed LocalArtworkSource or 256px CDN bucket)
             if (extractedBitmap == null && song != null) {
-                val artworkData: Any? = song.getAlbumArtUri()
-                    ?: song.thumbnailUrl
-                    ?: song.videoId?.let { "https://img.youtube.com/vi/$it/hqdefault.jpg" }
-                if (artworkData != null) {
-                    try {
-                        val loader = context.imageLoader
-                        val request = ImageRequest.Builder(context)
-                            .data(artworkData)
-                            .size(160, 160)
-                            .allowHardware(false)
-                            .build()
-                        val result = loader.execute(request)
-                        extractedBitmap = (result.drawable as? BitmapDrawable)?.bitmap
-                            ?: result.drawable?.toBitmap()
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Failed to load song artwork: ${e.message}")
-                    }
+                val artworkData: Any = song.getArtworkModel(maxSizePx = 256)
+                try {
+                    val loader = context.imageLoader
+                    val request = ImageRequest.Builder(context.applicationContext)
+                        .data(artworkData)
+                        .size(112)
+                        .allowHardware(false)
+                        .allowRgb565(false)
+                        .build()
+                    val result = loader.execute(request)
+                    extractedBitmap = (result.drawable as? BitmapDrawable)?.bitmap
+                        ?: result.drawable?.toBitmap()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to load song artwork: ${e.message}")
                 }
             }
 
             if (extractedBitmap != null) {
                 try {
-                    val palette = Palette.from(extractedBitmap)
-                        .maximumColorCount(24)
-                        .resizeBitmapArea(128 * 128)
-                        .generate()
+                    val extracted = withContext(Dispatchers.Default) {
+                        val palette = Palette.from(extractedBitmap)
+                            .maximumColorCount(24)
+                            .resizeBitmapArea(112 * 112)
+                            .generate()
 
-                    val dominantInt = palette.getDominantColor(0xFF141218.toInt())
+                        val dominantInt = palette.getDominantColor(0xFF141218.toInt())
 
-                    // Vibrant color: prefer vibrant or light vibrant
-                    val vibrantInt = palette.vibrantSwatch?.rgb
-                        ?: palette.lightVibrantSwatch?.rgb
-                        ?: palette.getVibrantColor(palette.getDominantColor(0xFF8338EC.toInt()))
+                        // Vibrant color: prefer vibrant or light vibrant
+                        val vibrantInt = palette.vibrantSwatch?.rgb
+                            ?: palette.lightVibrantSwatch?.rgb
+                            ?: palette.getVibrantColor(palette.getDominantColor(0xFF8338EC.toInt()))
 
-                    // Dark Vibrant color: rich, saturated dark tone
-                    val darkVibrantInt = palette.darkVibrantSwatch?.rgb
-                        ?: palette.vibrantSwatch?.rgb?.let { rgb ->
-                            val hsl = FloatArray(3)
-                            ColorUtils.colorToHSL(rgb, hsl)
-                            hsl[2] = (hsl[2] * 0.45f).coerceIn(0.12f, 0.32f)
-                            ColorUtils.HSLToColor(hsl)
-                        }
-                        ?: palette.getDarkVibrantColor(dominantInt)
+                        // Dark Vibrant color: rich, saturated dark tone
+                        val darkVibrantInt = palette.darkVibrantSwatch?.rgb
+                            ?: palette.vibrantSwatch?.rgb?.let { rgb ->
+                                val hsl = FloatArray(3)
+                                ColorUtils.colorToHSL(rgb, hsl)
+                                hsl[2] = (hsl[2] * 0.45f).coerceIn(0.12f, 0.32f)
+                                ColorUtils.HSLToColor(hsl)
+                            }
+                            ?: palette.getDarkVibrantColor(dominantInt)
 
-                    // Dark Muted color
-                    val darkMutedInt = palette.darkMutedSwatch?.rgb
-                        ?: palette.mutedSwatch?.rgb
-                        ?: dominantInt
+                        // Dark Muted color
+                        val darkMutedInt = palette.darkMutedSwatch?.rgb
+                            ?: palette.mutedSwatch?.rgb
+                            ?: dominantInt
 
-                    val vibrantColor = Color(vibrantInt)
-                    val darkVibrantColor = Color(darkVibrantInt)
-                    val darkMutedColor = Color(darkMutedInt)
-                    val topLum = PlayerColorExtractor.sampleRegionLuminance(extractedBitmap, 0f, 0f, 1f, 0.18f)
-                    val topLeftLum = PlayerColorExtractor.sampleRegionLuminance(extractedBitmap, 0f, 0f, 0.35f, 0.18f)
-                    val lowerStats = PlayerColorExtractor.sampleRegionStats(extractedBitmap, 0f, 0.58f, 1f, 1f)
+                        val vibrantColor = Color(vibrantInt)
+                        val darkVibrantColor = Color(darkVibrantInt)
+                        val darkMutedColor = Color(darkMutedInt)
+                        val topLum = PlayerColorExtractor.sampleRegionLuminance(extractedBitmap, 0f, 0f, 1f, 0.18f)
+                        val topLeftLum = PlayerColorExtractor.sampleRegionLuminance(extractedBitmap, 0f, 0f, 0.35f, 0.18f)
+                        val lowerStats = PlayerColorExtractor.sampleRegionStats(extractedBitmap, 0f, 0.58f, 1f, 1f)
 
-                    val extracted = ExtractedPaletteColors(
-                        dominant = Color(dominantInt),
-                        vibrant = vibrantColor,
-                        darkMuted = darkMutedColor,
-                        lightVibrant = Color(palette.getLightVibrantColor(vibrantInt)),
-                        accent = vibrantColor,
-                        darkVibrant = darkVibrantColor,
-                        topRegionLuminance = topLum,
-                        topLeftLuminance = topLeftLum,
-                        lowerRegionLuminance = lowerStats.luminance,
-                        lowerRegionColor = lowerStats.averageColor
-                    )
+                        ExtractedPaletteColors(
+                            dominant = Color(dominantInt),
+                            vibrant = vibrantColor,
+                            darkMuted = darkMutedColor,
+                            lightVibrant = Color(palette.getLightVibrantColor(vibrantInt)),
+                            accent = vibrantColor,
+                            darkVibrant = darkVibrantColor,
+                            topRegionLuminance = topLum,
+                            topLeftLuminance = topLeftLum,
+                            lowerRegionLuminance = lowerStats.luminance,
+                            lowerRegionColor = lowerStats.averageColor
+                        )
+                    }
                     PlayerColorExtractor.putInCache(cacheKey, extracted)
 
                     withContext(Dispatchers.Main) {
-                        PlayerPaletteState.vibrantColor.value = vibrantColor
-                        PlayerPaletteState.darkVibrantColor.value = darkVibrantColor
-                        PlayerPaletteState.darkMutedColor.value = darkMutedColor
-                        PlayerPaletteState.topRegionLuminance.floatValue = topLum
-                        PlayerPaletteState.topLeftLuminance.floatValue = topLeftLum
-                        PlayerPaletteState.lowerRegionLuminance.floatValue = lowerStats.luminance
-                        PlayerPaletteState.lowerRegionColor.value = lowerStats.averageColor
+                        PlayerPaletteState.vibrantColor.value = extracted.vibrant
+                        PlayerPaletteState.darkVibrantColor.value = extracted.darkVibrant
+                        PlayerPaletteState.darkMutedColor.value = extracted.darkMuted
+                        PlayerPaletteState.topRegionLuminance.floatValue = extracted.topRegionLuminance
+                        PlayerPaletteState.topLeftLuminance.floatValue = extracted.topLeftLuminance
+                        PlayerPaletteState.lowerRegionLuminance.floatValue = extracted.lowerRegionLuminance
+                        PlayerPaletteState.lowerRegionColor.value = extracted.lowerRegionColor
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "Palette generation failed: ${e.message}")

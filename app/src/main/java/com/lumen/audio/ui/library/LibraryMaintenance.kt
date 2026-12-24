@@ -84,6 +84,7 @@ internal enum class LibraryCache(val label: String, val directories: Set<String>
         when (this) {
             AUDIO -> AudioPlaybackService.getCache(context).let { cache -> cache.keys.toList().forEach(cache::removeResource) }
             IMAGES -> {
+                com.lumen.audio.util.LocalArtwork.clearCaches(context)
                 context.imageLoader.memoryCache?.clear()
                 context.imageLoader.diskCache?.clear()
             }

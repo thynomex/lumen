@@ -68,17 +68,23 @@ object LoudnessAnalyzer {
             val skipIntervalUs = 500_000L // 0.5 sec
             var nextSampleTimeUs = 0L
 
+            var lastSeekTargetUs = -1L
+
             while (!isEOS) {
                 if (Thread.currentThread().isInterrupted) return null
+                // Seek to the next sampling point before dequeueing an input buffer and flush stale decoder state.
+                val currentSampleTime = extractor.sampleTime
+                if (currentSampleTime > 0 && currentSampleTime < nextSampleTimeUs && nextSampleTimeUs != lastSeekTargetUs) {
+                    lastSeekTargetUs = nextSampleTimeUs
+                    extractor.seekTo(nextSampleTimeUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                    if (extractor.sampleTime > currentSampleTime) {
+                        codec.flush()
+                    }
+                }
                 val inputBufferId = codec.dequeueInputBuffer(TIMEOUT_US)
                 if (inputBufferId >= 0) {
                     val inputBuffer = codec.getInputBuffer(inputBufferId)
                     if (inputBuffer != null) {
-                        // Seek to the next sampling point for faster analysis
-                        if (extractor.sampleTime > 0 && extractor.sampleTime < nextSampleTimeUs) {
-                            extractor.seekTo(nextSampleTimeUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
-                        }
-
                         val sampleSize = extractor.readSampleData(inputBuffer, 0)
                         if (sampleSize < 0) {
                             codec.queueInputBuffer(inputBufferId, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)

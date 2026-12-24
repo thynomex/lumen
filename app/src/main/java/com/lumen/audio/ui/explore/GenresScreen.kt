@@ -453,7 +453,11 @@ internal fun GenresScreen(
                                     contentPadding = PaddingValues(horizontal = 20.dp),
                                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                                 ) {
-                                    items(section.items) { entry ->
+                                    items(
+                                        items = section.items,
+                                        key = { entry -> "sec-card-$sIdx-${entry.displayTitle()}-${entry.hashCode()}" },
+                                        contentType = { entry -> entry::class.simpleName }
+                                    ) { entry ->
                                         Column(
                                             modifier = Modifier
                                                 .width(156.dp)
@@ -461,7 +465,7 @@ internal fun GenresScreen(
                                             verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             AsyncImage(
-                                                model = entry.thumbnailUrlOrNull(),
+                                                model = com.lumen.audio.ui.rememberArtworkRequest(entry.thumbnailUrlOrNull(), 360),
                                                 contentDescription = null,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier

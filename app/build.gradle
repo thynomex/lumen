@@ -15,13 +15,26 @@ def generateComposeStabilityConfig = tasks.register('generateComposeStabilityCon
     doLast {
         def configFile = composeStabilityConfig.get().asFile
         configFile.parentFile.mkdirs()
-        configFile.text = """// Immutable Innertube value objects passed through Compose UI.
+        configFile.text = '''// Immutable Innertube, Spotify, and artwork value objects passed through Compose UI.
 com.lumen.audio.data.innertube.OnlineSong
+com.lumen.audio.data.innertube.OnlineAlbum
 com.lumen.audio.data.innertube.OnlineArtist
 com.lumen.audio.data.innertube.OnlineArtistRef
 com.lumen.audio.data.innertube.OnlinePlaylist
 com.lumen.audio.data.innertube.PlayerArtistSource
-"""
+com.lumen.audio.data.innertube.SearchItem
+com.lumen.audio.data.innertube.SearchItem.*
+com.lumen.audio.data.innertube.HomeSection
+com.lumen.audio.data.innertube.AlbumPage
+com.lumen.audio.data.innertube.ArtistPage
+com.lumen.audio.data.innertube.PlaylistPage
+com.lumen.audio.data.innertube.SearchFilter
+com.lumen.audio.data.spotify.SpotifyTrack
+com.lumen.audio.data.spotify.SpotifyPlaylist
+com.lumen.audio.data.spotify.SpotifyHomeSection
+com.lumen.audio.data.spotify.SpotifyProfile
+com.lumen.audio.util.LocalArtworkSource
+'''
     }
 }
 

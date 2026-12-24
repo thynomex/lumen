@@ -183,7 +183,7 @@ internal class FileSearchResultStore(private val directory: File) : SearchResult
         private val generations = ConcurrentHashMap<String, AtomicReference<DirectoryGeneration>>()
         private val fileLock = Any()
         private val diskScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
-        private val gson = Gson()
+        private val gson = com.lumen.audio.util.SharedJson.gson
         private const val VERSION = 1
         private const val MAX_ITEMS = 100
         private const val MAX_ENTRY_BYTES = 256 * 1024

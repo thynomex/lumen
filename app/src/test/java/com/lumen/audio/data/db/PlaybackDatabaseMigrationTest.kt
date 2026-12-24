@@ -39,4 +39,25 @@ class PlaybackDatabaseMigrationTest {
         assertEquals("ALTER TABLE playlist_songs ADD COLUMN lufs REAL DEFAULT NULL", statements.first())
         assertTrue(statements.none { it.contains("DROP TABLE") || it.contains("DELETE FROM") })
     }
+
+    @Test fun versionSevenToEightCreatesLocalSongsTableAndIndexesNonDestructively() {
+        val migration = MusicDatabase.MIGRATION_7_8
+        assertEquals(7, migration.startVersion)
+        assertEquals(8, migration.endVersion)
+        val statements = captureMigration(migration::migrate)
+        assertEquals(8, statements.size)
+        assertTrue(statements[0].contains("CREATE TABLE IF NOT EXISTS `local_songs`"))
+        assertTrue(statements[0].contains("PRIMARY KEY(`mediaStoreId`)"))
+        val expectedIndexes = setOf(
+            "CREATE INDEX IF NOT EXISTS `index_local_songs_title` ON `local_songs` (`title`)",
+            "CREATE INDEX IF NOT EXISTS `index_local_songs_dateModified_fileSize` ON `local_songs` (`dateModified`, `fileSize`)",
+            "CREATE INDEX IF NOT EXISTS `index_history_events_hourOfDay` ON `history_events` (`hourOfDay`)",
+            "CREATE INDEX IF NOT EXISTS `index_history_events_songId_timestamp_duration` ON `history_events` (`songId`, `timestamp`, `duration`)",
+            "CREATE INDEX IF NOT EXISTS `index_playlist_songs_playlistId_songId` ON `playlist_songs` (`playlistId`, `songId`)",
+            "CREATE INDEX IF NOT EXISTS `index_playlists_createdAt` ON `playlists` (`createdAt`)",
+            "CREATE INDEX IF NOT EXISTS `index_pending_scrobbles_attemptCount` ON `pending_scrobbles` (`attemptCount`)"
+        )
+        assertEquals(expectedIndexes, statements.drop(1).toSet())
+        assertTrue(statements.none { it.contains("DROP") || it.contains("DELETE") })
+    }
 }

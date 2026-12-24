@@ -24,11 +24,12 @@ object OfflineLyricsStorage {
         @SerializedName("result") val result: LyricsResult,
         @SerializedName("lines") val lines: JsonArray
     )
-    private val gson = Gson()
+    private val gson = com.lumen.audio.util.SharedJson.gson
+    private val WHITESPACE_REGEX = Regex("\\s+")
     fun trackKey(videoId: String?, artist: String, title: String): String =
         videoId?.trim()?.takeIf { it.isNotEmpty() }?.let { "video:$it" }
             ?: listOf(artist, title).joinToString("|") {
-                Normalizer.normalize(it.trim().lowercase(Locale.ROOT), Normalizer.Form.NFC).replace(Regex("\\s+"), " ")
+                Normalizer.normalize(it.trim().lowercase(Locale.ROOT), Normalizer.Form.NFC).replace(WHITESPACE_REGEX, " ")
             }
     internal fun filename(trackKey: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(trackKey.toByteArray(Charsets.UTF_8))

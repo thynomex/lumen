@@ -15,6 +15,7 @@ add_subdirectory(oboe ./oboe-bin)
 add_library(lumen_audio SHARED
     OboeStreamEngine.cpp
     LumenOboeJni.cpp
+    FloatDspNative.cpp
 )
 
 target_include_directories(lumen_audio PRIVATE

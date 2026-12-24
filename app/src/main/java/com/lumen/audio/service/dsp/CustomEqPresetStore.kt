@@ -16,7 +16,7 @@ data class CustomEqPreset(
 /** All instances share a lock so a read/modify/write cannot lose another screen's edit. */
 class CustomEqPresetStore(private val preferences: SharedPreferences) {
     constructor(context: Context) : this(context.getSharedPreferences(DspPreferences.PREFS_NAME, Context.MODE_PRIVATE))
-    private val gson = Gson()
+    private val gson = com.lumen.audio.util.SharedJson.gson
 
     fun list(): List<CustomEqPreset> = synchronized(lock) { read() }
     fun save(preset: CustomEqPreset): Boolean = synchronized(lock) {

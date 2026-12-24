@@ -23,7 +23,7 @@ class SpotifyRepository(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val clock: () -> Long = System::currentTimeMillis,
 ) : SpotifyRepositorySource {
-    private val gson = Gson()
+    private val gson = com.lumen.audio.util.SharedJson.gson
     private data class RefreshResult(val entry: SpotifyCacheEntry, val decodedValue: Any?)
     private val inFlight = ConcurrentHashMap<String, Deferred<Result<RefreshResult>>>()
     private val writeMutex = Mutex()

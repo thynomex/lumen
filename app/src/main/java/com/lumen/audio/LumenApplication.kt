@@ -67,7 +67,7 @@ class LumenApplication : Application(), ImageLoaderFactory, Configuration.Provid
             }
             .crossfade(false)
             .allowHardware(true) // Offload rendering directly to GPU hardware buffers for zero UI thread lag
-            .allowRgb565(false) // Disable 16-bit compression to ensure pure ARGB_8888 color resolution on premium displays
+            .allowRgb565(true) // Halve bitmap memory for opaque thumbnails; hero views opt into ARGB_8888 explicitly
             .diskCachePolicy(CachePolicy.ENABLED)
             .memoryCachePolicy(CachePolicy.ENABLED)
             .networkCachePolicy(CachePolicy.ENABLED)

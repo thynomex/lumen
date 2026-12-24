@@ -48,7 +48,7 @@ class LastFmDiskCacheStorage(cacheDir: File) : LastFmCacheStorage {
     override fun clear() = file.delete()
 }
 
-class LastFmCache(private val storage: LastFmCacheStorage, private val gson: Gson = Gson()) {
+class LastFmCache(private val storage: LastFmCacheStorage, private val gson: Gson = com.lumen.audio.util.SharedJson.gson) {
     private var memory: LastFmCacheSnapshot? = null
     private var loaded = false
 

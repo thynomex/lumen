@@ -366,7 +366,11 @@ fun AccountSettingsSection(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        this.itemsIndexed(history) { index, song ->
+                        this.itemsIndexed(
+                            items = history,
+                            key = { index, song -> "acct-hist-${song.videoId}-$index" },
+                            contentType = { _, _ -> "history_card" }
+                        ) { index, song ->
                             Column(
                                 modifier = Modifier
                                     .width(140.dp)

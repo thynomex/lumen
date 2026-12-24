@@ -27,7 +27,7 @@ internal enum class BackupPart(val key: String, val label: String) {
 }
 
 internal object PortableBackup {
-    private val gson = Gson()
+    private val gson = SharedJson.gson
     private val restoreLock = Mutex()
     private val VIDEO_ID_REGEX = Regex("[A-Za-z0-9_-]{11}")
     data class Document(val json: JsonObject, val counts: Map<BackupPart, Int>)

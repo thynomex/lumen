@@ -340,10 +340,7 @@ fun LibraryScreen(
                             val userProfile by accountViewModel?.userProfile?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(null) }
                             if (userProfile?.avatarUrl != null) {
                                 AsyncImage(
-                                    model = ImageRequest.Builder(LocalContext.current)
-                                        .data(userProfile?.avatarUrl)
-                                        .crossfade(true)
-                                        .build(),
+                                    model = com.lumen.audio.ui.rememberArtworkRequest(userProfile?.avatarUrl, 128),
                                     contentDescription = "Account Settings",
                                     modifier = Modifier
                                         .size(32.dp)
@@ -791,7 +788,7 @@ private fun DeviceFilesContent(
             if (!isRefreshing) scanScope.launch {
                 isRefreshing = true
                 try {
-                    scanLocalFiles(context, viewModel)
+                    scanLocalFiles(context, viewModel, verifyMediaStore = true)
                 } finally {
                     isRefreshing = false
                 }
@@ -1084,15 +1081,7 @@ private fun UnifiedLibraryCard(item: UnifiedLibraryItem) {
             contentAlignment = Alignment.Center
         ) {
             if (item.thumbnailUrl?.isNotEmpty() == true) {
-                val context = LocalContext.current
-                val cardRequest = remember(context, item.thumbnailUrl) {
-                    ImageRequest.Builder(context)
-                        .data(item.thumbnailUrl)
-                        .size(384)
-                        .allowRgb565(true)
-                        .crossfade(false)
-                        .build()
-                }
+                val cardRequest = com.lumen.audio.ui.rememberArtworkRequest(item.thumbnailUrl, 384)
                 AsyncImage(
                     model = cardRequest,
                     contentDescription = null,
@@ -1468,7 +1457,11 @@ private fun LocalPlaylistDetailsBottomSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 24.dp)
                 ) {
-                    itemsIndexed(songs) { index, song ->
+                    itemsIndexed(
+                        items = songs,
+                        key = { index, song -> "pl-song-${song.id}-$index" },
+                        contentType = { _, _ -> "playlist_song" }
+                    ) { index, song ->
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
@@ -1485,14 +1478,12 @@ private fun LocalPlaylistDetailsBottomSheet(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 // Mini Thumbnail
-                                val artwork = song.getArtworkModel()
-                                val artRequest = remember(artContext, artwork, artSizePx) {
-                                    ImageRequest.Builder(artContext)
-                                        .data(artwork)
-                                        .size(artSizePx)
-                                        .crossfade(false)
-                                        .build()
-                                }
+                                val artwork = song.getArtworkModel(artSizePx)
+                                val artRequest = com.lumen.audio.ui.rememberArtworkRequest(
+                                    model = artwork,
+                                    sizePx = artSizePx,
+                                    cacheKey = song.getArtworkCacheKey()
+                                )
                                 Box(
                                     modifier = Modifier
                                         .size(48.dp)
@@ -1573,10 +1564,7 @@ private fun OnlinePlaylistCard(
             ) {
                 if (playlist.thumbnailUrl?.isNotEmpty() == true) {
                     AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current)
-                            .data(playlist.thumbnailUrl)
-                            .crossfade(false)
-                            .build(),
+                        model = com.lumen.audio.ui.rememberArtworkRequest(playlist.thumbnailUrl, 384),
                         contentDescription = null,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
@@ -1688,7 +1676,11 @@ private fun PodcastsTabContent(nestedScrollConnection: androidx.compose.ui.input
                     .weight(1f)
                     .nestedScroll(nestedScrollConnection)
             ) {
-                items(onlinePodcasts) { podcast ->
+                items(
+                    items = onlinePodcasts,
+                    key = { it.playlistId },
+                    contentType = { "online_podcast" }
+                ) { podcast ->
                     OnlinePlaylistCard(podcast, onClick = {
                         exploreViewModel?.cameFromLibrary = true
                         exploreViewModel?.loadPlaylist(podcast.playlistId)
@@ -1776,14 +1768,12 @@ private fun SongsTabContent(nestedScrollConnection: androidx.compose.ui.input.ne
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 itemsIndexed(visibleSongs, key = { index, song -> "${song.id}-$index" }, contentType = { _, _ -> "song" }) { index, song ->
-                    val artwork = song.getArtworkModel()
-                    val artRequest = remember(context, artwork, artSizePx) {
-                        ImageRequest.Builder(context)
-                            .data(artwork)
-                            .size(artSizePx)
-                            .crossfade(false)
-                            .build()
-                    }
+                    val artwork = song.getArtworkModel(artSizePx)
+                    val artRequest = com.lumen.audio.ui.rememberArtworkRequest(
+                        model = artwork,
+                        sizePx = artSizePx,
+                        cacheKey = song.getArtworkCacheKey()
+                    )
                     ListItem(
                         headlineContent = { Text(song.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         supportingContent = { Text(ArtistCredit.display(song.artist), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -1903,15 +1893,7 @@ private fun OnlineAlbumCard(
                     .weight(1f)
             ) {
                 if (album.thumbnailUrl?.isNotEmpty() == true) {
-                    val context = LocalContext.current
-                    val albumArtRequest = remember(context, album.thumbnailUrl) {
-                        ImageRequest.Builder(context)
-                            .data(album.thumbnailUrl)
-                            .size(384)
-                            .allowRgb565(true)
-                            .crossfade(false)
-                            .build()
-                    }
+                    val albumArtRequest = com.lumen.audio.ui.rememberArtworkRequest(album.thumbnailUrl, 384)
                     AsyncImage(
                         model = albumArtRequest,
                         contentDescription = null,
@@ -2040,15 +2022,7 @@ private fun OnlineArtistCard(
             contentAlignment = Alignment.Center
         ) {
             if (artist.thumbnailUrl?.isNotEmpty() == true) {
-                val context = LocalContext.current
-                val artistArtRequest = remember(context, artist.thumbnailUrl) {
-                    ImageRequest.Builder(context)
-                        .data(artist.thumbnailUrl)
-                        .size(320)
-                        .allowRgb565(true)
-                        .crossfade(false)
-                        .build()
-                }
+                val artistArtRequest = com.lumen.audio.ui.rememberArtworkRequest(artist.thumbnailUrl, 320)
                 AsyncImage(
                     model = artistArtRequest,
                     contentDescription = null,
@@ -2151,7 +2125,7 @@ private fun RecapTabContent(
         val rankedSongs = remember(data.topSongs) { data.topSongs.map { it.toSongItem() } }
 
         val heroSong = remember(data.topSongs) { data.topSongs.firstOrNull() }
-        val heroArtworkModel = rankedSongs.firstOrNull()?.getArtworkModel()
+        val heroArtworkModel = rankedSongs.firstOrNull()?.getArtworkModel(256)
         val heroCacheKey = remember(heroArtworkModel) { heroArtworkModel?.toString() }
         var topSongColor by remember(heroCacheKey) {
             mutableStateOf(heroCacheKey?.let(RecapHeroColorCache::get)?.let(::Color))
@@ -2160,10 +2134,11 @@ private fun RecapTabContent(
             if (heroArtworkModel != null && heroCacheKey != null && topSongColor == null) {
                 try {
                     val bitmap = withContext(Dispatchers.IO) {
-                        val request = ImageRequest.Builder(context)
+                        val request = ImageRequest.Builder(context.applicationContext)
                             .data(heroArtworkModel)
                             .size(112)
                             .allowHardware(false)
+                            .allowRgb565(false)
                             .build()
                         val result = context.imageLoader.execute(request)
                         ((result as? SuccessResult)?.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
@@ -2573,8 +2548,17 @@ private fun RecapTabContent(
 
             // Remaining Top Songs (Ranked List)
             if (data.topSongs.size > 1) {
-                itemsIndexed(data.topSongs.drop(1)) { index, song ->
-                    val rankedArtworkModel = rankedSongs.getOrNull(index + 1)?.getArtworkModel()
+                itemsIndexed(
+                    items = data.topSongs.drop(1),
+                    key = { index, song -> "recap-top-song-${song.songId}-$index" },
+                    contentType = { _, _ -> "recap_top_song" }
+                ) { index, song ->
+                    val rankedSong = rankedSongs.getOrNull(index + 1)
+                    val rankedArtworkRequest = com.lumen.audio.ui.rememberArtworkRequest(
+                        model = rankedSong?.getArtworkModel(162) ?: song.thumbnailUrl,
+                        sizePx = 162,
+                        cacheKey = rankedSong?.getArtworkCacheKey() ?: song.thumbnailUrl
+                    )
                     val rankedPlaceholder = painterResource(R.drawable.ic_music_note)
                     ListItem(
                         headlineContent = { Text(song.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -2588,7 +2572,7 @@ private fun RecapTabContent(
                                 contentAlignment = Alignment.Center
                             ) {
                                 AsyncImage(
-                                    model = rankedArtworkModel ?: song.thumbnailUrl,
+                                    model = rankedArtworkRequest,
                                     contentDescription = "Cover",
                                     placeholder = rankedPlaceholder,
                                     error = rankedPlaceholder,
@@ -2632,7 +2616,11 @@ private fun RecapTabContent(
                         contentPadding = PaddingValues(horizontal = 24.dp),
                         horizontalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        items(data.topArtists) { item ->
+                        items(
+                            items = data.topArtists,
+                            key = { "recap-top-artist-${it.artist}" },
+                            contentType = { "recap_top_artist" }
+                        ) { item ->
                             val imageUrl = viewModel.artistProfileMap[item.artist]
                             Column(
                                 modifier = Modifier
@@ -2684,11 +2672,64 @@ private fun RecapTabContent(
     }
 }
 
-// Background scanner helper
-internal suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedViewModel, force: Boolean = false): Boolean = localScanLock.withLock {
+// Background scanner helper backed by incremental Room index (local_songs)
+internal suspend fun scanLocalFiles(
+    context: Context,
+    viewModel: PlayerSharedViewModel,
+    force: Boolean = false,
+    verifyMediaStore: Boolean = false
+): Boolean = localScanLock.withLock {
     withContext(Dispatchers.IO) {
-        val songs = ArrayList<SongItem>()
         try {
+            val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+            val hiddenFoldersSetting = prefs.getString("hidden_folders", "") ?: ""
+            val hiddenFolders = hiddenFoldersSetting.split("||").filter { it.isNotEmpty() }
+            val ignoreShort = prefs.getBoolean("ignore_short_audio", false)
+            val minDurationMs = if (ignoreShort) prefs.getFloat("ignore_short_audio_duration", 30f).toLong() * 1000L else 0L
+            val stamp = mediaScanStamp(context, hiddenFoldersSetting, minDurationMs)
+            val previous = localScanCache[viewModel]
+            if (!force && !verifyMediaStore && stamp != null && previous?.stamp == stamp &&
+                previous.songs === viewModel.librarySourceSnapshot.value.songs
+            ) return@withContext true
+
+            val localSongDao = com.lumen.audio.data.db.MusicDatabase.getDatabase(context).localSongDao()
+            val cachedEntities = localSongDao.getAll()
+            val cachedById = if (cachedEntities.isEmpty()) {
+                emptyMap()
+            } else {
+                HashMap<Long, com.lumen.audio.data.db.LocalSongEntity>(cachedEntities.size * 2).apply {
+                    for (entity in cachedEntities) put(entity.mediaStoreId, entity)
+                }
+            }
+
+            // Instant cold render from Room before touching MediaStore.
+            var publishedCached: List<SongItem>? = null
+            if (cachedEntities.isNotEmpty() && hasAudioReadPermission(context)) {
+                val filteredCached = com.lumen.audio.data.library.LocalLibraryIndex.filterCached(
+                    cachedEntities, hiddenFolders, minDurationMs
+                )
+                if (viewModel.librarySourceSnapshot.value.songs.isEmpty() && filteredCached.isNotEmpty()) {
+                    withContext(Dispatchers.Main) { viewModel.setLocalSongs(filteredCached) }
+                    publishedCached = filteredCached
+                }
+                if (!force && !verifyMediaStore && stamp != null &&
+                    prefs.getString(PREF_LOCAL_SCAN_STAMP, null) == stamp.toPersistenceKey()
+                ) {
+                    val activeSongs = publishedCached ?: if (
+                        com.lumen.audio.data.library.LocalLibraryIndex.matchesDisplayed(
+                            viewModel.librarySourceSnapshot.value.songs, filteredCached
+                        )
+                    ) {
+                        viewModel.librarySourceSnapshot.value.songs
+                    } else {
+                        withContext(Dispatchers.Main) { viewModel.setLocalSongs(filteredCached) }
+                        filteredCached
+                    }
+                    localScanCache[viewModel] = LocalScanCacheEntry(stamp, activeSongs)
+                    return@withContext true
+                }
+            }
+
             val proj = arrayOf(
                 android.provider.MediaStore.Audio.Media._ID,
                 android.provider.MediaStore.Audio.Media.TITLE,
@@ -2703,16 +2744,8 @@ internal suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedVie
                 android.provider.MediaStore.Audio.Media.SIZE
             ) + if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
                 arrayOf(android.provider.MediaStore.MediaColumns.RELATIVE_PATH) else emptyArray()
-            val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
-            val hiddenFoldersSetting = prefs.getString("hidden_folders", "") ?: ""
-            val hiddenFolders = hiddenFoldersSetting.split("||").filter { it.isNotEmpty() }
-            val ignoreShort = prefs.getBoolean("ignore_short_audio", false)
-            val minDurationMs = if (ignoreShort) prefs.getFloat("ignore_short_audio_duration", 30f).toLong() * 1000L else 0L
-            val stamp = mediaScanStamp(context, hiddenFoldersSetting, minDurationMs)
-            val previous = localScanCache[viewModel]
-            if (!force && stamp != null && previous?.stamp == stamp &&
-                previous.songs === viewModel.librarySourceSnapshot.value.songs) return@withContext true
 
+            val currentRows = ArrayList<com.lumen.audio.data.library.MediaStoreAudioRow>(cachedEntities.size.coerceAtLeast(64))
             context.contentResolver.query(
                 android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                 proj,
@@ -2738,32 +2771,67 @@ internal suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedVie
                     if (path != null && hiddenFolders.any { path.startsWith(it) }) {
                         continue
                     }
-                    val id = c.getLong(idCol)
-                    val uri = android.content.ContentUris.withAppendedId(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
-                    val tags = LocalSongResolver.libraryMetadata(context, uri, c.getString(titleCol),
-                        c.getString(artistCol), path ?: relativeCol.takeIf { it >= 0 }?.let(c::getString), c.getString(nameCol))
-                    songs.add(
-                        SongItem(
-                            id,
-                            tags.title ?: "Unknown Title",
-                            tags.artist.orEmpty(),
-                            c.getLong(albumCol),
-                            path,
-                            c.getLong(durCol),
-                            c.getLong(dateCol),
-                            path
-                        ).apply {
-                            artworkVersion = 31L * c.getLong(modifiedCol) + c.getLong(sizeCol)
-                            albumName = c.getString(albumNameCol)
-                        }
+                    currentRows.add(
+                        com.lumen.audio.data.library.MediaStoreAudioRow(
+                            id = c.getLong(idCol),
+                            rawTitle = c.getString(titleCol),
+                            displayName = c.getString(nameCol),
+                            relativePath = relativeCol.takeIf { it >= 0 }?.let(c::getString),
+                            rawArtist = c.getString(artistCol),
+                            albumId = c.getLong(albumCol),
+                            albumName = c.getString(albumNameCol),
+                            path = path,
+                            duration = c.getLong(durCol),
+                            dateAdded = c.getLong(dateCol),
+                            dateModified = c.getLong(modifiedCol),
+                            fileSize = c.getLong(sizeCol)
+                        )
                     )
                 }
             } ?: return@withContext false
+
             currentCoroutineContext().ensureActive()
-            withContext(Dispatchers.Main) { viewModel.setLocalSongs(songs) }
+            var resolvedCount = 0
+            val delta = com.lumen.audio.data.library.LocalLibraryIndex.computeDelta(
+                cachedById = cachedById,
+                currentRows = currentRows,
+                forceResolve = force
+            ) { row ->
+                if ((resolvedCount++ and 31) == 0) {
+                    // Check thread interruption between expensive metadata reads.
+                    if (Thread.currentThread().isInterrupted) throw CancellationException("Local scan interrupted")
+                }
+                val uri = android.content.ContentUris.withAppendedId(
+                    android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    row.id
+                )
+                LocalSongResolver.libraryMetadata(
+                    context,
+                    uri,
+                    row.rawTitle,
+                    row.rawArtist,
+                    row.path ?: row.relativePath,
+                    row.displayName
+                )
+            }
+            currentCoroutineContext().ensureActive()
+            if (delta.hasChanges) {
+                localSongDao.applyDelta(delta.upserts, delta.removedIds)
+            }
+            val displayed = viewModel.librarySourceSnapshot.value.songs
+            val finalSongs = if (force || !com.lumen.audio.data.library.LocalLibraryIndex.matchesDisplayed(displayed, delta.songs)) {
+                withContext(Dispatchers.Main) { viewModel.setLocalSongs(delta.songs) }
+                delta.songs
+            } else {
+                displayed
+            }
             if (stamp != null && stamp == mediaScanStamp(context, hiddenFoldersSetting, minDurationMs)) {
-                localScanCache[viewModel] = LocalScanCacheEntry(stamp, songs)
-            } else localScanCache.remove(viewModel)
+                localScanCache[viewModel] = LocalScanCacheEntry(stamp, finalSongs)
+                prefs.edit().putString(PREF_LOCAL_SCAN_STAMP, stamp.toPersistenceKey()).apply()
+            } else {
+                localScanCache.remove(viewModel)
+                prefs.edit().remove(PREF_LOCAL_SCAN_STAMP).apply()
+            }
             true
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -2774,10 +2842,32 @@ internal suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedVie
     }
 }
 
+private const val PREF_LOCAL_SCAN_STAMP = "local_library_scan_stamp_v1"
+
+private fun hasAudioReadPermission(context: Context): Boolean {
+    val permission = if (Build.VERSION.SDK_INT >= 33) {
+        android.Manifest.permission.READ_MEDIA_AUDIO
+    } else {
+        android.Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+    return androidx.core.content.ContextCompat.checkSelfPermission(context, permission) ==
+        android.content.pm.PackageManager.PERMISSION_GRANTED
+}
+
 private val localScanLock = Mutex()
 private val localScanCache = java.util.WeakHashMap<PlayerSharedViewModel, LocalScanCacheEntry>()
-private data class LocalScanStamp(val version: String, val volumes: Map<String, Pair<String, Long>>,
-    val hiddenFolders: String, val minDurationMs: Long)
+private data class LocalScanStamp(
+    val version: String,
+    val volumes: Map<String, Pair<String, Long>>,
+    val hiddenFolders: String,
+    val minDurationMs: Long
+) {
+    fun toPersistenceKey(): String {
+        val volPart = volumes.entries.sortedBy { it.key }
+            .joinToString(",") { "${it.key}=${it.value.first}:${it.value.second}" }
+        return "$version|$volPart|$hiddenFolders|$minDurationMs"
+    }
+}
 private data class LocalScanCacheEntry(val stamp: LocalScanStamp, val songs: List<SongItem>)
 
 private fun mediaScanStamp(context: Context, hiddenFolders: String, minDurationMs: Long): LocalScanStamp? {
