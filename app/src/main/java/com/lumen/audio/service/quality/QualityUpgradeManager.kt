@@ -23,8 +23,6 @@ import java.util.concurrent.ConcurrentHashMap
 object QualityUpgradeManager {
 
     private const val TAG = "QualityUpgradeManager"
-    const val DEFAULT_SLACK_SECONDS = 5
-    const val MIN_REMAINING_DURATION_MS = 15_000L
 
     data class Pending(
         val videoId: String,
@@ -48,10 +46,7 @@ object QualityUpgradeManager {
         val contentLengthBytes: Long?
     )
 
-    private val shelved = ConcurrentHashMap<String, UpgradeCandidate>()
     private val handAsked = ConcurrentHashMap.newKeySet<String>()
-
-    fun isPending(videoId: String?): Boolean = videoId != null && pending.containsKey(videoId)
 
     fun isUpgrading(videoId: String?): Boolean = videoId != null && (pending.containsKey(videoId) || videoId in handAsked)
 
@@ -203,34 +198,18 @@ object QualityUpgradeManager {
     fun refuseUpgrades(videoId: String) {
         refused += videoId
         pending.remove(videoId)
-        shelved.remove(videoId)
         handAsked -= videoId
-    }
-
-    @Synchronized
-    fun shelve(videoId: String, result: UpgradeCandidate) {
-        shelved[videoId] = result
-        asked -= videoId
-        Log.d(TAG, "Upgrade shelved for $videoId against return visit")
-    }
-
-    fun shelvedFor(videoId: String): UpgradeCandidate? = shelved[videoId]
-
-    fun unshelve(videoId: String) {
-        shelved.remove(videoId)
     }
 
     @Synchronized
     fun forget(videoId: String) {
         pending.remove(videoId)
-        shelved.remove(videoId)
         handAsked -= videoId
     }
 
     @Synchronized
     fun forgetLastSession() {
         pending.clear()
-        shelved.clear()
         asked.clear()
         refused.clear()
         handAsked.clear()

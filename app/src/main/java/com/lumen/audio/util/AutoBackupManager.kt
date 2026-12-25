@@ -2,15 +2,11 @@ package com.lumen.audio.util
 
 import android.content.Context
 import android.content.SharedPreferences
-import androidx.room.withTransaction
-import com.lumen.audio.data.db.MusicDatabase
 import com.lumen.audio.data.db.PlaylistEntity
 import com.lumen.audio.data.db.PlaylistSongEntity
-import com.google.gson.Gson
 import com.google.gson.JsonObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext

@@ -475,25 +475,6 @@ object VideoStreamResolver {
         return null
     }
 
-    private fun parseQueryString(query: String): Map<String, String> {
-        val result = mutableMapOf<String, String>()
-        for (param in query.split("&")) {
-            val pair = param.split("=", limit = 2)
-            if (pair.size == 2) {
-                val key = java.net.URLDecoder.decode(pair[0], "UTF-8")
-                val value = java.net.URLDecoder.decode(pair[1], "UTF-8")
-                result[key] = value
-            }
-        }
-        return result
-    }
-
-    private fun parseHeight(resolution: String?): Int? {
-        if (resolution == null) return null
-        val match = Regex("""(\d{3,4})""").find(resolution)
-        return match?.groupValues?.get(1)?.toIntOrNull()
-    }
-
     suspend fun resolveAdaptiveVideoStreams(videoId: String): com.lumen.audio.service.video.VideoStreams? = withContext(Dispatchers.IO) {
         if (videoId.isBlank()) return@withContext null
         val cachedPlayer = playerResponseCache.get(videoId)

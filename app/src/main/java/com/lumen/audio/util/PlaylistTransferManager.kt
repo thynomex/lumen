@@ -15,9 +15,7 @@ import kotlinx.coroutines.withContext
 import org.w3c.dom.Element
 import org.w3c.dom.Node
 import java.io.BufferedReader
-import java.io.InputStream
 import java.io.InputStreamReader
-import java.io.StringWriter
 import javax.xml.parsers.DocumentBuilderFactory
 
 /**

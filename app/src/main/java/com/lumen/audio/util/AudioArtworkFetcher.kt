@@ -16,8 +16,6 @@ import coil.decode.DataSource
 import coil.fetch.DrawableResult
 import coil.fetch.FetchResult
 import coil.fetch.Fetcher
-import coil.key.Keyer
-import coil.map.Mapper
 import coil.request.Options
 import coil.size.Dimension
 import com.lumen.audio.model.SongItem
@@ -63,32 +61,6 @@ class AudioArtworkFetcher(
                 return if (w != null && h != null) "audio_art:${data}_${w}x${h}" else "audio_art:${data}"
             }
             return null
-        }
-    }
-
-    class SongItemMapper : Mapper<SongItem, Any> {
-        override fun map(data: SongItem, options: Options): Any {
-            val thumb = data.thumbnailUrl
-            if (!thumb.isNullOrBlank()) {
-                return thumb
-            }
-            return data.getAlbumArtUri() ?: data.contentUri
-        }
-    }
-
-    class SongItemKeyer : coil.key.Keyer<SongItem> {
-        override fun key(data: SongItem, options: Options): String? {
-            val thumb = data.thumbnailUrl
-            if (!thumb.isNullOrBlank()) {
-                val w = (options.size.width as? Dimension.Pixels)?.px
-                val h = (options.size.height as? Dimension.Pixels)?.px
-                val sizeTag = if (w != null && h != null) "_${w}x${h}" else ""
-                return "song_thumb_${thumb.hashCode()}$sizeTag"
-            }
-            val w = (options.size.width as? Dimension.Pixels)?.px
-            val h = (options.size.height as? Dimension.Pixels)?.px
-            val sizeTag = if (w != null && h != null) "_${w}x${h}" else ""
-            return "song_art_${data.id}_${data.path?.hashCode() ?: 0}$sizeTag"
         }
     }
 

@@ -52,11 +52,6 @@ class AutoMixFilterProcessor : BaseAudioProcessor() {
      */
     override fun isActive(): Boolean = !isDspBypassed && super.isActive()
 
-    private fun isParked(): Boolean =
-        targetLowPassHz >= OPEN_HZ && targetHighPassHz <= OFF_HZ &&
-            currentLowPassHz >= OPEN_HZ - SETTLED_HZ &&
-            currentHighPassHz <= OFF_HZ + SETTLED_HZ
-
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.channelCount < 1 ||
             (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT &&

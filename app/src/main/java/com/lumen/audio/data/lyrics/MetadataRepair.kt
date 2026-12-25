@@ -91,13 +91,10 @@ class MetadataRepair {
         // Detect version BEFORE cleaning (we need the raw data)
         val version = detectVersion(title)
 
-        // Clean the title
         val cleanedTitle = cleanTitle(title)
 
-        // Clean the artist
         val cleanedArtist = cleanArtist(artist)
 
-        // Detect language
         val language = detectLanguage(title, artist)
 
         return TrackMetadata(
@@ -134,7 +131,6 @@ class MetadataRepair {
         // Remove version tags from cleaned title (we already detected them)
         cleaned = cleaned.replace(VERSION_TAGS, "")
 
-        // Trim extra whitespace
         cleaned = cleaned.replace(WHITESPACE, " ").trim()
 
         // Remove trailing dashes with nothing after
@@ -154,7 +150,6 @@ class MetadataRepair {
         // Extract primary artist (before feat/ft/&/,/x/)
         cleaned = cleaned.replace(COMPOUND_ARTIST, "")
 
-        // Trim
         cleaned = cleaned.replace(WHITESPACE, " ").trim()
 
         return cleaned.ifEmpty { artist.trim() }

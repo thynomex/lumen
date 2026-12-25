@@ -18,7 +18,6 @@ import androidx.palette.graphics.Palette
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
-import com.lumen.audio.R
 import com.lumen.audio.data.db.PlaylistDao
 import com.lumen.audio.data.db.PlaylistEntity
 import com.lumen.audio.data.innertube.AccountManager
@@ -36,8 +35,6 @@ import com.lumen.audio.util.FavoritesManager
 import com.lumen.audio.util.PlaybackStateManager
 import com.lumen.audio.util.PlayerHapticManager
 import com.lumen.audio.util.SongDownloader
-import com.lumen.audio.util.LocalArtwork
-import com.lumen.audio.util.LocalArtworkSource
 import com.lumen.audio.util.LocalSongResolver
 import com.lumen.audio.util.LocalTrackMetadata
 import com.lumen.audio.viewmodel.lyrics.PlayerLyricsStateController
@@ -66,7 +63,6 @@ import java.util.Locale
 import java.util.Random
 import javax.inject.Inject
 import kotlin.math.abs
-import kotlin.time.Duration.Companion.milliseconds
 
 internal data class PlaybackRestoreSnapshot(
     val song: SongItem, val queue: List<SongItem>, val index: Int, val positionMs: Long

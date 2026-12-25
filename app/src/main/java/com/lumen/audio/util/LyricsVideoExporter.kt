@@ -78,10 +78,8 @@ import com.lumen.audio.ui.player.share.export.BackdropBlurPassEffect
 import com.lumen.audio.ui.player.share.export.LyricsOverlayEffect
 import com.lumen.audio.ui.player.share.export.RenderedVideoFrame
 import com.lumen.audio.ui.player.share.export.VideoFrameRenderer
-import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext

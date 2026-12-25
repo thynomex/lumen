@@ -545,11 +545,9 @@ internal fun LyricsMetadataFooter(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        // Song title
         if (currentSong.title.isNotBlank()) {
             Text(text = currentSong.title, style = metaStyle, maxLines = 1)
         }
-        // Artist
         ArtistCredit.known(currentSong.artist)?.let { artist ->
             Text(text = artist, style = metaStyle, maxLines = 1)
         }

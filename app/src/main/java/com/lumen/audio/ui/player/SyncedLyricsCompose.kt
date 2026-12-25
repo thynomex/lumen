@@ -5,14 +5,9 @@ import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateTo
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -31,7 +26,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -43,11 +37,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.WavyProgressIndicatorDefaults
 import android.os.Build
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
@@ -73,28 +64,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import com.lumen.audio.data.lyrics.rememberLyricsQolState
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.style.ResolvedTextDirection
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.PlatformTextStyle
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.lumen.audio.R
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -117,14 +101,6 @@ private data class LyricDisplayItem(
     val isActive: Boolean = false,
     val isPast: Boolean = false
 )
-
-// Apple Music-inspired easing curves
-private object AppleMusicEasing {
-    val smoothEnter = CubicBezierEasing(0.25f, 0.46f, 0.45f, 0.94f)
-    val smoothExit = CubicBezierEasing(0.25f, 0.46f, 0.45f, 0.94f)
-    val wordSweep = CubicBezierEasing(0.33f, 0.66f, 0.66f, 1.00f)
-    val scaleDown = CubicBezierEasing(0.4f, 0.0f, 1.0f, 1.0f)
-}
 
 // ════════════════════════════════════════════════════════════════════════════════
 // ─ Main Synced Lyrics Composable
@@ -975,25 +951,6 @@ internal fun LyricsErrorState(
 // ════════════════════════════════════════════════════════════════════════════════
 // ─ Helper Functions
 // ════════════════════════════════════════════════════════════════════════════════
-
-/**
- * Interpolate between two colors smoothly
- * Used for Apple Music-style word highlighting
- */
-private fun interpolateColor(
-    startColor: Color,
-    endColor: Color,
-    progress: Float
-): Color {
-    val clampedProgress = progress.coerceIn(0f, 1f)
-
-    return Color(
-        red = startColor.red + (endColor.red - startColor.red) * clampedProgress,
-        green = startColor.green + (endColor.green - startColor.green) * clampedProgress,
-        blue = startColor.blue + (endColor.blue - startColor.blue) * clampedProgress,
-        alpha = startColor.alpha + (endColor.alpha - startColor.alpha) * clampedProgress
-    )
-}
 
 /**
  * Binary search to find the index of the active lyric line

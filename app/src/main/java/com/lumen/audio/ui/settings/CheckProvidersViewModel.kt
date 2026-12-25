@@ -5,7 +5,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lumen.audio.data.sourcepool.adaptive.AdaptiveEndpointRegistry
 import com.lumen.audio.data.sourcepool.adaptive.HealthVerdict
-import com.lumen.audio.data.sourcepool.adaptive.ProviderEndpoint
 import com.lumen.audio.data.sourcepool.adaptive.ProviderHealthChecker
 import com.lumen.audio.data.sourcepool.adaptive.ProviderPingResult
 import kotlinx.coroutines.flow.MutableStateFlow

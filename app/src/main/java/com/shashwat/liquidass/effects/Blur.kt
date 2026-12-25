@@ -1,7 +1,6 @@
 package com.shashwat.liquidass.effects
 
 import androidx.annotation.FloatRange
-import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.TileMode
 import com.shashwat.liquidass.BackdropEffectScope

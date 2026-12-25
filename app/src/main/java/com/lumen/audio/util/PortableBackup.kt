@@ -11,7 +11,6 @@ import com.lumen.audio.data.db.MusicDatabase
 import com.lumen.audio.data.db.PlaylistEntity
 import com.lumen.audio.data.db.PlaylistSongEntity
 import com.lumen.audio.model.SongItem
-import com.google.gson.Gson
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser

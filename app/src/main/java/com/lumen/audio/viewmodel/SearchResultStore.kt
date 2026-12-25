@@ -7,7 +7,6 @@ import com.lumen.audio.data.innertube.OnlineSong
 import com.lumen.audio.data.innertube.SearchFilter
 import com.lumen.audio.data.innertube.SearchItem
 import com.lumen.audio.data.innertube.SearchResult
-import com.google.gson.Gson
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser

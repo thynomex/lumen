@@ -52,7 +52,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -126,7 +125,6 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -809,45 +807,6 @@ private fun DeviceFilesContent(
                 onSortOrderChange = requestSort
             ) {
                 DeviceFilesSongs(displayedSnapshot, listState, viewModel, actions, Modifier.fillMaxSize())
-            }
-        }
-    }
-}
-
-@Composable
-private fun DeviceFilesSortControls(
-    selectedOrder: androidx.compose.runtime.State<SortOrder>,
-    onSort: (SortOrder) -> Unit
-) {
-    val sortOrder = selectedOrder.value
-    Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        SortOrder.entries.forEach { order ->
-            val selected = sortOrder == order
-            Box(
-                Modifier.height(48.dp).selectable(
-                    selected = selected,
-                    role = Role.RadioButton,
-                    interactionSource = null,
-                    indication = null,
-                    onClick = { onSort(order) }
-                ),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = remember(order) { order.name.replace("_", " ") },
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
-                        .background(if (selected) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.onSurface.copy(alpha = .12f))
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                )
             }
         }
     }

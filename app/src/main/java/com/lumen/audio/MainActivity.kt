@@ -2,12 +2,10 @@
 
 package com.lumen.audio
 
-import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
-import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
@@ -62,8 +60,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
@@ -760,31 +756,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun shareRecapPng(pngBytes: ByteArray) {
-        if (pngBytes.isEmpty()) return
-        lifecycleScope.launch(Dispatchers.IO) {
-            try {
-                val outFile = java.io.File(cacheDir, "lumen_recap_story.png")
-                outFile.writeBytes(pngBytes)
-                val uri = androidx.core.content.FileProvider.getUriForFile(
-                    this@MainActivity,
-                    "${BuildConfig.APPLICATION_ID}.fileprovider",
-                    outFile
-                )
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "image/png"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                withContext(Dispatchers.Main) {
-                    startActivity(Intent.createChooser(intent, "Share Recap Story"))
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to share recap PNG", e)
-            }
-        }
-    }
-
     fun showExplore() {
         val controller = navController ?: return
         if (controller.currentDestination?.route == "explore") return
@@ -916,36 +887,6 @@ class MainActivity : AppCompatActivity() {
         (it.action == Intent.ACTION_VIEW || it.action == "android.intent.action.MUSIC_PLAYER") &&
             it.data?.scheme in setOf("content", "file")
     } == true
-
-    private fun checkAudioPermission() {
-        val requiredPermissions = getRequiredRuntimePermissions()
-        val missingPermissions = requiredPermissions.filter {
-            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
-        }
-
-        if (missingPermissions.isNotEmpty()) {
-            ActivityCompat.requestPermissions(this, missingPermissions.toTypedArray(), AUDIO_PERMISSION_REQUEST)
-        }
-    }
-
-    private fun getRequiredRuntimePermissions(): Array<String> {
-        return when {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
-                Manifest.permission.READ_MEDIA_AUDIO,
-                Manifest.permission.POST_NOTIFICATIONS,
-                Manifest.permission.RECORD_AUDIO
-            )
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> arrayOf(
-                Manifest.permission.READ_EXTERNAL_STORAGE,
-                Manifest.permission.RECORD_AUDIO
-            )
-            else -> arrayOf(
-                Manifest.permission.READ_EXTERNAL_STORAGE,
-                Manifest.permission.WRITE_EXTERNAL_STORAGE,
-                Manifest.permission.RECORD_AUDIO
-            )
-        }
-    }
 
     override fun onResume() {
         super.onResume()
@@ -1139,7 +1080,6 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "MainActivity"
-        private const val AUDIO_PERMISSION_REQUEST = 100
         private const val KEY_PREVIOUS_DESTINATION = "key_previous_destination"
         const val EXTRA_OPEN_PLAYER = "open_player"
     }

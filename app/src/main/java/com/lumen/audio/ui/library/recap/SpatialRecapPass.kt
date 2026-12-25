@@ -52,11 +52,6 @@ import com.lumen.audio.viewmodel.PlayerSharedViewModel
 import java.text.NumberFormat
 import java.util.Locale
 
-internal enum class RecapPassStyle {
-    OBSIDIAN,
-    PAPER
-}
-
 /**
  * Lumen Obsidian 2-Column Collectible Summary Sheet (dark-luxe palette + 2-column layout).
  * Used both on the final story chapter and for 1080x1920 Compose PNG export.

@@ -545,18 +545,6 @@ private fun MediaFormat.isSupportedCanvasVideoFormat(): Boolean {
     }.getOrDefault(false)
 }
 
-// Removed unused supportsCanvasSize and related variables to clean up warnings
-
-
-private fun android.media.MediaCodecInfo.VideoCapabilities.supportsCanvasSize(
-    width: Int,
-    height: Int,
-    frameRate: Double?,
-): Boolean = runCatching {
-    if (frameRate != null && frameRate > 0.0) areSizeAndRateSupported(width, height, frameRate)
-    else isSizeSupported(width, height)
-}.getOrDefault(false)
-
 private fun MediaFormat.optionalInteger(key: String): Int? =
     if (containsKey(key)) runCatching { getInteger(key) }.getOrNull() else null
 
