@@ -62,6 +62,15 @@ jobs:
       - name: Generate checksum
         run: |
           cd app/build/outputs/apk/release
+          python3 - <<'PY'
+          import json, os, pathlib
+          metadata = json.loads(pathlib.Path("output-metadata.json").read_text())
+          apk, = metadata["elements"]
+          if metadata["applicationId"] != "com.lumen.audio" or apk["outputFile"] != "lumen-release.apk":
+              raise SystemExit("Unexpected package or release filename")
+          if os.environ["GITHUB_REF_TYPE"] == "tag" and os.environ["GITHUB_REF_NAME"] != "v" + apk["versionName"]:
+              raise SystemExit("Tag does not match the built APK version")
+          PY
           sha256sum lumen-release.apk > checksum.txt
 
       - name: Upload Release APK artifact
@@ -81,23 +90,8 @@ jobs:
           files: |
             app/build/outputs/apk/release/lumen-release.apk
             app/build/outputs/apk/release/checksum.txt
+          generate_release_notes: true
           body: |
-            # Lumen ${{ github.ref_name }}
-
-            ## Highlights
-
-            ### Streaming & Downloads
-            * **YouTube Download 403 Fix**: Switched download extraction to InnerTubeX with proper client headers and search-priority refinements.
-            * **SourcePool Overhaul**: Dedicated `SourcePoolClient`, per-account failure tracking, and periodic `SourcePoolRefreshWorker` with full unit coverage.
-
-            ### Performance & Storage
-            * **Artwork Pipeline & Palette Caching**: Tiered CDN thumbnail sizing (`256/512/1000px`), shared `rememberArtworkRequest` with `RGB_565` for thumbnails, `LocalArtworkFetcher` Coil `DiskCache` + persistent negative-hit cache, zero-copy Vorbis header scanning, and unified `112px` `Dispatchers.Default` palette extraction.
-            * **Incremental Room Local Library Index (v8)**: Persisted `local_songs` table with MediaStore delta sync, instant cold open, `DownloadsScreen` reuse, non-destructive `MIGRATION_7_8` query indexes, atomic playlist deletion, and shared `SharedJson.gson` singleton.
-            * **Native C++/NEON DSP & Oboe**: Ported the stereo float DSP chain (`ParametricEq`, `Binaural`, `Realtime8D`, `MultiSpaceReverb`) into `liblumen_audio.so` with hardware FTZ and NEON biquads, plus power-of-2 bitmask `LockFreeRingBuffer`.
-            * **Font Shrink & Compose Stability**: Partially instanced `google_sans_flex.ttf` (`4.15 MB -> 433 KB`), split `ExploreUiState` into focused `StateFlow` slices, offloaded home filtering to `Dispatchers.Default`, and expanded Compose stability + Lazy list prefetch/keys.
-
-            ### Downloads
-            * `lumen-release.apk` — Android release APK (`com.lumen.audio`, `versionCode 13`, `versionName 1.8.4`)
-            * `checksum.txt` — SHA-256 verification checksum
+            Download `lumen-release.apk` for Android. Verify it with `sha256sum -c checksum.txt`.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

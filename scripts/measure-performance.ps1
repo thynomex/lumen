@@ -24,9 +24,9 @@ try {
 
     & .\gradlew.bat :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest --console=plain
     if ($LASTEXITCODE -ne 0) { throw 'Build or JVM regressions failed.' }
-    & $Adb -s $Serial install -r (Join-Path $taskRoot 'app\build\outputs\apk\debug\app-debug.apk')
+    & $Adb -s $Serial install -r (Join-Path $taskRoot 'app\build\outputs\apk\debug\lumen-debug.apk')
     if ($LASTEXITCODE -ne 0) { throw 'App installation failed.' }
-    & $Adb -s $Serial install -r (Join-Path $taskRoot 'app\build\outputs\apk\androidTest\debug\app-debug-androidTest.apk')
+    & $Adb -s $Serial install -r (Join-Path $taskRoot 'app\build\outputs\apk\androidTest\debug\lumen-debug-androidTest.apk')
     if ($LASTEXITCODE -ne 0) { throw 'Test installation failed.' }
 
     # Direct instrumentation leaves the three private reports installed for retrieval.
