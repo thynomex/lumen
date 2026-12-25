@@ -252,7 +252,7 @@ fun LosslessAddonsScreen(navController: NavController) {
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "Add an endpoint URL above to resolve lossless tracks directly from self-hosted or open-standard repositories.",
+                                text = "Add an endpoint URL above to check its availability and save it to this list.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 16.dp),
@@ -315,7 +315,7 @@ fun LosslessAddonsScreen(navController: NavController) {
         AlertDialog(
             onDismissRequest = { addonToDelete = null },
             title = { Text("Remove Addon?") },
-            text = { Text("Are you sure you want to remove \"${addon.name}\"? Tracks will no longer resolve from this source.") },
+            text = { Text("Are you sure you want to remove \"${addon.name}\"? This deletes the saved endpoint and its settings from this device.") },
             confirmButton = {
                 TextButton(
                     onClick = {
