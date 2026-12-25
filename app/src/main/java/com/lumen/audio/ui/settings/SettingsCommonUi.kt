@@ -310,14 +310,7 @@ fun <T> SegmentedSelectionList(
     }
 }
 
-/**
- * Canonical Material 3 Expressive Connected Button Group.
- * Features:
- *  - Official ButtonGroup with pushing neighbor effect via with(scope) { Modifier.animateWidth(interactionSource) }
- *  - Organic spring physics (expandedRatio = 0.25f)
- *  - Dynamic connected leading, middle, and trailing ToggleButton shapes without hardcoded corner radii
- *  - Native Material 3 Expressive theming tokens
- */
+/** Equal-width connected buttons. Press feedback changes the checked appearance without resizing. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun <T> ExpressiveConnectedButtonGroup(
@@ -326,7 +319,6 @@ fun <T> ExpressiveConnectedButtonGroup(
     onItemSelected: (T) -> Unit,
     modifier: Modifier = Modifier,
     buttonHeight: Dp = 48.dp,
-    expandedRatio: Float = 0.25f,
     contentPadding: PaddingValues = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
     animatePressing: Boolean = true,
     itemContent: @Composable (item: T, checked: Boolean) -> Unit

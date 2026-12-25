@@ -181,7 +181,7 @@ fun LosslessAddonsScreen(navController: NavController) {
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "Attach your own FLAC or Hi-Res provider endpoints. Fully sandboxed and integrated into instant playback.",
+                                    text = "Add and test FLAC or Hi-Res endpoints. Playback does not use these endpoints yet.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
