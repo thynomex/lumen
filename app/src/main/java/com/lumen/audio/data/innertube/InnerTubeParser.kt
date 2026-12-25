@@ -1206,18 +1206,19 @@ object InnerTubeParser {
         throw IllegalStateException("No lyrics content found in response")
     }
 
-
+    private fun libraryItems(json: JsonObject): JsonArray? =
+        json.path("contents.singleColumnBrowseResultsRenderer.tabs.0.tabRenderer.content.sectionListRenderer.contents.0.gridRenderer.items")?.asJsonArray
+            ?: json.path("contents.twoColumnBrowseResultsRenderer.tabs.0.tabRenderer.content.sectionListRenderer.contents.0.gridRenderer.items")?.asJsonArray
+            ?: json.path("contents.sectionListRenderer.contents.0.gridRenderer.items")?.asJsonArray
+            ?: json.path("contents.singleColumnBrowseResultsRenderer.tabs.0.tabRenderer.content.musicGridRenderer.items")?.asJsonArray
+            ?: json.path("contents.sectionListRenderer.contents.0.musicGridRenderer.items")?.asJsonArray
+            ?: json.path("contents.singleColumnBrowseResultsRenderer.tabs.0.tabRenderer.content.sectionListRenderer.contents.0.musicShelfRenderer.contents")?.asJsonArray
+            ?: json.path("contents.sectionListRenderer.contents.0.musicShelfRenderer.contents")?.asJsonArray
 
     fun parseLibraryPlaylists(json: JsonObject): List<OnlinePlaylist> {
         val playlists = mutableListOf<OnlinePlaylist>()
         try {
-            val items = json.path("contents.singleColumnBrowseResultsRenderer.tabs.0.tabRenderer.content.sectionListRenderer.contents.0.gridRenderer.items")?.asJsonArray
-                ?: json.path("contents.twoColumnBrowseResultsRenderer.tabs.0.tabRenderer.content.sectionListRenderer.contents.0.gridRenderer.items")?.asJsonArray
-                ?: json.path("contents.sectionListRenderer.contents.0.gridRenderer.items")?.asJsonArray
-                ?: json.path("contents.singleColumnBrowseResultsRenderer.tabs.0.tabRenderer.content.musicGridRenderer.items")?.asJsonArray
-                ?: json.path("contents.sectionListRenderer.contents.0.musicGridRenderer.items")?.asJsonArray
-                ?: json.path("contents.singleColumnBrowseResultsRenderer.tabs.0.tabRenderer.content.sectionListRenderer.contents.0.musicShelfRenderer.contents")?.asJsonArray
-                ?: json.path("contents.sectionListRenderer.contents.0.musicShelfRenderer.contents")?.asJsonArray
+            val items = libraryItems(json)
 
             if (items != null) {
                 return parseLibraryPlaylistsList(items)
@@ -1273,13 +1274,7 @@ object InnerTubeParser {
     fun parseLibraryArtists(json: JsonObject): List<OnlineArtist> {
         val artists = mutableListOf<OnlineArtist>()
         try {
-            val items = json.path("contents.singleColumnBrowseResultsRenderer.tabs.0.tabRenderer.content.sectionListRenderer.contents.0.gridRenderer.items")?.asJsonArray
-                ?: json.path("contents.twoColumnBrowseResultsRenderer.tabs.0.tabRenderer.content.sectionListRenderer.contents.0.gridRenderer.items")?.asJsonArray
-                ?: json.path("contents.sectionListRenderer.contents.0.gridRenderer.items")?.asJsonArray
-                ?: json.path("contents.singleColumnBrowseResultsRenderer.tabs.0.tabRenderer.content.musicGridRenderer.items")?.asJsonArray
-                ?: json.path("contents.sectionListRenderer.contents.0.musicGridRenderer.items")?.asJsonArray
-                ?: json.path("contents.singleColumnBrowseResultsRenderer.tabs.0.tabRenderer.content.sectionListRenderer.contents.0.musicShelfRenderer.contents")?.asJsonArray
-                ?: json.path("contents.sectionListRenderer.contents.0.musicShelfRenderer.contents")?.asJsonArray
+            val items = libraryItems(json)
 
             if (items != null) {
                 return parseLibraryArtistsList(items)
@@ -1335,13 +1330,7 @@ object InnerTubeParser {
     fun parseLibraryAlbums(json: JsonObject): List<OnlineAlbum> {
         val albums = mutableListOf<OnlineAlbum>()
         try {
-            val items = json.path("contents.singleColumnBrowseResultsRenderer.tabs.0.tabRenderer.content.sectionListRenderer.contents.0.gridRenderer.items")?.asJsonArray
-                ?: json.path("contents.twoColumnBrowseResultsRenderer.tabs.0.tabRenderer.content.sectionListRenderer.contents.0.gridRenderer.items")?.asJsonArray
-                ?: json.path("contents.sectionListRenderer.contents.0.gridRenderer.items")?.asJsonArray
-                ?: json.path("contents.singleColumnBrowseResultsRenderer.tabs.0.tabRenderer.content.musicGridRenderer.items")?.asJsonArray
-                ?: json.path("contents.sectionListRenderer.contents.0.musicGridRenderer.items")?.asJsonArray
-                ?: json.path("contents.singleColumnBrowseResultsRenderer.tabs.0.tabRenderer.content.sectionListRenderer.contents.0.musicShelfRenderer.contents")?.asJsonArray
-                ?: json.path("contents.sectionListRenderer.contents.0.musicShelfRenderer.contents")?.asJsonArray
+            val items = libraryItems(json)
 
             if (items != null) {
                 return parseLibraryAlbumsList(items)

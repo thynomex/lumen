@@ -48,9 +48,9 @@ object VideoStreamResolver {
         val timestamp: Long
     )
 
-    private val videoCache = LruCache<String, CachedVideoStream>(64)
-    private val castVideoCache = LruCache<String, CachedVideoStream>(64)
-    private val playerResponseCache = LruCache<String, CachedPlayerResponse>(16)
+    private val videoCache by lazy { LruCache<String, CachedVideoStream>(64) }
+    private val castVideoCache by lazy { LruCache<String, CachedVideoStream>(64) }
+    private val playerResponseCache by lazy { LruCache<String, CachedPlayerResponse>(16) }
 
     internal enum class CastVideoPick {
         PROGRESSIVE,
@@ -159,7 +159,7 @@ object VideoStreamResolver {
         chosen
     }
 
-    private fun resolveCastProgressiveFromPlayerObj(
+    internal fun resolveCastProgressiveFromPlayerObj(
         videoId: String,
         playerObj: com.google.gson.JsonObject,
         maxHeight: Int,
@@ -227,7 +227,7 @@ object VideoStreamResolver {
         return JsonParser.parseString(text).asJsonObject
     }
 
-    private fun extractCaptionsFromPlayerObj(playerObj: com.google.gson.JsonObject): List<VideoCaptionTrack> {
+    internal fun extractCaptionsFromPlayerObj(playerObj: com.google.gson.JsonObject): List<VideoCaptionTrack> {
         val captions = mutableListOf<VideoCaptionTrack>()
         try {
             val captionTracks = playerObj.getAsJsonObject("captions")
@@ -331,6 +331,15 @@ object VideoStreamResolver {
             fresh
         }
 
+        return parseVideoResponse(videoId, preferredHeight, playerObj) { height, info, now ->
+            videoCache.put("$videoId|$height", CachedVideoStream(info, now))
+        }
+    }
+
+    internal fun parseVideoResponse(
+        videoId: String, preferredHeight: Int?, playerObj: com.google.gson.JsonObject,
+        cache: (Int, VideoStreamInfo, Long) -> Unit
+    ): VideoStreamInfo? {
         val streamingData = playerObj.getAsJsonObject("streamingData") ?: return null
 
         val formatsArray = mutableListOf<com.google.gson.JsonObject>()
@@ -404,29 +413,7 @@ object VideoStreamResolver {
             "video/mp4"
         }
 
-        val captions = mutableListOf<VideoCaptionTrack>()
-        try {
-            val captionTracks = playerObj.getAsJsonObject("captions")
-                ?.getAsJsonObject("playerCaptionsTracklistRenderer")
-                ?.getAsJsonArray("captionTracks")
-
-            captionTracks?.forEach {
-                val cObj = it.asJsonObject
-                val rawUrl = cObj.get("baseUrl")?.asString
-                val lang = cObj.get("languageCode")?.asString
-                val name = cObj.getAsJsonObject("name")
-                ?.getAsJsonArray("runs")?.get(0)?.asJsonObject?.get("text")?.asString ?: lang
-
-                if (!rawUrl.isNullOrBlank() && !lang.isNullOrBlank()) {
-                    val url = if (rawUrl.contains("timedtext") && !rawUrl.contains("fmt=")) {
-                        "${rawUrl}${if (rawUrl.contains("?")) "&" else "?"}fmt=vtt"
-                    } else {
-                        rawUrl
-                    }
-                    captions.add(VideoCaptionTrack(languageCode = lang, name = name ?: lang, url = url))
-                }
-            }
-        } catch (_: Exception) {}
+        val captions = extractCaptionsFromPlayerObj(playerObj)
 
         val resultInfo = VideoStreamInfo(
             videoId = videoId,
@@ -449,7 +436,7 @@ object VideoStreamResolver {
                 } ?: hFormats.firstOrNull()
                 if (hChosen != null) {
                     val hMime = if (hChosen.third.get("mimeType")?.asString?.contains("webm", ignoreCase = true) == true) "video/webm" else "video/mp4"
-                    videoCache.put("$videoId|$h", CachedVideoStream(
+                    cache(h,
                         VideoStreamInfo(
                             videoId = videoId,
                             streamUrl = hChosen.second,
@@ -459,7 +446,7 @@ object VideoStreamResolver {
                             captionTracks = captions
                         ),
                         now
-                    ))
+                    )
                 }
             }
         }
