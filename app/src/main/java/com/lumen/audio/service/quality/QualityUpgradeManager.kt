@@ -8,6 +8,8 @@ import com.lumen.audio.util.ConsoleLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -115,8 +117,10 @@ object QualityUpgradeManager {
         playingDurationSec: Long?,
         context: Context
     ): UpgradeCandidate? {
-        val enabled = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
-            .getBoolean("realtime_quality_upgrade", true)
+        val enabled = withContext(Dispatchers.IO) {
+            context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+                .getBoolean("realtime_quality_upgrade", true)
+        }
         return lookAgain(videoId, enabled) { waiting ->
             val duration = playingDurationSec ?: waiting.durationSec ?: 0L
             val song = SongItem.createOnlineSong(
