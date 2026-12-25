@@ -50,7 +50,7 @@ object LogExportHelper {
                 appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.PRODUCT})")
                 appendLine("Brand / Hardware: ${Build.BRAND} / ${Build.HARDWARE} (${Build.BOARD})")
                 appendLine("Android OS: Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
-                appendLine("Security Patch: ${if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Build.VERSION.SECURITY_PATCH else "N/A"}")
+                appendLine("Security Patch: ${Build.VERSION.SECURITY_PATCH}")
                 appendLine("Supported ABIs: ${Build.SUPPORTED_ABIS.joinToString(", ")}")
                 val rt = Runtime.getRuntime()
                 val freeMb = rt.freeMemory() / (1024 * 1024)

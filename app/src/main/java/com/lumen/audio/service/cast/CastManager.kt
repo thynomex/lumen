@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -881,16 +880,11 @@ object CastManager {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             if (cm == null) {
                 true
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            } else {
                 val network = cm.activeNetwork
                 val caps = cm.getNetworkCapabilities(network)
                 caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true ||
                     caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
-            } else {
-                @Suppress("DEPRECATION")
-                val info = cm.activeNetworkInfo
-                @Suppress("DEPRECATION")
-                info?.type == ConnectivityManager.TYPE_WIFI && info.isConnected
             }
         } catch (_: Throwable) {
             true

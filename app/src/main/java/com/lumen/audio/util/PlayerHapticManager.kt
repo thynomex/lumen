@@ -2,7 +2,6 @@
 
 package com.lumen.audio.util
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
@@ -84,8 +83,6 @@ class PlayerHapticManager(context: Context) {
     private val isSOrLater = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
     private var hasAmplitudeControl = false
-    @SuppressLint("ObsoleteSdkInt")
-    private var hasViewHaptics = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
 
     // Device capability modes
     private var deviceMode: HapticMode = HapticMode.VIBRATION_ONLY
@@ -259,12 +256,7 @@ class PlayerHapticManager(context: Context) {
         val vib = getVibrator()
         val hasVibrator = vib?.hasVibrator() == true
 
-        deviceMode = when {
-            hasVibrator && hasViewHaptics -> HapticMode.DUAL_MODE
-            hasVibrator -> HapticMode.VIBRATION_ONLY
-            hasViewHaptics -> HapticMode.HAPTIC_ONLY
-            else -> HapticMode.VIBRATION_ONLY
-        }
+        deviceMode = if (hasVibrator) HapticMode.DUAL_MODE else HapticMode.HAPTIC_ONLY
     }
 
     fun attachView(view: View?) {
@@ -714,14 +706,7 @@ class PlayerHapticManager(context: Context) {
                 HapticFeedbackConstants.LONG_PRESS
             }
         }
-        @SuppressLint("ObsoleteSdkInt")
-        fun getSnareConstant(): Int {
-            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                HapticFeedbackConstants.CONTEXT_CLICK
-            } else {
-                HapticFeedbackConstants.KEYBOARD_PRESS
-            }
-        }
+        fun getSnareConstant(): Int = HapticFeedbackConstants.CONTEXT_CLICK
     }
 
     private class ContinuousModeSelector {

@@ -62,7 +62,7 @@ object SongCreditsResolver {
         // Strategy 1: InnerTube Official Credits Endpoint
         try {
             val nextResponse = InnerTubeClient.next(song.videoId)
-            val creditsEndpoint = findCreditsBrowseEndpoint(nextResponse)
+            val creditsEndpoint = searchBrowseEndpoint(nextResponse)
             if (creditsEndpoint != null) {
                 val browseResponse = InnerTubeClient.browse(creditsEndpoint.first, creditsEndpoint.second)
                 val parsed = parseInnerTubeCreditsResponse(browseResponse)
@@ -175,10 +175,6 @@ object SongCreditsResolver {
 
         if (result.isVerified) cache.put(song.videoId, result)
         result
-    }
-
-    private fun findCreditsBrowseEndpoint(json: JsonObject): Pair<String, String?>? {
-        return searchBrowseEndpoint(json)
     }
 
     private fun searchBrowseEndpoint(element: JsonElement): Pair<String, String?>? {

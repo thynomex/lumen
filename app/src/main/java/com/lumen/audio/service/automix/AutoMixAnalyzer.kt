@@ -104,11 +104,7 @@ class AutoMixAnalyzer(
         return withContext(decodeDispatcher) {
             val extractor = decodeAndExtract(uri, currentCoroutineContext()[Job]!!)
                 ?: return@withContext AutoMixAnalysis.unusable(durationMs)
-            try {
-                buildAnalysis(extractor, durationMs)
-            } finally {
-                extractor.release()
-            }
+            buildAnalysis(extractor, durationMs)
         }
     }
 
@@ -118,9 +114,7 @@ class AutoMixAnalyzer(
         val flux: FloatArray,
         val energyCurve: FloatArray,
         val vocalCurve: FloatArray,
-    ) {
-        fun release() {}
-    }
+    )
 
     /** A primitive growable buffer keeps the decoder off the boxed Float path. */
     private class FloatAccumulator(initialCapacity: Int) {

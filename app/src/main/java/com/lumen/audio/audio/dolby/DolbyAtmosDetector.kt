@@ -198,19 +198,17 @@ object DolbyAtmosDetector {
     private fun getActiveOutputDeviceInfo(audioManager: AudioManager?): Pair<String, String> {
         if (audioManager == null) return Pair("Default Output", "Speaker")
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            // Prioritize connected accessories (USB, Bluetooth, Wired)
-            val activeDevice = devices.firstOrNull { it.isSink && isAccessoryDevice(it.type) }
-                ?: devices.firstOrNull { it.isSink && it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-                ?: devices.firstOrNull { it.isSink }
+        val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        // Prioritize connected accessories (USB, Bluetooth, Wired)
+        val activeDevice = devices.firstOrNull { it.isSink && isAccessoryDevice(it.type) }
+            ?: devices.firstOrNull { it.isSink && it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            ?: devices.firstOrNull { it.isSink }
 
-            if (activeDevice != null) {
-                val productName = activeDevice.productName?.toString()?.trim()
-                val typeName = getAudioDeviceTypeName(activeDevice.type)
-                val finalName = if (!productName.isNullOrBlank() && productName != "0") productName else typeName
-                return Pair(finalName, typeName)
-            }
+        if (activeDevice != null) {
+            val productName = activeDevice.productName?.toString()?.trim()
+            val typeName = getAudioDeviceTypeName(activeDevice.type)
+            val finalName = if (!productName.isNullOrBlank() && productName != "0") productName else typeName
+            return Pair(finalName, typeName)
         }
 
         @Suppress("DEPRECATION")
