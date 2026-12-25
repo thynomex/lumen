@@ -5,8 +5,9 @@ import android.util.Log
 import com.lumen.audio.data.sourcepool.HiFiStreams
 import com.lumen.audio.model.SongItem
 import com.lumen.audio.util.ConsoleLogger
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -70,26 +71,14 @@ object QualityUpgradeManager {
         currentFormatTag: String?,
         currentUrl: String?
     ): Boolean {
-        if (videoId.isBlank() || title.isBlank()) return false
-        if (isLosslessFormat(currentFormatTag)) return false
-        if (videoId in refused && videoId !in handAsked) return false
-        if (videoId in asked && videoId !in handAsked) return false
-
-        pending[videoId] = Pending(
-            videoId = videoId,
-            title = title,
-            artist = artist,
-            durationSec = durationSec,
-            currentFormatTag = currentFormatTag,
-            currentUrl = currentUrl
-        )
+        if (!enqueue(Pending(videoId, title, artist, durationSec, currentFormatTag, currentUrl), manual = false)) return false
         Log.d(TAG, "'$title' ($videoId) started on fallback ($currentFormatTag); queued for realtime quality upgrade")
         ConsoleLogger.stream("⚡ '$title' queued for realtime lossless upgrade search")
         return true
     }
 
     /**
-     * User explicitly requested an upgrade from the Player Options menu.
+     * Explicit requests bypass automatic eligibility and a previous refusal.
      */
     fun askByHand(
         videoId: String,
@@ -99,18 +88,23 @@ object QualityUpgradeManager {
         currentFormatTag: String?,
         currentUrl: String?
     ) {
-        handAsked += videoId
-        asked -= videoId
-        refused -= videoId
-        pending[videoId] = Pending(
-            videoId = videoId,
-            title = title,
-            artist = artist,
-            durationSec = durationSec,
-            currentFormatTag = currentFormatTag,
-            currentUrl = currentUrl
-        )
+        enqueue(Pending(videoId, title, artist, durationSec, currentFormatTag, currentUrl), manual = true)
         Log.d(TAG, "Manual upgrade requested for '$title' ($videoId)")
+    }
+
+    @Synchronized
+    internal fun enqueue(request: Pending, manual: Boolean): Boolean {
+        val videoId = request.videoId
+        if (manual) {
+            handAsked += videoId
+            asked -= videoId
+            refused -= videoId
+        } else {
+            if (videoId.isBlank() || request.title.isBlank() || isLosslessFormat(request.currentFormatTag)) return false
+            if ((videoId in refused || videoId in asked) && videoId !in handAsked) return false
+        }
+        pending[videoId] = request
+        return true
     }
 
     /**
@@ -120,20 +114,10 @@ object QualityUpgradeManager {
         videoId: String,
         playingDurationSec: Long?,
         context: Context
-    ): UpgradeCandidate? = withContext(Dispatchers.IO) {
-        val waiting = pending[videoId] ?: return@withContext null
-        val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
-        val isManual = videoId in handAsked
-        if (!prefs.getBoolean("realtime_quality_upgrade", true) && !isManual) {
-            pending.remove(videoId)
-            QualityUpgradeUiState.notifyUpgradeFailed("Realtime upgrade disabled in settings")
-            return@withContext null
-        }
-
-        QualityUpgradeUiState.notifyUpgradeStarted(initialMessage = "Searching enabled Source Pool providers")
-        QualityUpgradeUiState.updateProgress(1, "Searching enabled Source Pool providers")
-        var foundResult: UpgradeCandidate? = null
-        try {
+    ): UpgradeCandidate? {
+        val enabled = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+            .getBoolean("realtime_quality_upgrade", true)
+        return lookAgain(videoId, enabled) { waiting ->
             val duration = playingDurationSec ?: waiting.durationSec ?: 0L
             val song = SongItem.createOnlineSong(
                 videoId = videoId,
@@ -146,7 +130,7 @@ object QualityUpgradeManager {
             val stream = HiFiStreams.resolve(context, song, forLosslessDownload = true)
             val format = stream?.mimeType?.substringBefore(';')?.uppercase().orEmpty()
             if (stream != null && stream.url.isNotBlank() && isLosslessFormat(format)) {
-                foundResult = UpgradeCandidate(
+                val candidate = UpgradeCandidate(
                     videoId = videoId,
                     url = stream.url,
                     formatTag = format,
@@ -156,29 +140,70 @@ object QualityUpgradeManager {
                     contentLengthBytes = stream.contentLength?.takeIf { it > 0L }
                 )
                 Log.d(TAG, "Found lossless upgrade stream for " + videoId + " -> " + format)
-            } else {
-                QualityUpgradeUiState.notifyUpgradeFailed("No lossless match was found in the enabled Source Pool providers")
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Error resolving upgrade stream for " + videoId + ": " + e.message)
-            val detail = e.message?.takeIf { it.isNotBlank() && !it.contains("Exception") && it.length <= 64 }
-                ?: "Could not reach lossless sources right now"
-            QualityUpgradeUiState.notifyUpgradeFailed(detail)
-        } finally {
-            pending.remove(videoId)
-            handAsked -= videoId
-            asked += videoId
+                candidate
+            } else null
         }
-        foundResult
     }
+
+    internal suspend fun lookAgain(
+        videoId: String,
+        enabled: Boolean,
+        resolve: suspend (Pending) -> UpgradeCandidate?
+    ): UpgradeCandidate? {
+        val context = currentCoroutineContext()
+        val waiting = synchronized(this) {
+            context.ensureActive()
+            val request = pending[videoId] ?: return null
+            if (!enabled && videoId !in handAsked) {
+                pending.remove(videoId)
+                QualityUpgradeUiState.notifyUpgradeFailed("Realtime upgrade disabled in settings")
+                return null
+            }
+            QualityUpgradeUiState.notifyUpgradeStarted(initialMessage = "Searching enabled Source Pool providers")
+            request
+        }
+
+        var failure = "No lossless match was found in the enabled Source Pool providers"
+        try {
+            val candidate = try {
+                resolve(waiting)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                failure = e.message?.takeIf { it.isNotBlank() && !it.contains("Exception") && it.length <= 64 }
+                    ?: "Could not reach lossless sources right now"
+                null
+            }
+            synchronized(this) {
+                context.ensureActive()
+                // Two visits can have identical metadata. Only the original instance owns completion.
+                if (pending[videoId] !== waiting) return null
+                pending.remove(videoId)
+                handAsked -= videoId
+                asked += videoId
+                if (candidate == null) QualityUpgradeUiState.notifyUpgradeFailed(failure)
+                return candidate
+            }
+        } catch (cancelled: CancellationException) {
+            synchronized(this) {
+                if (pending[videoId] === waiting) {
+                    forget(videoId)
+                    QualityUpgradeUiState.reset()
+                }
+            }
+            throw cancelled
+        }
+    }
+
+    @Synchronized
     fun refuseUpgrades(videoId: String) {
         refused += videoId
         pending.remove(videoId)
         shelved.remove(videoId)
         handAsked -= videoId
-        Log.d(TAG, "Upgrades refused for $videoId after failure")
     }
 
+    @Synchronized
     fun shelve(videoId: String, result: UpgradeCandidate) {
         shelved[videoId] = result
         asked -= videoId
@@ -191,12 +216,14 @@ object QualityUpgradeManager {
         shelved.remove(videoId)
     }
 
+    @Synchronized
     fun forget(videoId: String) {
         pending.remove(videoId)
         shelved.remove(videoId)
         handAsked -= videoId
     }
 
+    @Synchronized
     fun forgetLastSession() {
         pending.clear()
         shelved.clear()
@@ -206,6 +233,3 @@ object QualityUpgradeManager {
         QualityUpgradeUiState.reset()
     }
 }
-
-
-

@@ -2249,7 +2249,10 @@ class AudioPlaybackService : MediaSessionService() {
                 videoId, song.duration.takeIf { it > 0L }?.div(1000L), applicationContext
             ) ?: return@launch
             if (!playbackRequest.isCurrent(generation) || selectedSong?.sameTrackAs(song) != true) return@launch
-            if (!probeUpgradeCandidate(candidate.url)) {
+            val playable = probeUpgradeCandidate(candidate.url)
+            currentCoroutineContext().ensureActive()
+            if (!playbackRequest.isCurrent(generation) || selectedSong?.sameTrackAs(song) != true) return@launch
+            if (!playable) {
                 QualityUpgradeUiState.notifyUpgradeFailed("The lossless stream did not pass its playback check")
                 QualityUpgradeManager.refuseUpgrades(videoId)
                 return@launch
@@ -3532,6 +3535,7 @@ class AudioPlaybackService : MediaSessionService() {
     private fun clearQualityUpgrade() {
         qualityUpgradeJob?.cancel()
         qualityUpgradeJob = null
+        qualityUpgradeVideoId?.let(QualityUpgradeManager::forget)
         qualityUpgradeVideoId = null
         qualityUpgradeRollback = null
         QualityUpgradeUiState.reset()
