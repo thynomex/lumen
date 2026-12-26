@@ -29,6 +29,20 @@ class PublicLyricsProviderTest {
         assertEquals("Hi there", result.plainLyrics)
         assertEquals(2, result.parsedLines!!.single().words.size)
     }
+    @Test fun betterLyricsArrayPrefersAWordTimedCandidateThatIncludesTheOtherOpening() {
+        val partial = """<tt><body><div><p begin="20s" end="22s"><span begin="20s" end="21s">Later cue</span> <span begin="21s" end="22s">continues</span></p></div></body></tt>"""
+        val fuller = """<tt><body><div><p begin="1s" end="3s"><span begin="1s" end="2s">Opening cue</span> <span begin="2s" end="3s">begins here</span></p><p begin="20s" end="22s"><span begin="20s" end="21s">Later cue</span> <span begin="21s" end="22s">continues</span></p></div></body></tt>"""
+        val provider = BetterLyricsProvider()
+        listOf(
+            listOf(mapOf("ttml" to partial), mapOf("ttml" to fuller)),
+            listOf(mapOf("ttml" to fuller), mapOf("ttml" to partial))
+        ).forEach { candidates ->
+            val result = provider.parsePayload(Gson().toJson(candidates), track)!!
+            assertTrue(result.isWordByWord)
+            assertEquals(1_000L, result.parsedLines!!.first().startTimeMs)
+            assertEquals("Opening cue begins here", result.parsedLines!!.first().content)
+        }
+    }
     @Test fun betterLyricsRejectsAuthErrorsWithoutKeysOrRetries() {
         assertNull(BetterLyricsProvider().parsePayload("""{"error":"Unauthorized","message":"API key required"}"""))
         assertNull(BetterLyricsProvider().parsePayload("<html><body>Denied</body></html>"))

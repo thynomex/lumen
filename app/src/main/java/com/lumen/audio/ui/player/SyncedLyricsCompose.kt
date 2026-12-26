@@ -45,6 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import android.os.Build
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.background
@@ -65,6 +66,8 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -95,6 +98,10 @@ import com.lumen.audio.data.lyrics.LyricWord
 import com.lumen.audio.data.lyrics.LyricsResult
 import com.lumen.audio.model.SongItem
 import com.lumen.audio.ui.theme.GoogleSansFlexNonRounded
+import kotlinx.coroutines.isActive
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.roundToInt
 
 // ════════════════════════════════════════════════════════════════════════════════
 // ─ Data Classes & Constants
@@ -117,6 +124,7 @@ internal fun SyncedLyricsCompose(
     onSeekTo: (Int) -> Unit,
     lyrics: List<LyricLine>,
     currentPositionProvider: () -> Int,
+    isPlaying: Boolean,
     contentColor: Color,
     dynamicAccentColor: Color,
     currentSong: SongItem? = null,
@@ -142,6 +150,57 @@ internal fun SyncedLyricsCompose(
     val rawPosition = rememberUpdatedState(currentPositionProvider)
     val adjustedPosition = remember(resolvedKey) {
         { lyricsPositionMs(rawPosition.value(), offsetState.value) }
+    }
+    val adjustedPositionState = rememberUpdatedState(adjustedPosition)
+    val interpolatedPositionMs = remember(resolvedKey) {
+        mutableFloatStateOf(adjustedPosition().toFloat())
+    }
+    LaunchedEffect(resolvedKey, isPlaying) {
+        var lastMeasuredPosition = adjustedPositionState.value().toFloat()
+        var predictedPosition = lastMeasuredPosition
+        if (!isPlaying) {
+            snapshotFlow { adjustedPositionState.value() }.collect { position ->
+                lastMeasuredPosition = position.toFloat()
+                predictedPosition = lastMeasuredPosition
+                interpolatedPositionMs.floatValue = predictedPosition
+            }
+        } else {
+            var lastFrameNanos = 0L
+            var lastCorrectionNanos = 0L
+            while (isActive) {
+                withFrameNanos { frameTimeNanos ->
+                    val measuredPosition = adjustedPositionState.value().toFloat()
+                    if (lastFrameNanos == 0L) {
+                        lastFrameNanos = frameTimeNanos
+                        lastCorrectionNanos = frameTimeNanos
+                        lastMeasuredPosition = measuredPosition
+                        predictedPosition = measuredPosition
+                    } else {
+                        val frameDeltaMs = (frameTimeNanos - lastFrameNanos) / 1_000_000f
+                        lastFrameNanos = frameTimeNanos
+                        predictedPosition += frameDeltaMs
+
+                        if (measuredPosition != lastMeasuredPosition) {
+                            val errorMs = measuredPosition - predictedPosition
+                            if (abs(errorMs) > 500f) {
+                                predictedPosition = measuredPosition
+                            } else {
+                                val correctionElapsedMs =
+                                    (frameTimeNanos - lastCorrectionNanos) / 1_000_000f
+                                val alpha = 1f - exp(-correctionElapsedMs / 300f)
+                                predictedPosition += errorMs * alpha
+                            }
+                            lastMeasuredPosition = measuredPosition
+                            lastCorrectionNanos = frameTimeNanos
+                        }
+                        interpolatedPositionMs.floatValue = predictedPosition
+                    }
+                }
+            }
+        }
+    }
+    val positionProvider = remember(interpolatedPositionMs) {
+        { interpolatedPositionMs.floatValue.toInt() }
     }
     // The explicit screen override is used by callers that expose the feature,
     // while the persisted QOL preference controls the normal lyrics screen.
@@ -184,15 +243,19 @@ internal fun SyncedLyricsCompose(
         }
     }
 
-    val positionProvider = rememberUpdatedState(adjustedPosition)
     val activeIndex by remember(motionTimeline) {
-        derivedStateOf { motionTimeline.activeIndexAt(positionProvider.value().toLong()) }
+        derivedStateOf { motionTimeline.activeIndexAt(positionProvider().toLong()) }
+    }
+    val scrollDurationMs = if (qol.visualStyle == SpicyVisualStyle.BLOOM) {
+        bloomScrollDurationMs(activeIndex, lyrics, motionTimeline)
+    } else {
+        LyricsMotionSpec.SCROLL_DURATION_MS.toInt()
     }
 
     // A new transition starts at the measured scroll position. User drags take priority.
-    LaunchedEffect(activeIndex, selectionMode, dragging, motionTimeline) {
+    LaunchedEffect(activeIndex, selectionMode, dragging, motionTimeline, scrollDurationMs) {
         if (!dragging && !selectionMode && activeIndex in displayItems.indices) {
-            performSmoothedScroll(listState, activeIndex)
+            performSmoothedScroll(listState, activeIndex, scrollDurationMs)
         }
     }
 
@@ -213,7 +276,7 @@ internal fun SyncedLyricsCompose(
             ) { displayIndex, item ->
                 val line = item.line
                 val inSweep by remember(motionTimeline, displayIndex) {
-                    derivedStateOf { motionTimeline.isSweeping(displayIndex, positionProvider.value().toLong()) }
+                    derivedStateOf { motionTimeline.isSweeping(displayIndex, positionProvider().toLong()) }
                 }
                 val isActive = displayIndex == activeIndex || (!line.isInterlude && inSweep)
                 val isPast = displayIndex < activeIndex
@@ -266,13 +329,14 @@ internal fun SyncedLyricsCompose(
                         ) {
                             InterludeItem(
                                 isActive = true,
-                                currentPositionProvider = adjustedPosition,
+                                currentPositionProvider = positionProvider,
                                 line = line,
                                 nextLineStartMs = if (item.originalIndex + 1 < lyrics.size) {
                                     lyrics[item.originalIndex + 1].startTimeMs
                                 } else {
                                     line.startTimeMs + 5000
                                 },
+                                visualStyle = qol.visualStyle,
                                 accentColor = dynamicAccentColor,
                                 contentColor = contentColor
                             )
@@ -282,7 +346,7 @@ internal fun SyncedLyricsCompose(
                             line = line,
                             isActive = isActive,
                             isPast = isPast,
-                            currentPositionProvider = adjustedPosition,
+                            currentPositionProvider = positionProvider,
                             lineStartMs = line.startTimeMs,
                             lineEndMs = motionTimeline.sweepEndAt(displayIndex),
                             contentColor = contentColor,
@@ -534,7 +598,8 @@ private fun LyricLineItem(
                 litColor = litColor,
                 glowColor = if (visualStyle == SpicyVisualStyle.CLASSIC) accentColor.copy(alpha = 0.5f) else contentColor,
                 visualStyle = visualStyle,
-                fontSizeSp = mainFontSize.value
+                fontSizeSp = mainFontSize.value,
+                allowBloomFlame = visualStyle == SpicyVisualStyle.BLOOM && !line.isBackground
             ) else Modifier
         )
         if (!line.romanizedContent.isNullOrBlank()) {
@@ -573,7 +638,8 @@ private fun LyricLineItem(
                         litColor = litColor,
                         glowColor = if (visualStyle == SpicyVisualStyle.CLASSIC) accentColor.copy(alpha = 0.4f) else contentColor,
                         visualStyle = visualStyle,
-                        fontSizeSp = 20f
+                        fontSizeSp = 20f,
+                        allowBloomFlame = visualStyle == SpicyVisualStyle.BLOOM && !line.isBackground
                     ) else Modifier
                 )
             )
@@ -704,7 +770,8 @@ private fun Modifier.karaokeHighlight(
     litColor: Color,
     glowColor: Color,
     visualStyle: SpicyVisualStyle = SpicyVisualStyle.CLASSIC,
-    fontSizeSp: Float = 36f
+    fontSizeSp: Float = 36f,
+    allowBloomFlame: Boolean = false
 ): Modifier = drawWithCache {
     val layout = layoutProvider()
     val fontSizePx = fontSizeSp.sp.toPx()
@@ -712,7 +779,15 @@ private fun Modifier.karaokeHighlight(
         (SpicyLyricsPhysics.BLOOM_FADE_EM * fontSizePx).coerceIn(12f, 96f)
     } else 0f
     val sweep = layout?.let {
-        KaraokeSweep(words, it.layoutInput.text.length, wordOffset, fixedFeather) { index ->
+        KaraokeSweep(
+            words = words,
+            textLength = it.layoutInput.text.length,
+            wordOffset = wordOffset,
+            fixedFeatherPx = fixedFeather,
+            layoutText = it.layoutInput.text.text,
+            fontSizePx = fontSizePx,
+            allowBloomFlame = allowBloomFlame
+        ) { index ->
             val box = it.getBoundingBox(index)
             val line = it.getLineForOffset(index)
             KaraokeSweep.Glyph(box.left, box.right, it.getLineTop(line), it.getLineBottom(line),
@@ -787,9 +862,48 @@ private fun ContentDrawScope.drawKaraokeSweep(
 
     // Spicy Lyrics Bloom & Spring per-word draw-phase lift, held-word bloom emphasis, and luminous white glow.
     val padY = fontSizePx * 0.25f
+    if (visualStyle == SpicyVisualStyle.BLOOM) {
+        for (letter in sweep.flameLetters) {
+            val span = sweep.spans[letter.spanIndex]
+            val progress = sweep.progress[letter.wordIndex]
+            val front = span.front(progress)
+            val edgeX = span.left + front
+            if (edgeX <= letter.left) continue
+
+            val frameIndex = letter.frameIndex
+            val wordScale = sweep.flameScale[frameIndex]
+            val offsetX = sweep.flameOffsetXEm[frameIndex] * fontSizePx
+            val offsetY = sweep.flameOffsetYEm[frameIndex] * fontSizePx
+            val glowAlpha = sweep.flameGlowAlpha[frameIndex]
+            val shadow = if (glowAlpha > 0.01f) {
+                androidx.compose.ui.graphics.Shadow(
+                    glowBaseColor.copy(alpha = glowAlpha),
+                    blurRadius = (fontSizePx * 0.17f + 1f).coerceIn(6f, 26f)
+                )
+            } else null
+            val brush = if (edgeX < letter.right + span.feather) {
+                sweepPaint.update(edgeX - span.feather, span.feather, rtl = false)
+            } else null
+            drawBloomFlameGlyph(
+                layout = layout,
+                left = letter.left,
+                top = letter.top,
+                right = letter.right,
+                bottom = letter.bottom,
+                scaleFactor = wordScale,
+                offsetX = offsetX,
+                offsetY = offsetY,
+                shadow = shadow,
+                brush = brush,
+                color = color
+            )
+        }
+    }
+
     for (spanIndex in sweep.spans.indices) {
         val span = sweep.spans[spanIndex]
         val wIdx = span.word
+        if (visualStyle == SpicyVisualStyle.BLOOM && sweep.isFlameWord(wIdx)) continue
         val progress = sweep.progress[wIdx]
         val linear = sweep.linearProgress[wIdx]
         val elapsed = sweep.elapsedMs[wIdx]
@@ -837,6 +951,45 @@ private fun ContentDrawScope.drawKaraokeSweep(
     }
 }
 
+private fun ContentDrawScope.drawBloomFlameGlyph(
+    layout: TextLayoutResult,
+    left: Float,
+    top: Float,
+    right: Float,
+    bottom: Float,
+    scaleFactor: Float,
+    offsetX: Float,
+    offsetY: Float,
+    shadow: androidx.compose.ui.graphics.Shadow?,
+    brush: Brush?,
+    color: Color
+) {
+    val pivotX = (left + right) * 0.5f
+    val pivotY = top + (bottom - top) * 0.8f
+    val transformedLeft = pivotX + (left - pivotX) * scaleFactor + offsetX
+    val transformedRight = pivotX + (right - pivotX) * scaleFactor + offsetX
+    val transformedTop = pivotY + (top - pivotY) * scaleFactor + offsetY
+    val transformedBottom = pivotY + (bottom - pivotY) * scaleFactor + offsetY
+    val shadowPadding = if (shadow == null) 1f else shadow.blurRadius * 2f
+
+    // Establish the clip before the local letter transform so neighboring glyphs
+    // remain in the original text layout while this glyph grows and lifts.
+    clipRect(
+        transformedLeft - shadowPadding,
+        transformedTop - shadowPadding,
+        transformedRight + shadowPadding,
+        transformedBottom + shadowPadding
+    ) {
+        withTransform({
+            translate(left = offsetX, top = offsetY)
+            scale(scaleFactor, scaleFactor, pivot = Offset(pivotX, pivotY))
+        }) {
+            if (brush == null) drawText(layout, color = color, shadow = shadow)
+            else drawText(layout, brush = brush, shadow = shadow)
+        }
+    }
+}
+
 private fun ContentDrawScope.drawLitClip(
     layout: TextLayoutResult,
     color: Color,
@@ -859,6 +1012,7 @@ private fun InterludeItem(
     currentPositionProvider: () -> Int,
     line: LyricLine,
     nextLineStartMs: Long,
+    visualStyle: SpicyVisualStyle,
     accentColor: Color,
     contentColor: Color
 ) {
@@ -869,20 +1023,37 @@ private fun InterludeItem(
             .padding(start = 28.dp, end = 24.dp, top = 22.dp, bottom = 22.dp)
             .height(34.dp)
     ) {
-        val progress = if (isActive) {
-            ((currentPositionProvider() - line.startTimeMs).toFloat() / duration).coerceIn(0f, 1f)
-        } else 0f
+        val elapsedMs = if (isActive) currentPositionProvider() - line.startTimeMs else 0L
+        val progress = (elapsedMs.toFloat() / duration).coerceIn(0f, 1f)
+        val isBloom = visualStyle == SpicyVisualStyle.BLOOM
+        val groupScale = if (isBloom) {
+            SpicyLyricsPhysics.bloomInterludeGroupScale(elapsedMs.toFloat(), duration.toFloat())
+        } else 1f
+        val groupOpacity = if (isBloom) {
+            SpicyLyricsPhysics.bloomInterludeGroupOpacity(elapsedMs.toFloat(), duration.toFloat())
+        } else 1f
         val baseRadius = 7.dp.toPx()
         val spacing = 22.dp.toPx()
         val cy = size.height * 0.55f
         val emPx = 36.dp.toPx()
+        val groupCenterX = baseRadius + spacing
 
         for (i in 0..2) {
-            val scale = SpicyLyricsPhysics.interludeDotScale(i, progress)
-            val yOffset = SpicyLyricsPhysics.interludeDotYOffsetFraction(i, progress) * emPx
-            val alpha = SpicyLyricsPhysics.interludeDotOpacity(i, progress)
+            val scale = if (isBloom) groupScale else SpicyLyricsPhysics.interludeDotScale(i, progress)
+            val yOffset = if (isBloom) 0f else
+                SpicyLyricsPhysics.interludeDotYOffsetFraction(i, progress) * emPx
+            val alpha = (
+                if (isBloom) {
+                    SpicyLyricsPhysics.bloomInterludeDotOpacity(i, elapsedMs.toFloat(), duration.toFloat())
+                } else {
+                    SpicyLyricsPhysics.interludeDotOpacity(i, progress)
+                }
+            ) * groupOpacity
             val radius = baseRadius * scale
-            val cx = baseRadius + i * spacing
+            val baseCenterX = baseRadius + i * spacing
+            val cx = if (isBloom) {
+                groupCenterX + (baseCenterX - groupCenterX) * groupScale
+            } else baseCenterX
             val center = Offset(cx, cy + yOffset)
 
             // Soft Spicy Lyrics luminous white glow behind active dot
@@ -970,7 +1141,8 @@ private fun backingExit() =
 
 private suspend fun performSmoothedScroll(
     listState: androidx.compose.foundation.lazy.LazyListState,
-    activeIndex: Int
+    activeIndex: Int,
+    scrollDurationMs: Int
 ) {
     val visibleItem = listState.layoutInfo.visibleItemsInfo
         .firstOrNull { it.index == activeIndex }
@@ -990,7 +1162,7 @@ private suspend fun performSmoothedScroll(
                 animState.animateTo(
                     targetValue = targetCenterOffset.toFloat(),
                     animationSpec = tween(
-                        durationMillis = LyricsMotionSpec.SCROLL_DURATION_MS.toInt(),
+                        durationMillis = scrollDurationMs,
                         easing = LyricsMotionSpec.ScrollEasing
                     )
                 ) {
@@ -1006,6 +1178,24 @@ private suspend fun performSmoothedScroll(
             scrollOffset = -(viewportHeight / 2).coerceAtLeast(0)
         )
     }
+}
+
+private fun bloomScrollDurationMs(
+    activeIndex: Int,
+    lyrics: List<LyricLine>,
+    timeline: LyricsMotionTimeline
+): Int {
+    if (activeIndex !in lyrics.indices) return LyricsMotionSpec.SCROLL_DURATION_MS.toInt()
+    val targetLine = lyrics[activeIndex]
+    if (targetLine.isBackground || targetLine.isInterlude) return LyricsMotionSpec.SCROLL_DURATION_MS.toInt()
+    val previousMainIndex = (activeIndex - 1 downTo 0).firstOrNull {
+        !lyrics[it].isBackground && !lyrics[it].isInterlude
+    }
+        ?: return LyricsMotionSpec.SCROLL_DURATION_MS.toInt()
+    val roomMs = (targetLine.startTimeMs - timeline.sweepEndAt(previousMainIndex))
+        .coerceIn(200L, 750L)
+    val share = (roomMs - 200L) / 550f
+    return (480f + 270f * share).roundToInt()
 }
 
 /**

@@ -404,6 +404,7 @@ internal fun FullScreenLyricsOverlay(
                             onSeekTo = { resetTimer(); onSeekTo(it) },
                             lyrics = syncedLyrics,
                             currentPositionProvider = currentPositionProvider,
+                            isPlaying = isPlaying,
                             contentColor = contentColor,
                             dynamicAccentColor = dynamicAccentColor,
                             currentSong = currentSong,

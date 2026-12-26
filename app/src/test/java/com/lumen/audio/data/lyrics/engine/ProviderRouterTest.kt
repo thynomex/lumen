@@ -1,6 +1,7 @@
 package com.lumen.audio.data.lyrics.engine
 
 import com.lumen.audio.data.lyrics.*
+import com.lumen.audio.data.lyrics.providers.BetterLyricsProvider
 import com.lumen.audio.data.lyrics.providers.LyricsProvider
 import org.junit.Assert.*
 import org.junit.Test
@@ -34,7 +35,7 @@ class ProviderRouterTest {
         val caller = Executors.newSingleThreadExecutor()
         try {
             val future = caller.submit<LyricsResult?> {
-                router.searchAll(track, "en", cancelOnEarlyWin = false) { _, value ->
+                router.searchAll(track, "en") { _, value ->
                     if (value != null) assertNotNull(value.parsedLines)
                     callbacks.incrementAndGet()
                 }
@@ -113,9 +114,75 @@ class ProviderRouterTest {
             }
             val engine = LyricsDecisionEngine(ConfidenceScorer())
             assertSame(result, engine.resolveSearch(winner) { error("TTML triggered fallback") })
+            winner!!.lyricsQualityReviewVersion = LyricsCompleteness.CURRENT_REVIEW_VERSION
             assertEquals(LyricsDecisionEngine.FetchDecision.USE_CACHE, engine.decideFetch(winner, false))
             assertEquals(1, calls.get())
         } finally { router.shutdown() }
+    }
+
+    @Test fun fullerLineSyncedCandidateReplacesPartialBetterLyricsWordTiming() {
+        val partialTtml = """<tt><body><div><p begin="20s" end="22s"><span begin="20s" end="21s">Later cue</span> <span begin="21s" end="22s">continues</span></p></div></body></tt>"""
+        val partial = BetterLyricsProvider().parsePayload(partialTtml, track)!!
+        val fuller = LyricsResult(
+            syncedLyrics = "[00:01.00]Opening cue\n[00:20.00]Later cue continues",
+            matchedTitle = track.cleanedTitle,
+            matchedArtist = track.cleanedArtist,
+            matchedDuration = 180f
+        ).prepareParsedLines()
+        assertEquals(1_000L, fuller.parsedLines!!.first().startTimeMs)
+        assertEquals(20_000L, partial.parsedLines!!.first().startTimeMs)
+        assertTrue(partial.isWordByWord)
+
+        val fullStarted = CountDownLatch(1)
+        val appleMusicReported = CountDownLatch(1)
+        val partialReported = CountDownLatch(1)
+        val releaseFull = CountDownLatch(1)
+        val fullerReturned = CountDownLatch(1)
+        val router = ProviderRouter(listOf(
+            provider("BetterLyrics") {
+                check(fullStarted.await(2, TimeUnit.SECONDS))
+                partial
+            },
+            provider("Full Lyrics") {
+                fullStarted.countDown()
+                check(partialReported.await(2, TimeUnit.SECONDS))
+                check(releaseFull.await(2, TimeUnit.SECONDS))
+                fullerReturned.countDown()
+                fuller
+            },
+            provider("Apple Music fixture") {
+                check(partialReported.await(2, TimeUnit.SECONDS))
+                null
+            }
+        ), ConfidenceScorer(), ProviderStats())
+        val caller = Executors.newSingleThreadExecutor()
+        try {
+            val search = caller.submit<LyricsResult?> {
+                router.searchAll(track, "en") { name, result ->
+                    if (name == "Apple Music fixture" && result == null) appleMusicReported.countDown()
+                    if (name == "BetterLyrics" && result === partial) partialReported.countDown()
+                }
+            }
+            assertTrue(fullStarted.await(2, TimeUnit.SECONDS))
+            assertTrue(appleMusicReported.await(2, TimeUnit.SECONDS))
+            try {
+                search.get(150, TimeUnit.MILLISECONDS)
+                fail("The search must wait for the fuller provider after Apple Music completes")
+            } catch (_: TimeoutException) { }
+            releaseFull.countDown()
+            val winner = search.get(2, TimeUnit.SECONDS)!!
+
+            assertSame(fuller, winner)
+            assertTrue(winner.confidence >= ConfidenceScorer.THRESHOLD_SHOW)
+            assertEquals(1_000L, winner.parsedLines!!.first().startTimeMs)
+            assertTrue(fullerReturned.await(2, TimeUnit.SECONDS))
+            assertEquals(LyricsDecisionEngine.FetchDecision.USE_CACHE,
+                LyricsDecisionEngine(ConfidenceScorer()).decideFetch(winner, false))
+        } finally {
+            releaseFull.countDown()
+            router.shutdown()
+            caller.shutdownNow()
+        }
     }
 
     private fun provider(name: String, search: () -> LyricsResult?) = object : LyricsProvider {

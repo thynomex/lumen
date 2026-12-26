@@ -89,3 +89,9 @@
 -dontwarn javax.script.**
 # Rhino probes optional desktop JavaBeans support, absent on Android.
 -dontwarn java.beans.**
+
+# SharedPreferences holds listeners weakly. A field read only at registration
+# may be the only strong reference keeping future preference updates alive.
+-keepclassmembers,allowobfuscation class com.lumen.audio.** {
+    android.content.SharedPreferences$OnSharedPreferenceChangeListener *;
+}

@@ -154,7 +154,10 @@ class LyricsDiskCacheTest {
             }
         }
         LyricsCacheManager(directory, prepareResult = prepare).use { cache ->
-            val result = LyricsResult(syncedLyrics = LyricsParsingTest.wordTtml(20), confidence = 0.95f)
+            val result = LyricsResult(
+                syncedLyrics = LyricsParsingTest.wordTtml(20), confidence = 0.95f,
+                lyricsQualityReviewVersion = LyricsCompleteness.CURRENT_REVIEW_VERSION
+            )
             cache.put(track, result)
             cache.awaitIdle()
             assertEquals(1, parses)

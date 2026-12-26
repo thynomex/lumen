@@ -33,7 +33,7 @@ class LyricsUpgradeTest {
         val caller = Executors.newSingleThreadExecutor()
         try {
             val search = caller.submit<LyricsResult?> {
-                router.searchAll(track, "en", cancelOnEarlyWin = false) { _, value ->
+                router.searchAll(track, "en") { _, value ->
                     if (value != null) { order.add(value.isWordByWord); firstPaint.countDown() }
                 }
             }
@@ -49,6 +49,25 @@ class LyricsUpgradeTest {
         val current = result(true).apply { confidence = 0.65f }
         val newer = result(false).apply { confidence = 0.99f }
         assertEquals(LyricsDecisionEngine.Decision.KEEP_CURRENT, LyricsDecisionEngine(ConfidenceScorer()).decide(newer, current))
+    }
+
+    @Test fun fullerLineSyncedTextCanReplacePartialWordByWordLyrics() {
+        val partial = LyricsResult(
+            syncedLyrics = """<tt><body><div><p begin="20s" end="22s"><span begin="20s" end="21s">Later cue</span> <span begin="21s" end="22s">continues</span></p></div></body></tt>""",
+            providerName = "BetterLyrics"
+        ).prepareParsedLines()
+        val fuller = LyricsResult(
+            syncedLyrics = "[00:01.00]Opening cue\n[00:20.00]Later cue continues",
+            matchedTitle = track.cleanedTitle,
+            matchedArtist = track.cleanedArtist,
+            matchedDuration = 180f
+        ).prepareParsedLines()
+        val scorer = ConfidenceScorer()
+        partial.confidence = scorer.score(partial, track)
+        fuller.confidence = scorer.score(fuller, track)
+
+        assertEquals(LyricsDecisionEngine.Decision.ACCEPT,
+            LyricsDecisionEngine(scorer).decide(fuller, partial))
     }
     @Test fun circuitBreakerStopsRepeatedUnavailableProviderWithoutSleeping() {
         val calls = AtomicInteger()

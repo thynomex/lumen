@@ -9,6 +9,7 @@ import android.util.Log
 import com.lumen.audio.data.lyrics.ConfidenceScorer
 import com.lumen.audio.data.lyrics.LrcLibApi
 import com.lumen.audio.data.lyrics.LyricsNormalizer
+import com.lumen.audio.data.lyrics.LyricsCompleteness
 import com.lumen.audio.data.lyrics.LyricsResult
 import com.lumen.audio.data.lyrics.MetadataRepair
 import com.lumen.audio.data.lyrics.TrackMetadata
@@ -201,8 +202,11 @@ class LyricsFetchManager private constructor(context: Context) {
                     callback.onProviderResult(if (refind) "Offline" else offline.providerName.orEmpty(), offline)
                     callback.onLyricsFound(offline)
                 }
-                if (shouldSearchProvidersForSavedLyrics(refind, offlineOnly)) {
-                    launchBackgroundUpgrade(track, offline, callback, explicit = true)
+                val needsCompletenessReview = offline.isWordByWord &&
+                    offline.lyricsQualityReviewVersion < LyricsCompleteness.CURRENT_REVIEW_VERSION
+                if (shouldSearchProvidersForSavedLyrics(refind, offlineOnly) ||
+                    (!offlineOnly && !dataSaverEnabled() && needsCompletenessReview)) {
+                    launchBackgroundUpgrade(track, offline, callback, explicit = refind)
                 }
                 return@submit
             }
@@ -226,7 +230,7 @@ class LyricsFetchManager private constructor(context: Context) {
                     }
 
                     LyricsDecisionEngine.FetchDecision.USE_CACHE_AND_SEARCH_BACKGROUND -> {
-                        telemetry.logCacheStatus("HIT_UNSYNCED", "showing cached, searching for synced")
+                        telemetry.logCacheStatus("HIT_RECHECK", "showing cached, searching providers for fuller lyrics")
                         mainHandler.post {
                             callback.onProviderResult(cached.providerName.orEmpty(), cached)
                             callback.onLyricsFound(cached)
@@ -290,6 +294,7 @@ class LyricsFetchManager private constructor(context: Context) {
                 LyricsDecisionEngine.Decision.ACCEPT,
                 LyricsDecisionEngine.Decision.SHOW_AND_CONTINUE -> {
                     val accepted = requireNotNull(result)
+                    accepted.lyricsQualityReviewVersion = LyricsCompleteness.CURRENT_REVIEW_VERSION
                     cacheManager.put(track, accepted)
                     saveOffline(track, accepted)
                     telemetry.logResult(accepted, "ACCEPTED")
@@ -408,11 +413,18 @@ class LyricsFetchManager private constructor(context: Context) {
                 decision == LyricsDecisionEngine.Decision.REPLACE_WITH_WORD_BY_WORD ||
                 decision == LyricsDecisionEngine.Decision.ACCEPT
             ) {
+                result.lyricsQualityReviewVersion = LyricsCompleteness.CURRENT_REVIEW_VERSION
                 cacheManager.put(track, result)
                 saveOffline(track, result)
                 telemetry.logResult(result, "BACKGROUND_UPGRADE")
                 mainHandler.post { callback.onLyricsUpgraded(result) }
+                return
             }
+        }
+        if (current.isWordByWord && current.lyricsQualityReviewVersion < LyricsCompleteness.CURRENT_REVIEW_VERSION) {
+            current.lyricsQualityReviewVersion = LyricsCompleteness.CURRENT_REVIEW_VERSION
+            cacheManager.put(track, current)
+            saveOffline(track, current)
         }
     }
 
@@ -420,7 +432,7 @@ class LyricsFetchManager private constructor(context: Context) {
         track: TrackMetadata,
         onProviderResult: (String, LyricsResult?) -> Unit = { _, _ -> }
     ): LyricsResult? = try {
-        router.searchAll(track, track.detectedLanguage, cancelOnEarlyWin = true, onProviderResult = onProviderResult)
+        router.searchAll(track, track.detectedLanguage, onProviderResult = onProviderResult)
     } finally {
         // Interrupting a provider Future does not reliably interrupt a socket body read.
         // The manager serializes rounds, so these calls belong to the round just completed.
@@ -445,9 +457,13 @@ class LyricsFetchManager private constructor(context: Context) {
                 val session = LyricsHttpSession()
                 val search = ProviderRouter(createProviders(session), ConfidenceScorer(), providerStats)
                 try {
-                    search.searchAll(track, track.detectedLanguage, cancelOnEarlyWin = true)
+                    search.searchAll(track, track.detectedLanguage)
                         ?.takeIf { it.hasLyrics() && it.confidence >= ConfidenceScorer.THRESHOLD_SHOW }
-                        ?.also { cacheManager.put(track, it); saveOffline(track, it) }
+                        ?.also {
+                            it.lyricsQualityReviewVersion = LyricsCompleteness.CURRENT_REVIEW_VERSION
+                            cacheManager.put(track, it)
+                            saveOffline(track, it)
+                        }
                 } finally {
                     session.cancelAll()
                     search.shutdown()

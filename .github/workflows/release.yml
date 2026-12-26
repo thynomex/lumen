@@ -73,6 +73,17 @@ jobs:
           PY
           sha256sum lumen-release.apk > checksum.txt
 
+      - name: Check plain-language release notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        id: release-notes
+        run: |
+          notes=".github/release-notes/${GITHUB_REF_NAME}.md"
+          if [ ! -f "$notes" ]; then
+            echo "Missing plain-language release notes at $notes" >&2
+            exit 1
+          fi
+          echo "path=$notes" >> "$GITHUB_OUTPUT"
+
       - name: Upload Release APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -90,8 +101,6 @@ jobs:
           files: |
             app/build/outputs/apk/release/lumen-release.apk
             app/build/outputs/apk/release/checksum.txt
-          generate_release_notes: true
-          body: |
-            Download `lumen-release.apk` for Android. Verify it with `sha256sum -c checksum.txt`.
+          body_path: ${{ steps.release-notes.outputs.path }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

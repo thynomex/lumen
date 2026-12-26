@@ -100,8 +100,8 @@ android {
             def value = localProps.getProperty(key) ?: System.getenv(key) ?: ''
             buildConfigField 'String', key, groovy.json.JsonOutput.toJson(value)
         }
-        versionCode 14
-        versionName "1.8.5"
+        versionCode 15
+        versionName "1.8.6"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -138,14 +138,6 @@ android {
             shrinkResources true
             signingConfig isReleaseSigningReady ? signingConfigs.release : signingConfigs.debug
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-        }
-
-        perf {
-            initWith release
-            applicationIdSuffix ".perf"
-            versionNameSuffix "-perf"
-            signingConfig isReleaseSigningReady ? signingConfigs.release : signingConfigs.debug
-            matchingFallbacks = ['release']
         }
 
         debug {

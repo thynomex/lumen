@@ -51,7 +51,6 @@ private suspend fun artwork(context: Context, url: String): Bitmap? = withContex
         if (raw.config == Bitmap.Config.ARGB_8888) raw else raw.copy(Bitmap.Config.ARGB_8888,false)
     } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
 }
-
 private fun tint(art: Bitmap?) = art?.let { Palette.from(it).generate().getDominantColor(neutral) } ?: neutral
 
 @Composable
@@ -94,7 +93,7 @@ internal fun LumenRecapScreen(player: PlayerSharedViewModel, close: () -> Unit) 
     var hub by remember { mutableStateOf(false) }
     var held by remember { mutableStateOf(false) }
     var playlist by remember { mutableStateOf(false) }
-    var sound by remember { mutableStateOf(false) }
+    var sound by remember { mutableStateOf(true) }
     var status by remember { mutableStateOf("") }
     var exporting by remember { mutableStateOf<Job?>(null) }
     var position by remember(period) { mutableLongStateOf(0L) }
@@ -137,7 +136,7 @@ internal fun LumenRecapScreen(player: PlayerSharedViewModel, close: () -> Unit) 
     }
     BackHandler { if (!hub && ready) hub = true else close() }
     if (data != null && sound && ready && !hub) {
-        val track = data.stats.topTracks.getOrNull(if (scene == RecapScene.Countdown) 1 else 0) ?: data.stats.topTracks.firstOrNull()
+        val trackIndex = when (scene) { RecapScene.Opening, RecapScene.Plays, RecapScene.Discovery, RecapScene.TopSong, RecapScene.TopArtist, RecapScene.Summary -> 0; RecapScene.Time, RecapScene.Tracks, RecapScene.Countdown -> scene.ordinal % 3; else -> (scene.ordinal + 1) % 3 }; val track = data.stats.topTracks.getOrNull(trackIndex) ?: data.stats.topTracks.firstOrNull()
         if (track != null) RecapPreview(app, player, track.songId, track.thumbnailUrl, running) { status = it }
     }
     fun export(video: Boolean) {

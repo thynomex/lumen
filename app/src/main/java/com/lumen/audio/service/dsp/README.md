@@ -2,7 +2,11 @@
 
 ## DSP contract
 
-The chain is FloatDspChainProcessor followed by StereoBalanceProcessor. The service disables Media3's separate float-output path so high-resolution decoder output cannot skip custom processors. PCM16 stays PCM16 at the sink, with float calculations and rounded, bounded conversion inside DSP. The processor also accepts and preserves stereo PCM_FLOAT directly. Unsupported channels, encodings and rates outside 8000 through 192000 Hz return AudioFormat.NOT_SET.
+FloatDspChainProcessor and StereoBalanceProcessor preserve the incoming channel layout and sample encoding. Mono and stereo PCM16, packed little-endian PCM24, integer PCM32 and float are supported from 8 to 384 kHz. Stereo PCM16 and float through 192 kHz can use the existing JNI engine for ten filters. Extended banks and formats use the same stages in Kotlin. Decoder and device capabilities determine the format delivered by Media3. USB bit-perfect mode locks the controls and passes audio through without quantizing it.
+
+Graphic mode keeps the original ten slots and can interleave ten additional frequencies. Parametric mode lets users edit ten peak or shelf filters. The same custom preset store saves all three layouts. Track and album ReplayGain use local tags instead of LUFS normalization while selected. The Effects screen samples stereo peaks only while started.
+
+The packaged AutoEQ filter parameters and the adapted ReplayGain reader originate in SpatialFlow 1.8.4 by Shubham Karande under Apache 2.0. See the repository LICENSE and NOTICE. The optional online catalog uses [AutoEq](https://github.com/jaakkopasanen/AutoEq) model measurements. A valid index is reused for 24 hours and retained when a refresh fails. Saved presets remain in local settings independently of the cache.
 
 DspConfig is immutable. DspBands defensively copies arrays and exposes no mutable storage. Control updates prepare coefficients and oscillator increments before publishing one volatile snapshot. queueInput reads it without locking. RBJ transposed direct-form II stores nine adjacent floats per band. Flat bands within 0.05 dB are skipped. Parameters ramp over approximately 5 ms. State updates flush denormals and guard non-finite values. A bounded Pade soft clipper follows all stages.
 

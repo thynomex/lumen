@@ -1,6 +1,7 @@
 package com.lumen.audio.data.lyrics.engine
 
 import com.lumen.audio.data.lyrics.ConfidenceScorer
+import com.lumen.audio.data.lyrics.LyricsCompleteness
 import com.lumen.audio.data.lyrics.LyricsResult
 
 /**
@@ -45,6 +46,14 @@ class LyricsDecisionEngine(private val scorer: ConfidenceScorer) {
         // We have current lyrics — should we replace them?
         val currentConfidence = currentlyShowing.confidence
 
+        if (confidence >= ConfidenceScorer.THRESHOLD_SHOW &&
+            LyricsCompleteness.isStrictlyMoreComplete(newResult, currentlyShowing)) {
+            return Decision.ACCEPT
+        }
+        if (LyricsCompleteness.isStrictlyMoreComplete(currentlyShowing, newResult)) {
+            return Decision.KEEP_CURRENT
+        }
+
         // Upgrade: synced → word-by-word (highest priority upgrade)
         if (!currentlyShowing.isWordByWord && newResult.isWordByWord && confidence >= ConfidenceScorer.THRESHOLD_SHOW) {
             return Decision.REPLACE_WITH_WORD_BY_WORD
@@ -84,6 +93,11 @@ class LyricsDecisionEngine(private val scorer: ConfidenceScorer) {
         if (cachedResult != null && cachedResult.hasLyrics()) {
             // Useful cached lyrics avoid speculative provider traffic while saving data.
             if (!allowBackgroundUpgrade) return FetchDecision.USE_CACHE
+            // Recheck legacy word-timed caches once under the provider-completeness policy.
+            if (cachedResult.isWordByWord &&
+                cachedResult.lyricsQualityReviewVersion < LyricsCompleteness.CURRENT_REVIEW_VERSION) {
+                return FetchDecision.USE_CACHE_AND_SEARCH_BACKGROUND
+            }
             // Accepted synced lyrics do not need a full provider search on every play.
             if ((cachedResult.isSynced || cachedResult.isWordByWord) &&
                 cachedResult.confidence >= ConfidenceScorer.THRESHOLD_ACCEPT) {

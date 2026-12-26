@@ -1,6 +1,7 @@
 package com.lumen.audio.data.lyrics.engine
 
 import com.lumen.audio.data.lyrics.ConfidenceScorer
+import com.lumen.audio.data.lyrics.LyricsCompleteness
 import com.lumen.audio.data.lyrics.LyricsResult
 import com.lumen.audio.data.lyrics.engine.LyricsDecisionEngine.FetchDecision
 import org.junit.Assert.assertEquals
@@ -13,6 +14,21 @@ class LyricsCacheDecisionTest {
     fun acceptedSyncedCacheDoesNotStartAnotherProviderRace() {
         val cached = LyricsResult(syncedLyrics = "[00:01.00]Cached line", isSynced = true, confidence = 0.9f)
         repeat(100) { assertEquals(FetchDecision.USE_CACHE, engine.decideFetch(cached, false)) }
+    }
+
+    @Test
+    fun legacyWordByWordCacheGetsOneCompletenessReview() {
+        val cached = LyricsResult(
+            syncedLyrics = "[00:20.00]<00:20.00>Cached words<00:21.00>",
+            providerName = "BetterLyrics",
+            isSynced = true,
+            isWordByWord = true,
+            confidence = 0.9f
+        )
+        assertEquals(FetchDecision.USE_CACHE_AND_SEARCH_BACKGROUND, engine.decideFetch(cached, false))
+
+        cached.lyricsQualityReviewVersion = LyricsCompleteness.CURRENT_REVIEW_VERSION
+        assertEquals(FetchDecision.USE_CACHE, engine.decideFetch(cached, false))
     }
 
     @Test

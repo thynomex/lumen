@@ -3,6 +3,7 @@
 package com.lumen.audio.data.lyrics.engine
 
 import com.lumen.audio.data.lyrics.ConfidenceScorer
+import com.lumen.audio.data.lyrics.LyricsCompleteness
 import com.lumen.audio.data.lyrics.LyricsResult
 import com.lumen.audio.data.lyrics.TrackMetadata
 import com.lumen.audio.data.lyrics.providers.LyricsProvider
@@ -18,8 +19,8 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Dispatches lyrics search to all providers in parallel.
- * Races at most eight workers. A usable karaoke result wins once Apple Music
- * finishes; otherwise return the best result as soon as every provider completes.
+ * Races at most eight workers and accepts results for up to six seconds so a
+ * word-timed partial source cannot cancel providers that may return fuller text.
  */
 class ProviderRouter(
     providers: List<LyricsProvider>,
@@ -51,8 +52,8 @@ class ProviderRouter(
 
     /**
      * Search all providers in parallel and return the best result.
-     * This method blocks until a high-confidence result is found or all providers
-     * finish.
+     * This method blocks until all providers finish or the six-second deadline
+     * expires, then returns the best result seen so far.
      *
      * @param track    Normalized track metadata
      * @param language Detected language for stats tracking
@@ -61,30 +62,22 @@ class ProviderRouter(
     fun searchAll(
         track: TrackMetadata?,
         language: String,
-        cancelOnEarlyWin: Boolean = true,
         onProviderResult: (String, LyricsResult?) -> Unit = { _, _ -> }
     ): LyricsResult? {
         if (providers.isEmpty() || track == null) return null
 
         val orderedProviders = stats.getOrderedProviders(providers, language)
         val bestResult = AtomicReference<LyricsResult>(null)
-        val earlyWin = AtomicBoolean(false)
         val acceptingResults = AtomicBoolean(true)
         val remainingProviders = AtomicInteger(orderedProviders.size)
         val lock = Object()
         val futures = ArrayList<Future<*>>()
-        val appleMusicFinished = AtomicBoolean(
-            orderedProviders.none { it.getName().contains("Apple Music", ignoreCase = true) }
-        )
-
         try {
             for (provider in orderedProviders) {
                 if (Thread.currentThread().isInterrupted) break
                 val future = executor.submit {
-                    val isAppleMusic = provider.getName().contains("Apple Music", ignoreCase = true)
                     try {
-                        if (!acceptingResults.get() || Thread.currentThread().isInterrupted ||
-                            (earlyWin.get() && cancelOnEarlyWin)) return@submit
+                        if (!acceptingResults.get() || Thread.currentThread().isInterrupted) return@submit
 
                         if ((openUntil[provider.getName()] ?: 0L) > System.nanoTime()) return@submit
                         val result = provider.search(track)
@@ -119,14 +112,6 @@ class ProviderRouter(
                         }
                     } finally {
                         synchronized(lock) {
-                            if (isAppleMusic) appleMusicFinished.set(true)
-                            val best = bestResult.get()
-                            if (best?.isWordByWord == true &&
-                                best.confidence >= ConfidenceScorer.THRESHOLD_SHOW &&
-                                appleMusicFinished.get()) {
-                                earlyWin.set(true)
-                                lock.notifyAll()
-                            }
                             // Future.isDone is set after this block. Count every completion here.
                             if (remainingProviders.decrementAndGet() == 0) lock.notifyAll()
                         }
@@ -137,8 +122,7 @@ class ProviderRouter(
 
             synchronized(lock) {
                 val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS)
-                while (remainingProviders.get() > 0 && !(cancelOnEarlyWin && earlyWin.get()) &&
-                    !Thread.currentThread().isInterrupted) {
+                while (remainingProviders.get() > 0 && !Thread.currentThread().isInterrupted) {
                     val remaining = deadline - System.nanoTime()
                     if (remaining <= 0) break
                     try {
@@ -173,6 +157,9 @@ class ProviderRouter(
         // Instrumental markers must never displace usable vocals.
         if (newResult.hasLyrics() != current.hasLyrics()) return newResult.hasLyrics()
         val currentConfidence = current.confidence
+
+        if (LyricsCompleteness.isStrictlyMoreComplete(newResult, current)) return true
+        if (LyricsCompleteness.isStrictlyMoreComplete(current, newResult)) return false
         
         if (newConfidence < ConfidenceScorer.THRESHOLD_SHOW && currentConfidence >= ConfidenceScorer.THRESHOLD_SHOW) return false
 

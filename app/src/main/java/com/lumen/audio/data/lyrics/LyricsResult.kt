@@ -17,7 +17,8 @@ data class LyricsResult(
     @field:com.google.gson.annotations.SerializedName("matchedArtist") var matchedArtist: String? = null,
     @field:com.google.gson.annotations.SerializedName("matchedAlbum") var matchedAlbum: String? = null,
     @field:com.google.gson.annotations.SerializedName("matchedDuration") var matchedDuration: Float = 0f,
-    @field:com.google.gson.annotations.SerializedName("fetchTimestamp") var fetchTimestamp: Long = System.currentTimeMillis()
+    @field:com.google.gson.annotations.SerializedName("fetchTimestamp") var fetchTimestamp: Long = System.currentTimeMillis(),
+    @field:com.google.gson.annotations.SerializedName("lyricsQualityReviewVersion") var lyricsQualityReviewVersion: Int = 0
 ) {
     // Shared by provider, winner and L1-cache callbacks; never serialized to disk.
     @Transient

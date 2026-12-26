@@ -47,6 +47,7 @@ class LyricsParsingTest {
         val parses = AtomicInteger()
         val result = LyricsResult(syncedLyrics = wordTtml(20), matchedTitle = "Title", matchedArtist = "Artist", matchedDuration = 180f)
         result.prepareParsedLines { parses.incrementAndGet(); parseForJvm(it) }
+        result.lyricsQualityReviewVersion = LyricsCompleteness.CURRENT_REVIEW_VERSION
         val parsed = result.parsedLines
         result.confidence = ConfidenceScorer().score(result, TrackMetadata(cleanedTitle = "Title", cleanedArtist = "Artist", durationMs = 180_000))
         repeat(20) {

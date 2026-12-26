@@ -1,6 +1,7 @@
 package com.lumen.audio.data.lyrics.providers
 
 import com.lumen.audio.data.lyrics.LyricsResult
+import com.lumen.audio.data.lyrics.LyricsCompleteness
 import com.lumen.audio.data.lyrics.TrackMetadata
 import com.lumen.audio.data.lyrics.TtmlParser
 import com.google.gson.JsonElement
@@ -23,7 +24,18 @@ internal object PublicLyricsPayload {
 
     private fun fromJson(element: JsonElement, provider: String, track: TrackMetadata, depth: Int): LyricsResult? {
         if (depth > 8) return null
-        if (element.isJsonArray) return element.asJsonArray.asSequence().mapNotNull { fromJson(it, provider, track, depth + 1) }.maxByOrNull { if (it.isWordByWord) 2 else if (it.isSynced) 1 else 0 }
+        if (element.isJsonArray) {
+            var best: LyricsResult? = null
+            for (item in element.asJsonArray) {
+                val candidate = fromJson(item, provider, track, depth + 1) ?: continue
+                val current = best
+                if (current == null || LyricsCompleteness.isStrictlyMoreComplete(candidate, current) ||
+                    (!LyricsCompleteness.isStrictlyMoreComplete(current, candidate) && syncTier(candidate) > syncTier(current))) {
+                    best = candidate
+                }
+            }
+            return best
+        }
         if (!element.isJsonObject) return null
         val value = element.asJsonObject
         if (value.get("success")?.takeIf { it.isJsonPrimitive }?.asString == "false") return null
@@ -46,6 +58,9 @@ internal object PublicLyricsPayload {
             matchedDuration = number(value, "durationSeconds", "duration")?.toFloat() ?: 0f
         ).prepareParsedLines().takeIf { it.parsedLines?.isNotEmpty() == true || !it.plainLyrics.isNullOrBlank() }
     }
+
+    private fun syncTier(result: LyricsResult): Int =
+        if (result.isWordByWord) 2 else if (result.isSynced) 1 else 0
 
     private fun structuredLyrics(root: JsonObject, elements: List<JsonElement>): String? {
         val type = string(root, "type")
