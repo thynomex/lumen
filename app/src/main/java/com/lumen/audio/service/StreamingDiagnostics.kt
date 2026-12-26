@@ -135,7 +135,10 @@ object StreamingDiagnostics {
         val outDelta = if (counters != null) counters.renderedOutputBufferCount - lastOutputRendered.also { lastOutputRendered = counters.renderedOutputBufferCount } else 0
         val dropDelta = if (counters != null) counters.droppedBufferCount - lastDropped.also { lastDropped = counters.droppedBufferCount } else 0
 
-        val streamKbps = activeAudioBitrateBps / 1000
+        val extras = player.currentMediaItem?.mediaMetadata?.extras
+        val streamKbps = (encodedBitrateBps(
+            activeAudioBitrateBps, extras?.getLong("stream_content_length_bytes", 0L), player.duration
+        ) ?: 0) / 1000
         val stateStr = when (player.playbackState) {
             Player.STATE_IDLE -> "IDLE"
             Player.STATE_BUFFERING -> "BUFFERING"
@@ -146,7 +149,7 @@ object StreamingDiagnostics {
         val bottleneck = when {
             player.playbackState == Player.STATE_BUFFERING && bps == 0L && maxLatMs >= 500L -> "UPSTREAM_STALL"
             player.playbackState == Player.STATE_BUFFERING && streamKbps > 0 && kbpsDown < streamKbps -> "UPSTREAM_THROTTLED"
-            player.playbackState == Player.STATE_BUFFERING && bufferedDurMs > 3000L -> "MEDIA3_OR_DECODER_HOLD"
+            player.playbackState == Player.STATE_BUFFERING && bufferedDurMs > 5_000L -> "MEDIA3_OR_DECODER_HOLD"
             inDelta == 0 && outDelta == 0 && player.isPlaying -> "DECODER_IDLE"
             else -> "OK"
         }
@@ -222,7 +225,7 @@ object StreamingDiagnostics {
                 decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?
             ) {
                 if (!isActiveProvider()) return
-                if (format.bitrate > 0) activeAudioBitrateBps = format.bitrate
+                activeAudioBitrateBps = format.bitrate.coerceAtLeast(0)
                 if (enabled && isActiveOnline.get()) {
                     Log.i(TAG, "AUDIO_FMT mime=${format.sampleMimeType} sr=${format.sampleRate} ch=${format.channelCount} bitrate=${format.bitrate}")
                 }

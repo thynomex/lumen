@@ -50,9 +50,11 @@ object LrcUtils {
             try {
                 val ret = i() ?: continue
                 return if (ret is SyncedLyrics && Flags.HIDE_SAME_TRANSLATIONS)
-                    ret.copy(text = ret.text.filterIndexed { idx, it ->
-                        !it.isTranslated || it.text != ret.text.subList(0, idx)
-                            .last { !it.isTranslated }.text
+                    ret.copy(text = ret.text.filterIndexed { idx, line ->
+                        !line.isTranslated || ret.text.subList(0, idx)
+                            .lastOrNull { !it.isTranslated }?.let { original ->
+                                original.text == line.text && original.speaker == line.speaker && original.words == line.words
+                            } != true
                     })
                 else
                     ret
@@ -77,7 +79,7 @@ object LrcUtils {
     }
 
     internal fun looksLikeXml(lyrics: String): Boolean {
-        val start = lyrics.indexOfFirst { !it.isWhitespace() && it != '﻿' }
+        val start = lyrics.indexOfFirst { !it.isWhitespace() && it != '\uFEFF' }
         return start >= 0 && lyrics.startsWith("<", start) &&
             // Enhanced LRC may start with a word timestamp, e.g. <00:01.00>.
             lyrics.getOrNull(start + 1)?.isDigit() != true

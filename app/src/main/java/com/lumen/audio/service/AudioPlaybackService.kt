@@ -81,6 +81,9 @@ import com.lumen.audio.service.dac.*
 import com.lumen.audio.service.dsp.DspConfig
 import com.lumen.audio.service.dsp.DspPreferences
 import com.lumen.audio.service.dsp.FloatDspChainProcessor
+import com.lumen.audio.service.dsp.ReplayGainMode
+import com.lumen.audio.service.dsp.ReplayGainTagReader
+import com.lumen.audio.service.dsp.ReplayGainTags
 import com.lumen.audio.service.quality.QualityUpgradeManager
 import com.lumen.audio.service.quality.QualityUpgradeUiState
 import com.lumen.audio.service.sponsorblock.SponsorBlockAction
@@ -303,7 +306,9 @@ class AudioPlaybackService : MediaSessionService() {
     @Volatile private var effectsRevision = 0L
     private var mainProcessor = createBalanceProcessor()
     private var nextProcessor: StereoBalanceProcessor? = null
-    @Volatile private var mainDspProcessor = FloatDspChainProcessor()
+    private var dspMeterEnabled = false
+    private var replayTrackGain = 0f
+    @Volatile private var mainDspProcessor = FloatDspChainProcessor { UsbDacManager.bypass }
     private var nextDspProcessor: FloatDspChainProcessor? = null
     private var dspConfig = DspConfig()
 
@@ -446,7 +451,7 @@ class AudioPlaybackService : MediaSessionService() {
             updateProgressTracking()
 
             if (state == Player.STATE_READY) {
-                playbackFailurePolicy.onPlaybackReady()
+                playbackFailurePolicy.onPlaybackReady(stable = false)
                 viewModel?.setPlaybackReady(true)
                 if (pendingSeekPos >= 0) {
                     player.seekTo(pendingSeekPos)
@@ -482,10 +487,11 @@ class AudioPlaybackService : MediaSessionService() {
                 if (!isCrossfading) startPendingTransition()
                 return
             }
-            pendingSeekPos = player.currentPosition.coerceAtLeast(0L)
+            if (recoveryNeeded) return
+            if (pendingSeekPos < 0L) pendingSeekPos = player.currentPosition.coerceAtLeast(0L)
             val providerFailure = currentSourceUri?.toString()?.let(HiFiStreams::rejectIfResolved) == true
             if (currentSourceUri.isRemotePlaybackUri()) {
-                handleStreamPlaybackFailure()
+                handleStreamPlaybackFailure(providerFailure)
             } else {
                 recoverSource(providerFailure || isRecoverablePlaybackError(error))
             }
@@ -791,7 +797,7 @@ class AudioPlaybackService : MediaSessionService() {
                 45_000,
                 120_000,
                 750,
-                3_000
+                5_000
             )
             .setTargetBufferBytes(64 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(false)
@@ -1066,7 +1072,23 @@ class AudioPlaybackService : MediaSessionService() {
         return true
     }
 
+    private fun captureLoadTarget(): PlaybackLoadTarget {
+        val vm = viewModel
+        val index = vm?.currentSongIndex?.value ?: -1
+        val entry = vm?.songList?.value?.getOrNull(index)?.takeIf { selectedSong?.sameTrackAs(it) == true }
+        return PlaybackLoadTarget(playbackRequest.generation, index, entry, vm?.queueRevision ?: -1L)
+    }
+
+    private fun isCurrentLoad(target: PlaybackLoadTarget): Boolean {
+        val vm = viewModel
+        return !serviceDestroyed && !isCastSessionActive && target.matches(
+            playbackRequest.generation, vm?.currentSongIndex?.value ?: -1,
+            vm?.songList?.value.orEmpty(), vm?.queueRevision ?: -1L
+        )
+    }
+
     private fun resolveAndLoad(uri: Uri, isRetry: Boolean = false) {
+        val target = captureLoadTarget()
         resolveJob?.cancel()
         val generation = playbackRequest.generation
         val positionVersion = positionRevision
@@ -1085,7 +1107,7 @@ class AudioPlaybackService : MediaSessionService() {
             try {
                 val resolved = resolveStream(videoId, song, isRetry)
                 ensureActive()
-                if (!playbackRequest.isCurrent(generation)) return@launch
+                if (!isCurrentLoad(target)) return@launch
                 if (resolved == null) {
                     Log.w(TAG, "Unable to resolve selected track $videoId; retaining the selection")
                     handleResolutionFailure(generation)
@@ -1109,7 +1131,7 @@ class AudioPlaybackService : MediaSessionService() {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (playbackRequest.isCurrent(generation)) {
+                if (isCurrentLoad(target)) {
                     Log.w(TAG, "Unable to load selected stream", error)
                     handleResolutionFailure(generation)
                 }
@@ -1226,17 +1248,24 @@ class AudioPlaybackService : MediaSessionService() {
         bufferWatchdog?.cancel()
         if (serviceDestroyed || player.playbackState != Player.STATE_BUFFERING ||
             !player.playWhenReady || !playbackRequest.playWhenReady) return
-        val generation = playbackRequest.generation
+        val target = captureLoadTarget()
+        val source = currentSourceUri
+        val owner = player
         bufferWatchdog = serviceScope.launch {
             delay(8_000L)
-            if (serviceDestroyed || !playbackRequest.isCurrent(generation) || !playbackRequest.playWhenReady ||
+            if (!isCurrentLoad(target) || player !== owner || currentSourceUri != source ||
+                recoveryNeeded || !playbackRequest.playWhenReady ||
                 player.playbackState != Player.STATE_BUFFERING || !player.playWhenReady || manualTransition || isCrossfading) return@launch
             bufferWatchdog = null
-            pendingSeekPos = player.currentPosition.coerceAtLeast(0L)
-            currentSourceUri?.toString()?.let(HiFiStreams::rejectIfResolved)
-            player.stop()
-            if (currentSourceUri.isRemotePlaybackUri()) handleStreamPlaybackFailure()
-            else recoverSource(retryable = true, immediate = true)
+            if (restoreOriginalAfterUpgradeFailure()) return@launch
+            if (pendingSeekPos < 0L) pendingSeekPos = player.currentPosition.coerceAtLeast(0L)
+            val failedMirror = source?.toString()?.let(HiFiStreams::rejectIfResolved) == true
+            if (source.isRemotePlaybackUri()) {
+                handleStreamPlaybackFailure(failedMirror)
+            } else {
+                player.stop()
+                recoverSource(retryable = true, immediate = true)
+            }
         }
     }
 
@@ -1270,9 +1299,9 @@ class AudioPlaybackService : MediaSessionService() {
         applyPlaybackFailureDecision(playbackFailurePolicy.onResolutionFailure(), generation)
     }
 
-    private fun handleStreamPlaybackFailure() {
+    private fun handleStreamPlaybackFailure(failedMirror: Boolean = false) {
         val generation = playbackRequest.generation
-        val decision = playbackFailurePolicy.onStreamFailure(hasInternetConnection())
+        val decision = playbackFailurePolicy.onStreamFailure(hasInternetConnection(), failedMirror)
         applyPlaybackFailureDecision(decision, generation)
     }
 
@@ -1280,35 +1309,40 @@ class AudioPlaybackService : MediaSessionService() {
         if (!playbackRequest.isCurrent(generation)) return
         recoveryJob?.cancel()
         positionSyncJob?.cancel()
+        bufferWatchdog?.cancel()
+        stablePlaybackSinceMs = 0L
+        invalidateNextPreparation()
         viewModel?.setPlaybackReady(false)
         viewModel?.setIsPlaying(false)
         when (decision.action) {
-            PlaybackFailureAction.RETRY_SAME_TRACK -> retryFailedTrack(generation, decision.delayMs)
-            PlaybackFailureAction.SKIP_TRACK -> skipFailedTrack(generation, decision.delayMs)
+            PlaybackFailureAction.RETRY_SAME_TRACK -> retryFailedTrack(decision.delayMs, decision.tryAnotherHost)
+            PlaybackFailureAction.SKIP_TRACK -> skipFailedTrack(decision.delayMs)
             PlaybackFailureAction.PAUSE -> pauseAfterPlaybackFailures()
         }
     }
 
-    private fun retryFailedTrack(generation: Long, delayMs: Long) {
+    private fun retryFailedTrack(delayMs: Long, tryAnotherHost: Boolean) {
+        val target = captureLoadTarget()
         val uri = originalSourceUri ?: return pauseAfterPlaybackFailures()
         recoveryNeeded = true
         player.stop()
         player.clearMediaItems()
         recoveryJob = serviceScope.launch {
             if (delayMs > 0L) delay(delayMs)
-            if (!playbackRequest.isCurrent(generation) || !playbackRequest.playWhenReady) return@launch
+            if (!isCurrentLoad(target) || !playbackRequest.playWhenReady) return@launch
             uri.takeIf { it.scheme == "innertube" }?.host?.let(YouTubeMusic::invalidateStream)
-            resolveAndLoad(uri, isRetry = true)
+            resolveAndLoad(uri, isRetry = !tryAnotherHost)
         }
     }
 
-    private fun skipFailedTrack(generation: Long, delayMs: Long) {
+    private fun skipFailedTrack(delayMs: Long) {
+        val target = captureLoadTarget()
         recoveryNeeded = true
         player.stop()
         player.clearMediaItems()
         recoveryJob = serviceScope.launch {
             if (delayMs > 0L) delay(delayMs)
-            if (!playbackRequest.isCurrent(generation) || !playbackRequest.playWhenReady) return@launch
+            if (!isCurrentLoad(target) || !playbackRequest.playWhenReady) return@launch
             recoveryJob = null
             viewModel?.playNextSong(force = true) ?: pauseAfterPlaybackFailures()
         }
@@ -1408,6 +1442,8 @@ class AudioPlaybackService : MediaSessionService() {
         if (target != null && queueIndex(target) == index && player.mediaItemCount == 1 &&
             (nextPlayer != null || nextPreparationJob?.isActive == true)) {
             manualTransition = true
+            // Explicit skips must also wake a preparation already waiting on the remote reserve.
+            nextPreparationAllowed.value = true
             startPendingTransition()
         } else {
             invalidateNextPreparation()
@@ -1627,7 +1663,7 @@ class AudioPlaybackService : MediaSessionService() {
             setBalance((viewModel?.balance?.value ?: 0f) / 50f)
             setHapticsEnabled(viewModel?.hapticManager?.isHapticsEnabled == true)
         }
-        val dsp = FloatDspChainProcessor().apply { setConfig(effectiveDsp()) }
+        val dsp = FloatDspChainProcessor { UsbDacManager.bypass }.apply { setConfig(effectiveDsp()) }
         val filter = AutoMixFilterProcessor()
         val crossmix = CrossmixTransitionAudioProcessor().apply { isDspBypassed = UsbDacManager.bypass }
         val incoming = buildExoPlayer(processor, dsp, filter, crossmix)
@@ -2110,7 +2146,9 @@ class AudioPlaybackService : MediaSessionService() {
         }
         val safe = config.sanitized()
         if (safe == dspConfig) return
+        val replayChanged = dspConfig.replayGain != safe.replayGain
         dspConfig = safe
+        if (replayChanged) updateBaseVolume()
         applyLiveDsp()
     }
 
@@ -2120,18 +2158,28 @@ class AudioPlaybackService : MediaSessionService() {
         else -> dspConfig
     }
 
+    fun setDspMeterEnabled(enabled: Boolean) {
+        if (serviceDestroyed || dspMeterEnabled == enabled) return
+        dspMeterEnabled = enabled
+        applyLiveDsp()
+    }
+
+    fun dspPeaks(): Pair<Float, Float> = mainDspProcessor.meter.peaks()
+
     private fun applyLiveDsp() {
         val safe = effectiveDsp()
-        updateDspProcessor(mainDspProcessor, player, safe)
+        val gain = if (!UsbDacManager.bypass && safe.replayGain.mode != ReplayGainMode.OFF) replayTrackGain else 0f
+        updateDspProcessor(mainDspProcessor, player, safe.copy(trackGainDb = gain))
         nextDspProcessor?.let { processor -> nextPlayer?.let { incoming ->
             updateDspProcessor(processor, incoming, safe)
         } }
     }
 
     private fun updateDspProcessor(processor: FloatDspChainProcessor, target: ExoPlayer, config: DspConfig) {
-        val wasActive = processor.processingRequested
+        val wasActive = processor.processingRequested || processor.meter.enabled
+        processor.meter.enabled = processor === mainDspProcessor && dspMeterEnabled && !UsbDacManager.bypass
         processor.setConfig(config)
-        if (wasActive != processor.processingRequested && target.currentMediaItem != null) {
+        if (wasActive != (processor.processingRequested || processor.meter.enabled) && target.currentMediaItem != null) {
             processor.reconfiguration.request(target)
         }
     }
@@ -2185,11 +2233,18 @@ class AudioPlaybackService : MediaSessionService() {
         recoveryNeeded = false
         try {
             player.playWhenReady = false
-            player.setMediaItem(buildMediaItem(uri, source?.youtubeVideoId))
-            if (pendingSeekPos >= 0) {
-                player.seekTo(pendingSeekPos)
-                pendingSeekPos = -1
-            }
+            val mediaItem = buildMediaItem(uri, source?.youtubeVideoId)
+            // Carry time, never byte offsets, across different encodings. Consume each seek once.
+            val startMs = pendingSeekPos
+            if (startMs >= 0L) {
+                pendingSeekPos = -1L
+                try {
+                    player.setMediaItem(mediaItem, startMs)
+                } catch (error: Exception) {
+                    pendingSeekPos = startMs
+                    throw error
+                }
+            } else player.setMediaItem(mediaItem)
             updateBaseVolume()
             player.prepare()
             if (playbackRequest.playWhenReady) {
@@ -2324,7 +2379,13 @@ class AudioPlaybackService : MediaSessionService() {
         val snapshot = qualityUpgradeRollback ?: return false
         if (currentSourceUri != snapshot.upgradeUri ||
             player.currentMediaItem?.mediaId != snapshot.originalItem.mediaId ||
+            player.currentMediaItemIndex != snapshot.queueIndex ||
             snapshot.queueIndex !in 0 until player.mediaItemCount) return false
+        HiFiStreams.rejectIfResolved(snapshot.upgradeUri.toString())
+        val resumeMs = pendingSeekPos.takeIf { it >= 0L }
+            ?: player.currentPosition.takeIf { it > 0L || snapshot.completionPublished }
+            ?: snapshot.positionMs
+        val resumePlaying = playbackRequest.playWhenReady
         qualityUpgradeRollback = null
         currentSourceUri = snapshot.originalSourceUri
         currentSourceCacheKey = snapshot.originalCacheKey
@@ -2337,10 +2398,11 @@ class AudioPlaybackService : MediaSessionService() {
         try {
             player.playWhenReady = false
             player.replaceMediaItem(snapshot.queueIndex, snapshot.originalItem)
-            player.seekTo(snapshot.queueIndex, snapshot.positionMs)
+            player.seekTo(snapshot.queueIndex, resumeMs)
+            pendingSeekPos = -1L
             player.prepare()
-            player.playWhenReady = snapshot.wasPlaying
-            if (snapshot.wasPlaying && player.playbackState == Player.STATE_READY) player.play()
+            player.playWhenReady = resumePlaying
+            if (resumePlaying && player.playbackState == Player.STATE_READY) player.play()
             QualityUpgradeUiState.notifyUpgradeFailed("Lossless CDN failed. Restored the original stream.")
             QualityUpgradeManager.refuseUpgrades(snapshot.videoId)
             return true
@@ -2483,7 +2545,10 @@ class AudioPlaybackService : MediaSessionService() {
                         if (dur - pos <= window) startCrossfadeOut(null, window)
                     }
                 }
-                if (stablePlaybackSinceMs > 0 && now - stablePlaybackSinceMs >= 30_000L) playbackRequest.resetRecoveryBudget()
+                if (stablePlaybackSinceMs > 0 && now - stablePlaybackSinceMs >= 30_000L) {
+                    playbackRequest.resetRecoveryBudget()
+                    playbackFailurePolicy.onPlaybackReady()
+                }
                 handler.postDelayed(this, 250L)
             }
         }
@@ -2909,7 +2974,7 @@ class AudioPlaybackService : MediaSessionService() {
                 setBalance((viewModel?.balance?.value ?: 0f) / 50f)
                 setHapticsEnabled(viewModel?.hapticManager?.isHapticsEnabled == true)
             }
-            val dsp = FloatDspChainProcessor().apply { setConfig(effectiveDsp()) }
+            val dsp = FloatDspChainProcessor { UsbDacManager.bypass }.apply { setConfig(effectiveDsp()) }
             val filter = AutoMixFilterProcessor().apply { isDspBypassed = true }
             return buildExoPlayer(balance, dsp, filter, CrossmixTransitionAudioProcessor()).also { deck ->
                 crossmixDecks[deck] = CrossmixDeck(target, balance, dsp, filter)
@@ -3042,6 +3107,7 @@ class AudioPlaybackService : MediaSessionService() {
         mixPlan = null
         AutoMixUiState.transitionWindow.value = null
         playbackRequest.begin(autoPlay)
+        playbackFailurePolicy.onTrackSelected()
         clearQualityUpgrade()
         cancelSelectionWork()
         preparationGeneration += 1
@@ -3465,11 +3531,30 @@ class AudioPlaybackService : MediaSessionService() {
             try {
                 currentBaseVolume = 1.0f
                 applyCurrentBaseVolume()
-                if (UsbDacManager.bypass || UsbDacManager.settings?.fixedVolume == true && UsbDacManager.device != null ||
-                    !prefs.getBoolean(enabledKey, false)) return@launch
-                val targetLufs = prefs.getFloat(targetKey, -14f)
+                replayTrackGain = 0f
+                applyLiveDsp()
+                if (UsbDacManager.bypass || UsbDacManager.settings?.fixedVolume == true && UsbDacManager.device != null) return@launch
+                val replay = dspConfig.replayGain
                 val song = viewModel?.currentSong?.value ?: return@launch
                 val generation = playbackRequest.generation
+                if (replay.mode != ReplayGainMode.OFF) {
+                    val processor = mainDspProcessor
+                    val source = player.currentMediaItem?.localConfiguration?.uri?.toString()
+                    val path = if (source?.startsWith("content://") == true || source?.startsWith("file://") == true) source else song.path
+                    val tags = withContext(Dispatchers.IO) {
+                        ReplayGainTagReader.readLocal(applicationContext, path)
+                    } ?: ReplayGainTags()
+                    ensureActive()
+                    if (normalization != normalizationGeneration || !playbackRequest.isCurrent(generation) ||
+                        mainDspProcessor !== processor || viewModel?.currentSong?.value?.sameTrackAs(song) != true ||
+                        replay != dspConfig.replayGain || UsbDacManager.bypass) return@launch
+                    replayTrackGain = tags.resolveGainDb(replay.mode, replay.preampDb, replay.untaggedDb, replay.preventClipping)
+                    applyLiveDsp()
+                    // ReplayGain replaces LUFS normalization, including the untagged fallback.
+                    return@launch
+                }
+                if (!prefs.getBoolean(enabledKey, false)) return@launch
+                val targetLufs = prefs.getFloat(targetKey, -14f)
                 song.lufs?.let { applyLufsGain(it, targetLufs); return@launch }
                 val measured = if (!song.videoId.isNullOrEmpty()) {
                     // Loudness metadata must not compete with initial audio buffering.

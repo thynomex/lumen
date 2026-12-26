@@ -26,7 +26,7 @@ data class OnlineSong(
 
 fun OnlineSong.toPlayableSong() = com.lumen.audio.model.SongItem.createOnlineSong(
     videoId, title, artist, null, durationMs, thumbnailUrl, artistId, isExplicit, musicVideoType, isVideo, thumbnailRatio
-)
+).also { it.albumName = albumName; it.albumBrowseId = albumId }
 
 /** Represents an online album */
 data class OnlineAlbum(

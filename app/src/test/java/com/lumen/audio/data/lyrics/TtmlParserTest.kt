@@ -6,6 +6,21 @@ import org.junit.Test
 class TtmlParserTest {
     private fun parse(raw: String) = TtmlParser.parse(raw, ::jvmXmlParser)
 
+    @Test fun threeSoloAgentsAndGroupKeepSeparateOverlappingVocalTimings() {
+        val lines = parse("""<tt><body><div>
+            <p begin="1s" end="2s" ttm:agent="v1">A</p>
+            <p begin="2s" end="3s" ttm:agent="v1000">B</p>
+            <p begin="3s" end="6s" ttm:agent="v2">C<span ttm:role="x-bg" ttm:agent="v3" begin="4s" end="5.5s">D</span></p>
+            <p begin="5s" end="7s" ttm:agent="v3">E</p>
+        </div></body></tt>""")
+        assertEquals(listOf("v1", "v1000", "v2", "v3"), lines.map { it.agent })
+        val backing = lines[2].backgroundVocals.single()
+        assertEquals("v3", backing.agent)
+        assertEquals(4_000L, backing.startTimeMs)
+        assertEquals(5_500L, backing.endTimeMs)
+        assertTrue(backing.endTimeMs > lines[3].startTimeMs)
+    }
+
     @Test fun standardWordTimingAndRanges() {
         val line = parse("""<tt><body><div><p begin="1s" end="4s"><span begin="1s" end="2s">Hello</span> <span begin="2s" end="3s">world</span></p></div></body></tt>""").single()
         assertEquals("Hello world", line.content)
@@ -90,4 +105,3 @@ class TtmlParserTest {
         assertNotNull(LyricLine::class.java.getConstructor(Long::class.javaPrimitiveType, String::class.java))
     }
 }
-

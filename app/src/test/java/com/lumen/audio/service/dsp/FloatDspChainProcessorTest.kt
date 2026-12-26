@@ -71,13 +71,72 @@ class FloatDspChainProcessorTest {
     }
 
     @Test fun unsupportedChannelsRatesAndEncodingBypassCleanly() {
-        for (format in listOf(AudioProcessor.AudioFormat(48000, 1, C.ENCODING_PCM_16BIT), AudioProcessor.AudioFormat(48000, 6, C.ENCODING_PCM_FLOAT), AudioProcessor.AudioFormat(7999, 2, C.ENCODING_PCM_FLOAT), AudioProcessor.AudioFormat(192001, 2, C.ENCODING_PCM_FLOAT), AudioProcessor.AudioFormat(48000, 2, C.ENCODING_PCM_24BIT))) {
+        for (format in listOf(AudioProcessor.AudioFormat(48000, 6, C.ENCODING_PCM_FLOAT), AudioProcessor.AudioFormat(7999, 2, C.ENCODING_PCM_FLOAT), AudioProcessor.AudioFormat(384001, 2, C.ENCODING_PCM_FLOAT), AudioProcessor.AudioFormat(48000, 2, C.ENCODING_PCM_8BIT))) {
             val processor = FloatDspChainProcessor()
             processor.setConfig(active)
             assertEquals(AudioProcessor.AudioFormat.NOT_SET, processor.configure(format))
             processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
             assertFalse(processor.isActive)
         }
+    }
+
+    @Test fun highResolutionPcmPreservesLayoutPolarityAndExactBypassAcrossRouteChanges() {
+        var bypass = false
+        val dsp = FloatDspChainProcessor { bypass }
+        val balance = StereoBalanceProcessor()
+        balance.setBalance(0.5f)
+        dsp.setConfig(DspConfig(eqEnabled = true, preampDb = -6f))
+        for (rate in listOf(44100, 192000, 352800, 384000)) for (channels in 1..2) {
+            for (encoding in listOf(C.ENCODING_PCM_16BIT, C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT)) {
+                val format = AudioProcessor.AudioFormat(rate, channels, encoding)
+                assertEquals(format, dsp.configure(format))
+                assertEquals(format, balance.configure(format))
+                balance.flush(AudioProcessor.StreamMetadata.DEFAULT)
+                dsp.flush(AudioProcessor.StreamMetadata.DEFAULT)
+                val stride = PcmSampleCodec.bytesPerSample(encoding)
+                val input = buffer(2500 * channels * stride)
+                repeat(2500 * channels) { i ->
+                    PcmSampleCodec.write(input, i * stride, encoding, if (i % channels == 0) -0.5f else 0.25f)
+                }
+                dsp.queueInput(input)
+                val output = dsp.output
+                assertEquals(input.limit(), output.remaining())
+                assertEquals(-0.245f, PcmSampleCodec.read(output, output.limit() - channels * stride, encoding), 0.01f)
+                if (channels == 2) assertEquals(0.125f, PcmSampleCodec.read(output, output.limit() - stride, encoding), 0.01f)
+                bypass = true
+                assertFalse(dsp.isActive)
+                input.rewind()
+                for (i in 0 until input.limit()) input.put(i, (i * 139).toByte())
+                val expected = input.duplicate()
+                dsp.queueInput(input)
+                assertEquals(expected, dsp.output)
+                bypass = false
+            }
+        }
+    }
+
+    @Test fun packed24UsesLittleEndianSignedSamplesAndSaturatesBothExtremes() {
+        val data = buffer(6)
+        PcmSampleCodec.write(data, 0, C.ENCODING_PCM_24BIT, -2f)
+        PcmSampleCodec.write(data, 3, C.ENCODING_PCM_24BIT, 2f)
+        assertArrayEquals(byteArrayOf(0, 0, -128, -1, -1, 127), ByteArray(6) { data.get(it) })
+        assertEquals(-1f, PcmSampleCodec.read(data, 0, C.ENCODING_PCM_24BIT), 0f)
+        assertEquals(1f, PcmSampleCodec.read(data, 3, C.ENCODING_PCM_24BIT), 0.000001f)
+    }
+
+    @Test fun peaksAreLiveOnlyWhileSubscribedAndFlatAudioStaysByteIdentical() {
+        val dsp = processor(DspConfig())
+        dsp.meter.enabled = true
+        assertTrue(dsp.isActive)
+        val input = buffer(8).apply { putFloat(-0.9f).putFloat(0.4f).flip() }
+        val expected = input.duplicate()
+        dsp.queueInput(input)
+        assertEquals(expected, dsp.output)
+        assertEquals(0.9f to 0.4f, dsp.meter.peaks())
+        assertEquals(0f to 0f, dsp.meter.peaks(System.nanoTime() + 500_000_000L))
+        dsp.meter.enabled = false
+        assertFalse(dsp.isActive)
+        assertEquals(0f to 0f, dsp.meter.peaks())
     }
 
     @Test fun sinkReconfigurationPreservesSilencePolicyAndNeverSeeksOrFlushesOutput() {
@@ -136,7 +195,7 @@ class FloatDspChainProcessorTest {
     }
 
     @Test fun allRatesAndExtremeParametersStayFiniteWithSilenceAndHostileFloatInput() {
-        for (rate in listOf(8000, 11025, 16000, 22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000)) {
+        for (rate in listOf(8000, 11025, 16000, 22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000)) {
             for (quality in listOf(0.1f, 10f)) {
                 val config = DspConfig(true, 12f, DspBands(FloatArray(10) { 12f }, FloatArray(10) { quality }), BinauralParameters(true, 1f, 1f), Realtime8DParameters(true, 0.5f, 1f, 0.6f), ReverbParameters(ReverbSpace.STADIUM, 0.75f, 1f))
                 val processor = processor(config, rate)

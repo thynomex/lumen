@@ -34,7 +34,8 @@ internal class ListeningSession(
     private val settings = application.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
     private var trackHistoryJob: Job? = null
     private var historySong: SongItem? = null
-    private var historyArtist = MutableStateFlow<String?>(null)
+    private data class Credits(val artist: String?, val artistId: String?, val albumId: String?, val album: String?)
+    private var historyCredits = MutableStateFlow(Credits(null, null, null, null))
     private val historyPlaying = MutableStateFlow(false)
     @Volatile private var activeAccumulator: ListeningHistoryAccumulator? = null
 
@@ -57,15 +58,19 @@ internal class ListeningSession(
 
     fun select(song: SongItem?) {
         // Metadata refreshes publish a new object for the same selection. Keep its listening row.
-        val credit = ArtistCredit.known(song?.artist)
+        val credit = Credits(ArtistCredit.known(song?.artist), song?.artistId?.trim()?.ifEmpty { null },
+            song?.albumBrowseId?.trim()?.ifEmpty { null } ?: song?.albumId?.takeIf { it > 0 }?.toString(),
+            song?.albumName?.trim()?.ifEmpty { null })
         if (song != null && historySong?.sameTrackAs(song) == true && trackHistoryJob?.isActive == true) {
-            if (credit != null) historyArtist.value = credit
+            val prior = historyCredits.value
+            historyCredits.value = Credits(credit.artist ?: prior.artist, credit.artistId ?: prior.artistId,
+                credit.albumId ?: prior.albumId, credit.album ?: prior.album)
             return
         }
         historySong = song
         // A delayed final flush belongs to this listening session even after the next selection.
-        val sessionArtist = MutableStateFlow(credit)
-        historyArtist = sessionArtist
+        val sessionCredits = MutableStateFlow(credit)
+        historyCredits = sessionCredits
         val previous = trackHistoryJob
         previous?.cancel()
         trackHistoryJob = scope.launch(Dispatchers.IO) {
@@ -80,6 +85,7 @@ internal class ListeningSession(
             var lastFmStarted = false
             var lastFmReportedMs = 0L
             val accumulator = ListeningHistoryAccumulator()
+            val audible = ListeningHistoryAccumulator()
             activeAccumulator = accumulator
             accumulator.setPlaying(historyPlaying.value && !settings.getBoolean("pause_history", false), SystemClock.elapsedRealtime())
             val startedAt = System.currentTimeMillis()
@@ -87,7 +93,7 @@ internal class ListeningSession(
             var insertedId: Long? = null
 
             fun reportLastFmDelta(nowMs: Long) {
-                val totalPlayed = accumulator.totalElapsedMs(nowMs)
+                val totalPlayed = audible.totalElapsedMs(nowMs)
                 val delta = (totalPlayed - lastFmReportedMs).coerceAtLeast(0L)
                 if (delta > 0L) {
                     lastFmReportedMs = totalPlayed
@@ -100,14 +106,16 @@ internal class ListeningSession(
                 // An insert may commit before cancellation is delivered. Keep its returned ID.
                 withContext(NonCancellable) {
                     val id = insertedId
+                    val credits = sessionCredits.value
                     if (id == null) {
                         insertedId = playlistDao.insertHistoryEvent(HistoryEventEntity(
-                            songId = song.storageId, title = song.title, artist = sessionArtist.value.orEmpty(),
+                            songId = song.storageId, title = song.title, artist = credits.artist.orEmpty(),
                             duration = duration, thumbnailUrl = song.storedSource,
-                            timestamp = startedAt, hourOfDay = hour, isExplicit = song.isExplicit
+                            timestamp = startedAt, hourOfDay = hour, isExplicit = song.isExplicit,
+                            albumId = credits.albumId, albumName = credits.album, artistId = credits.artistId
                         ))
                     } else {
-                        playlistDao.updateHistoryDuration(id, duration)
+                        playlistDao.updateListeningEvent(id, duration, credits.albumId, credits.album, credits.artistId, credits.artist)
                     }
                     accumulator.markPersisted(duration)
                 }
@@ -116,6 +124,7 @@ internal class ListeningSession(
             try {
                 historyPlaying.collectLatest { playing ->
                     val now = SystemClock.elapsedRealtime()
+                    audible.setPlaying(playing, now)
                     accumulator.setPlaying(playing && !settings.getBoolean("pause_history", false), now)
                     if (!playing) {
                         if (lastFmStarted) reportLastFmDelta(now)
@@ -126,8 +135,8 @@ internal class ListeningSession(
                             lastFmEngine.onTrackStarted(
                                 trackKey = lastFmTrackKey,
                                 title = song.title,
-                                artist = sessionArtist.value.orEmpty(),
-                                album = "",
+                                artist = sessionCredits.value.artist.orEmpty(),
+                                album = sessionCredits.value.album.orEmpty(),
                                 durationMs = song.duration
                             )
                         }
@@ -148,6 +157,7 @@ internal class ListeningSession(
                 Log.e(TAG, "Unable to record listening history", error)
             } finally {
                 val endNow = SystemClock.elapsedRealtime()
+                audible.setPlaying(false, endNow)
                 accumulator.setPlaying(false, endNow)
                 if (activeAccumulator === accumulator) activeAccumulator = null
                 if (lastFmStarted) {

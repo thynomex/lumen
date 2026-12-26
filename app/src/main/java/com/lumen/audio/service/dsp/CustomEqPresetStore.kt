@@ -3,15 +3,44 @@ package com.lumen.audio.service.dsp
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.annotation.Keep
-import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 
 @Keep
 data class CustomEqPreset(
     @SerializedName("name") val name: String,
     @SerializedName("preampDb") val preampDb: Float,
-    @SerializedName("bandGainsDb") val bandGainsDb: List<Float>
-)
+    @SerializedName("bandGainsDb") val bandGainsDb: List<Float>,
+    @SerializedName("mode") val mode: EqMode? = null,
+    @SerializedName("quality") val quality: List<Float>? = null,
+    @SerializedName("frequencies") val frequencies: List<Float>? = null,
+    @SerializedName("filters") val filters: List<EqFilter>? = null
+) {
+    fun applyTo(config: DspConfig): DspConfig = config.copy(
+        eqEnabled = true, preampDb = preampDb,
+        bands = DspBands(bandGainsDb.toFloatArray(), quality.orEmpty().toFloatArray(), mode ?: EqMode.GRAPHIC_10,
+            frequencies.orEmpty().toFloatArray(), filters.orEmpty())
+    )
+
+    fun matches(config: DspConfig): Boolean {
+        val expected = applyTo(config)
+        val bands = config.bands
+        return config.eqEnabled && expected.preampDb == config.preampDb && expected.bands.mode == bands.mode &&
+            (0 until bands.size).all {
+                expected.bands.gainDb(it) == bands.gainDb(it) && expected.bands.q(it) == bands.q(it) &&
+                    expected.bands.frequency(it) == bands.frequency(it) && expected.bands.filter(it) == bands.filter(it)
+            }
+    }
+
+    companion object {
+        fun from(name: String, config: DspConfig): CustomEqPreset {
+            val bands = config.bands
+            val parametric = bands.mode == EqMode.PARAMETRIC
+            return CustomEqPreset(name, config.preampDb, List(bands.size, bands::gainDb), bands.mode,
+                List(bands.size, bands::q), if (parametric) List(bands.size, bands::frequency) else null,
+                if (parametric) List(bands.size, bands::filter) else null)
+        }
+    }
+}
 
 /** All instances share a lock so a read/modify/write cannot lose another screen's edit. */
 class CustomEqPresetStore(private val preferences: SharedPreferences) {
@@ -60,9 +89,14 @@ class CustomEqPresetStore(private val preferences: SharedPreferences) {
         // Gson can populate nulls despite Kotlin's non-null DTO declarations.
         val name = cleanName(preset.name ?: return null)
         val gains = preset.bandGainsDb ?: return null
-        if (name.isEmpty() || gains.size != DspBands.COUNT) return null
-        return CustomEqPreset(name, finiteRange(preset.preampDb, -12f, 12f, 0f),
-            gains.map { finiteRange(it, -12f, 12f, 0f) })
+        val count = (preset.mode ?: EqMode.GRAPHIC_10).count
+        if (name.isEmpty() || gains.size != count || preset.quality?.size?.let { it != count } == true ||
+            preset.frequencies?.size?.let { it != DspBands.COUNT } == true ||
+            preset.filters?.let { it.size != DspBands.COUNT || it.any { filter -> filter == null } } == true) return null
+        return preset.copy(name = name, preampDb = finiteRange(preset.preampDb, -12f, 12f, 0f),
+            bandGainsDb = gains.map { finiteRange(it, -12f, 12f, 0f) },
+            quality = preset.quality?.map { finiteRange(it, 0.1f, 10f, 0.707f) },
+            frequencies = preset.frequencies?.mapIndexed { i, hz -> finiteRange(hz, 20f, 20000f, DspBands.FREQUENCIES_HZ[i]) })
     }
     private fun cleanName(name: String): String = name.filter { !it.isISOControl() }.trim().take(48)
 

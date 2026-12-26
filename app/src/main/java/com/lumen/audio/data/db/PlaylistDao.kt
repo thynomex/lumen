@@ -149,17 +149,55 @@ interface PlaylistDao {
     @Query("UPDATE history_events SET duration = :durationMs WHERE eventId = :eventId")
     suspend fun updateHistoryDuration(eventId: Long, durationMs: Long)
 
-    @Query("SELECT COUNT(*) AS playCount, COALESCE(SUM(duration), 0) AS durationMs FROM history_events")
+    @Query("SELECT COUNT(*) AS playCount, COALESCE(SUM(duration), 0) AS durationMs FROM history_events WHERE $RECAP_PLAY")
     fun getHistoryTotals(): Flow<HistoryTotals>
 
-    @Query("SELECT songId, title, artist, thumbnailUrl, COUNT(*) AS count FROM history_events GROUP BY songId ORDER BY count DESC, MAX(timestamp) DESC LIMIT 10")
+    @Query("SELECT songId, title, artist, thumbnailUrl, COUNT(*) AS count FROM history_events WHERE $RECAP_PLAY GROUP BY songId ORDER BY count DESC, MAX(timestamp) DESC LIMIT 10")
     fun getTopHistorySongs(): Flow<List<HistorySongCount>>
 
-    @Query("SELECT artist, COUNT(*) AS count, MAX(NULLIF(thumbnailUrl, '')) AS thumbnailUrl FROM history_events GROUP BY artist ORDER BY count DESC, MAX(timestamp) DESC LIMIT 5")
+    @Query("SELECT artist, COUNT(*) AS count, SUM(duration) AS durationMs, MAX(NULLIF(thumbnailUrl, '')) AS thumbnailUrl FROM history_events WHERE $RECAP_PLAY GROUP BY artist ORDER BY count DESC, MAX(timestamp) DESC LIMIT 5")
     fun getTopHistoryArtists(): Flow<List<HistoryArtistCount>>
 
-    @Query("SELECT hourOfDay FROM history_events GROUP BY hourOfDay ORDER BY COUNT(*) DESC, hourOfDay ASC LIMIT 1")
+    @Query("SELECT hourOfDay FROM history_events WHERE $RECAP_PLAY GROUP BY hourOfDay ORDER BY COUNT(*) DESC, hourOfDay ASC LIMIT 1")
     fun getPeakListeningHour(): Flow<Int?>
+
+    @Query("""SELECT COUNT(*) AS plays, COALESCE(SUM(duration),0) AS durationMs,
+        COUNT(DISTINCT songId) AS distinctTracks,
+        COUNT(DISTINCT CASE WHEN NOT EXISTS (
+            SELECT 1 FROM history_events AS earlier WHERE earlier.songId = event.songId
+            AND earlier.timestamp < :start AND earlier.duration >= 30000
+        ) THEN event.songId END) AS firstPlays
+        FROM history_events AS event WHERE $RECAP_WINDOW""")
+    suspend fun recapTotals(start: Long, end: Long): RecapTotalsRow
+
+    @Query("""SELECT songId, title, artist, thumbnailUrl, COUNT(*) AS count, SUM(duration) AS durationMs
+        FROM history_events WHERE $RECAP_WINDOW GROUP BY songId
+        ORDER BY count DESC, MAX(timestamp) DESC, songId LIMIT 10""")
+    suspend fun recapTracks(start: Long, end: Long): List<RecapTrackRow>
+
+    @Query("""SELECT artist, COUNT(*) AS count, MAX(NULLIF(thumbnailUrl,'')) AS thumbnailUrl,
+        SUM(duration) AS durationMs FROM history_events WHERE $RECAP_WINDOW AND TRIM(artist) <> ''
+        GROUP BY LOWER(TRIM(artist)) ORDER BY count DESC, MAX(timestamp) DESC, artist LIMIT 5""")
+    suspend fun recapArtists(start: Long, end: Long): List<HistoryArtistCount>
+
+    @Query("""SELECT albumId, TRIM(albumName) AS albumName, artist, COUNT(*) AS count,
+        SUM(duration) AS durationMs, MAX(NULLIF(thumbnailUrl,'')) AS thumbnailUrl
+        FROM history_events WHERE $RECAP_WINDOW AND TRIM(albumName) <> ''
+        AND LOWER(TRIM(albumName)) NOT IN ('unknown album','<unknown>')
+        GROUP BY COALESCE(NULLIF(TRIM(albumId),''), 'name:' || LOWER(TRIM(albumName)) || ':' || LOWER(TRIM(artist)))
+        ORDER BY count DESC, MAX(timestamp) DESC, albumName LIMIT 5""")
+    suspend fun recapAlbums(start: Long, end: Long): List<HistoryAlbumCount>
+
+    @Query("SELECT hourOfDay FROM history_events WHERE $RECAP_WINDOW GROUP BY hourOfDay ORDER BY COUNT(*) DESC, hourOfDay LIMIT 1")
+    suspend fun recapPeak(start: Long, end: Long): Int?
+
+    @Query("SELECT timestamp FROM history_events WHERE $RECAP_WINDOW ORDER BY timestamp")
+    suspend fun recapTimes(start: Long, end: Long): List<Long>
+
+    @Query("""UPDATE history_events SET duration=:durationMs, albumId=COALESCE(:albumId,albumId),
+        albumName=COALESCE(:albumName,albumName), artistId=COALESCE(:artistId,artistId),
+        artist=COALESCE(NULLIF(:artist,''),artist) WHERE eventId=:eventId""")
+    suspend fun updateListeningEvent(eventId: Long, durationMs: Long, albumId: String?, albumName: String?, artistId: String?, artist: String?)
 
     @Query("SELECT * FROM history_events ORDER BY timestamp DESC")
     fun getAllHistoryEventsFlow(): Flow<List<HistoryEventEntity>>

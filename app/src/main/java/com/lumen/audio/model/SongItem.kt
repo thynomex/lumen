@@ -21,6 +21,7 @@ data class SongItem(
     @JvmField var thumbnailUrl: String? = null
     @JvmField var videoId: String? = null
     @JvmField var artistId: String? = null
+    @JvmField var albumBrowseId: String? = null
     @JvmField var lufs: Float? = null
     @JvmField var isExplicit: Boolean = false
     @JvmField var hasDolbyAtmos: Boolean = false
@@ -125,6 +126,7 @@ data class SongItem(
             it.videoId = videoId
             it.thumbnailUrl = thumbnailUrl
             it.artistId = artistId
+            it.albumBrowseId = albumBrowseId
             it.albumName = albumName
             it.isExplicit = isExplicit
             it.hasDolbyAtmos = hasDolbyAtmos

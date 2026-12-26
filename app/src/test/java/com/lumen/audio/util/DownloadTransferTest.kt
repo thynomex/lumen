@@ -8,6 +8,43 @@ import java.io.EOFException
 import java.util.concurrent.CancellationException
 
 class DownloadTransferTest {
+    @Test fun flacDependsOnCompletedPayloadAndFallbackAlwaysEncodesHigh() {
+        val verified = DownloadTransfer.publication(DownloadFormat.FLAC, "audio/x-flac", "Medium", true)
+        assertEquals("flac", verified.extension)
+        assertFalse(verified.convert)
+        for (mime in listOf("audio/flac", "audio/mp4", "audio/webm", "audio/mpeg")) {
+            val output = DownloadTransfer.publication(DownloadFormat.FLAC, mime, "Low", false)
+            assertTrue(output.convert)
+            assertEquals("mp3", output.extension)
+            assertEquals(DownloadFormat.MP3, output.format)
+            val args = output.format.encodeArguments("in", "out.mp3", mime, output.quality).toList()
+            assertTrue(args.contains("libmp3lame"))
+            assertTrue(args.windowed(2).contains(listOf("-b:a", "320k")))
+        }
+        assertEquals("Low", DownloadTransfer.publication(DownloadFormat.MP3, "audio/webm", "Low", false).quality)
+        assertTrue(DownloadTransfer.publication(DownloadFormat.MP3, "audio/mpeg", "Low", false).convert)
+        assertEquals("ogg", DownloadTransfer.publication(DownloadFormat.ORIGINAL, "audio/webm", "Low", false).extension)
+        assertEquals("opus", DownloadTransfer.publication(DownloadFormat.OPUS, "audio/mp4", "High", false).extension)
+    }
+
+    @Test fun secondMirrorFailureFallsBackOnce() = kotlinx.coroutines.runBlocking {
+        var attempts = 0
+        val failures = mutableListOf<Int>()
+        val result = DownloadTransfer.losslessTransfer({ ++attempts }, { throw java.io.IOException() }, { failures.add(it) }, { 3 })
+        assertEquals(listOf(1, 2), failures)
+        assertEquals(3, result)
+    }
+
+    @Test fun successfulRetryAndCancellationNeverCallFallback() = kotlinx.coroutines.runBlocking {
+        var n = 0
+        val result = DownloadTransfer.losslessTransfer({ ++n }, { if (it == 1) throw java.io.IOException() else it }, {}, { error("fallback") })
+        assertEquals(2, result)
+        try {
+            DownloadTransfer.losslessTransfer({ 1 }, { throw CancellationException() }, { error("rejected") }, { error("fallback") })
+            fail("Expected cancellation")
+        } catch (_: CancellationException) { }
+    }
+
     @Test fun downloadsKeepTheirActualContainer() {
         assertEquals("webm", DownloadTransfer.extensionFor("audio/webm; codecs=opus"))
         assertEquals("m4a", DownloadTransfer.extensionFor("audio/mp4"))

@@ -8,9 +8,9 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 internal class ParametricEqStage {
-    private val filters = FloatArray(DspBands.COUNT * STRIDE)
-    private val targets = FloatArray(DspBands.COUNT * COEFFICIENTS)
-    private val increments = FloatArray(DspBands.COUNT * COEFFICIENTS)
+    private val filters = FloatArray(DspBands.MAX_COUNT * STRIDE)
+    private val targets = FloatArray(DspBands.MAX_COUNT * COEFFICIENTS)
+    private val increments = FloatArray(DspBands.MAX_COUNT * COEFFICIENTS)
     private var activeMask = 0
     private var targetMask = 0
     private var rampRemaining = 0
@@ -27,7 +27,7 @@ internal class ParametricEqStage {
         filters.fill(0f)
         targets.fill(0f)
         increments.fill(0f)
-        for (band in 0 until DspBands.COUNT) filters[band * STRIDE] = 1f
+        for (band in 0 until DspBands.MAX_COUNT) filters[band * STRIDE] = 1f
         rampFrames = (sampleRate / 200).coerceAtLeast(1)
         rampRemaining = 0
         activeMask = 0
@@ -41,7 +41,7 @@ internal class ParametricEqStage {
         activeMask = activeMask or mask
         targetPreamp = gain
         preampIncrement = (gain - preamp) / rampFrames
-        for (band in 0 until DspBands.COUNT) {
+        for (band in 0 until DspBands.MAX_COUNT) {
             val source = band * COEFFICIENTS
             val destination = band * STRIDE
             for (coefficient in 0 until COEFFICIENTS) {
@@ -56,7 +56,7 @@ internal class ParametricEqStage {
     fun process(inputLeft: Float, inputRight: Float) {
         if (rampRemaining > 0) {
             preamp += preampIncrement
-            for (band in 0 until DspBands.COUNT) {
+            for (band in 0 until DspBands.MAX_COUNT) {
                 if (activeMask and (1 shl band) == 0) continue
                 val destination = band * STRIDE
                 val source = band * COEFFICIENTS
@@ -65,7 +65,7 @@ internal class ParametricEqStage {
             if (--rampRemaining == 0) {
                 preamp = targetPreamp
                 activeMask = targetMask
-                for (band in 0 until DspBands.COUNT) {
+                for (band in 0 until DspBands.MAX_COUNT) {
                     val destination = band * STRIDE
                     for (coefficient in 0 until COEFFICIENTS) filters[destination + coefficient] = targets[band * COEFFICIENTS + coefficient]
                     if (activeMask and (1 shl band) == 0) {
@@ -78,7 +78,7 @@ internal class ParametricEqStage {
         var sampleRight = inputRight * preamp
         var mask = activeMask
         while (mask != 0) {
-            // Skip inactive bands in one bit operation rather than walking ten slots
+            // Skip inactive bands in one bit operation rather than walking all slots
             // for every sample when a small subset of EQ filters is enabled.
             val band = Integer.numberOfTrailingZeros(mask)
             val offset = band * STRIDE
@@ -102,26 +102,27 @@ internal class ParametricEqStage {
 
         fun activeMask(config: DspConfig): Int {
             var mask = 0
-            if (config.eqEnabled) for (band in 0 until DspBands.COUNT) {
+            if (config.eqEnabled) for (band in 0 until config.bands.size) {
                 if (abs(config.bands.gainDb(band)) > DspBands.SILENCE_DB) mask = mask or (1 shl band)
             }
             return mask
         }
 
-        fun preamp(config: DspConfig): Float = if (config.eqEnabled && abs(config.preampDb) > DspBands.SILENCE_DB) {
-            10.0.pow(config.preampDb / 20.0).toFloat()
-        } else 1f
+        fun preamp(config: DspConfig): Float {
+            val eq = if (config.eqEnabled && abs(config.preampDb) > DspBands.SILENCE_DB) config.preampDb else 0f
+            return 10.0.pow((eq + config.trackGainDb) / 20.0).toFloat()
+        }
 
         fun coefficients(config: DspConfig, sampleRate: Int): FloatArray {
-            val result = FloatArray(DspBands.COUNT * COEFFICIENTS)
+            val result = FloatArray(DspBands.MAX_COUNT * COEFFICIENTS)
             val mask = activeMask(config)
-            for (band in 0 until DspBands.COUNT) {
+            for (band in 0 until DspBands.MAX_COUNT) {
                 val offset = band * COEFFICIENTS
                 result[offset] = 1f
                 if (mask and (1 shl band) == 0) continue
-                val frequency = DspBands.FREQUENCIES_HZ[band].toDouble().coerceAtMost(sampleRate * 0.45)
+                val frequency = config.bands.frequency(band).toDouble().coerceAtMost(sampleRate * 0.45)
                 val amplitude = 10.0.pow(config.bands.gainDb(band) / 40.0)
-                val omega = 2.0 * PI * frequency / sampleRate.coerceIn(8000, 192000)
+                val omega = 2.0 * PI * frequency / sampleRate.coerceIn(PcmSampleCodec.MIN_RATE, PcmSampleCodec.MAX_RATE)
                 val cosine = cos(omega)
                 val alpha = sin(omega) / (2.0 * config.bands.q(band))
                 val shelf = 2.0 * sqrt(amplitude) * alpha
@@ -131,8 +132,8 @@ internal class ParametricEqStage {
                 val denominator0: Double
                 val denominator1: Double
                 val denominator2: Double
-                when (band) {
-                    0 -> {
+                when (config.bands.filter(band)) {
+                    EqFilter.LOW_SHELF -> {
                         numerator0 = amplitude * ((amplitude + 1) - (amplitude - 1) * cosine + shelf)
                         numerator1 = 2 * amplitude * ((amplitude - 1) - (amplitude + 1) * cosine)
                         numerator2 = amplitude * ((amplitude + 1) - (amplitude - 1) * cosine - shelf)
@@ -140,7 +141,7 @@ internal class ParametricEqStage {
                         denominator1 = -2 * ((amplitude - 1) + (amplitude + 1) * cosine)
                         denominator2 = (amplitude + 1) + (amplitude - 1) * cosine - shelf
                     }
-                    DspBands.COUNT - 1 -> {
+                    EqFilter.HIGH_SHELF -> {
                         numerator0 = amplitude * ((amplitude + 1) + (amplitude - 1) * cosine + shelf)
                         numerator1 = -2 * amplitude * ((amplitude - 1) + (amplitude + 1) * cosine)
                         numerator2 = amplitude * ((amplitude + 1) + (amplitude - 1) * cosine - shelf)

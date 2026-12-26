@@ -1,3 +1,5 @@
+// Adapted for Lumen from SpatialFlow v1.8.4 by Shubham Karande, copyright 2026, Apache-2.0.
+// Modified for Lumen playback, lyric timing and sharing. See LICENSE and NOTICE.
 package com.lumen.audio.util
 
 import android.content.Context
@@ -26,8 +28,14 @@ object CanvasFontProvider {
      * system/serif/sans/monospace, or imported custom .ttf) so Canvas exports match
      * the in-app KaraokeLyricsView font 1-to-1.
      */
-    fun getLyricsTypeface(context: Context): Typeface {
-        return when (val key = FontManager.activeFontKey) {
+    fun getLyricsTypeface(context: Context): Typeface = getTypefaceForKey(context, FontManager.activeFontKey)
+
+    /**
+     * Resolves a [Typeface] for any [FontManager] font key (standard or `custom_<id>`), preserving
+     * Android's native system fallback chain for Devanagari, Japanese, Korean, and Arabic scripts.
+     */
+    fun getTypefaceForKey(context: Context, key: String): Typeface {
+        return when (key) {
             "google_sans_flex" -> getBaseTypeface(context)
             "system" -> Typeface.DEFAULT
             "sans_serif" -> Typeface.SANS_SERIF

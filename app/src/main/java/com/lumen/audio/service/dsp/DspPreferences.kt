@@ -9,12 +9,21 @@ object DspPreferences {
     fun isDspKey(key: String?): Boolean = key == null || key.startsWith(PREFIX)
 
     fun load(preferences: SharedPreferences): DspConfig {
-        val gains = FloatArray(DspBands.COUNT) { preferences.safeFloat("gain_$it", 0f) }
-        val quality = FloatArray(DspBands.COUNT) { preferences.safeFloat("q_$it", 0.707f) }
+        val gains = FloatArray(DspBands.MAX_COUNT) { preferences.safeFloat("gain_$it", 0f) }
+        val quality = FloatArray(DspBands.MAX_COUNT) { preferences.safeFloat("q_$it", 0.707f) }
         return DspConfig(
             eqEnabled = preferences.safeBoolean("eq", false),
             preampDb = preferences.safeFloat("preamp", 0f),
-            bands = DspBands(gains, quality),
+            bands = DspBands(
+                gains, quality, preferences.safeEnum("eq_mode", EqMode.GRAPHIC_10),
+                FloatArray(DspBands.COUNT) { preferences.safeFloat("hz_$it", DspBands.FREQUENCIES_HZ[it]) },
+                List(DspBands.COUNT) { preferences.safeEnum("filter_$it", DspBands.defaultFilter(it)) }
+            ),
+            replayGain = ReplayGainSettings(
+                preferences.safeEnum("replay_mode", ReplayGainMode.OFF),
+                preferences.safeFloat("replay_preamp", 0f), preferences.safeFloat("replay_untagged", 0f),
+                preferences.safeBoolean("replay_clip", true)
+            ),
             binaural = BinauralParameters(
                 preferences.safeBoolean("binaural", false), preferences.safeFloat("strength", 0.5f),
                 preferences.safeFloat("room", 0.3f), preferences.safeBoolean("crossfeed", true)
@@ -40,12 +49,26 @@ object DspPreferences {
             .putFloat(PREFIX + "room", safe.binaural.roomSize).putBoolean(PREFIX + "crossfeed", safe.binaural.crossfeedEnabled)
             .putBoolean(PREFIX + "orbit", safe.realtime8D.enabled).putFloat(PREFIX + "speed", safe.realtime8D.speedHz)
             .putFloat(PREFIX + "depth", safe.realtime8D.depth).putFloat(PREFIX + "wet", safe.realtime8D.reverbWet)
+        editor.putString(PREFIX + "eq_mode", safe.bands.mode.name)
+            .putString(PREFIX + "replay_mode", safe.replayGain.mode.name)
+            .putFloat(PREFIX + "replay_preamp", safe.replayGain.preampDb)
+            .putFloat(PREFIX + "replay_untagged", safe.replayGain.untaggedDb)
+            .putBoolean(PREFIX + "replay_clip", safe.replayGain.preventClipping)
         for (band in 0 until DspBands.COUNT) {
+            editor.putFloat(PREFIX + "hz_$band", safe.bands.parametricFrequency(band))
+            editor.putString(PREFIX + "filter_$band", safe.bands.parametricFilter(band).name)
+        }
+        for (band in 0 until DspBands.MAX_COUNT) {
             editor.putFloat(PREFIX + "gain_$band", safe.bands.gainDb(band))
             editor.putFloat(PREFIX + "q_$band", safe.bands.q(band))
         }
         editor.apply()
     }
+
+    private inline fun <reified T : Enum<T>> SharedPreferences.safeEnum(key: String, fallback: T): T =
+        try { getString(PREFIX + key, null)?.let { enumValueOf<T>(it) } ?: fallback }
+        catch (_: ClassCastException) { fallback }
+        catch (_: IllegalArgumentException) { fallback }
 
     private fun SharedPreferences.safeFloat(key: String, fallback: Float): Float =
         try { getFloat(PREFIX + key, fallback) } catch (_: ClassCastException) { fallback }

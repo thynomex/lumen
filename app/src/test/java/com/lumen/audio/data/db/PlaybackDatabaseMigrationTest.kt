@@ -60,4 +60,20 @@ class PlaybackDatabaseMigrationTest {
         assertEquals(expectedIndexes, statements.drop(1).toSet())
         assertTrue(statements.none { it.contains("DROP") || it.contains("DELETE") })
     }
+
+    @Test fun versionEightToNineAddsNullableHistoryMetadataWithoutReplacingRows() {
+        val migration = MusicDatabase.MIGRATION_8_9
+        assertEquals(8, migration.startVersion)
+        assertEquals(9, migration.endVersion)
+        val statements = captureMigration(migration::migrate)
+        assertEquals(
+            listOf(
+                "ALTER TABLE `history_events` ADD COLUMN `albumId` TEXT",
+                "ALTER TABLE `history_events` ADD COLUMN `albumName` TEXT",
+                "ALTER TABLE `history_events` ADD COLUMN `artistId` TEXT"
+            ),
+            statements
+        )
+        assertTrue(statements.none { it.contains("DROP") || it.contains("DELETE") || it.contains("NOT NULL") })
+    }
 }

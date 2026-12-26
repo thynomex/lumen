@@ -26,6 +26,19 @@ class ProgressiveManifestTest {
         assertNull(directMpdAudioUrl("<!DOCTYPE MPD><MPD>$base</MPD>"))
     }
 
+    @Test fun failedMirrorHostIsCooledForFifteenMinutes() {
+        var now = 123_000L
+        val cooldown = PlaybackHostCooldown { now }
+        val mirror = "https://mirror.example/other.flac?revision=2"
+        cooldown.reject("https://MIRROR.example/path.flac?revision=1")
+        assertFalse(cooldown.usable(mirror))
+        assertTrue(cooldown.usable("https://second.example/path.flac"))
+        now += 899_999L
+        assertFalse(cooldown.usable(mirror))
+        now++
+        assertTrue(cooldown.usable(mirror))
+    }
+
     @Test fun highQualityOrDirectOutputPrioritizesHiResWithStableUserOrder() {
         val providers = listOf(HiFiProvider.SAAVN, HiFiProvider.TIDAL, HiFiProvider.KOUZU, HiFiProvider.QOBUZ)
         assertEquals(providers, providers.playbackOrder(false))

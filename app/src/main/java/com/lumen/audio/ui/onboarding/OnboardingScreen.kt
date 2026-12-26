@@ -655,7 +655,7 @@ import androidx.compose.runtime.collectAsState
                     color = MaterialTheme.colorScheme.surfaceContainer
                 ) {
                     NavigationBar(
-                        modifier = Modifier.fillMaxWidth().height(if (dynamicNavStyle) 64.dp else 80.dp),
+                        modifier = Modifier.fillMaxWidth().height(if (hideNavLabels) 56.dp else if (dynamicNavStyle) 64.dp else 80.dp),
                         containerColor = androidx.compose.ui.graphics.Color.Transparent,
                         tonalElevation = 0.dp,
                         windowInsets = androidx.compose.foundation.layout.WindowInsets(0.dp)

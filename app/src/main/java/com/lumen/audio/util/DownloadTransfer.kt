@@ -1,10 +1,44 @@
 package com.lumen.audio.util
 
 import java.io.EOFException
+import kotlinx.coroutines.ensureActive
 import java.io.InputStream
 import java.io.OutputStream
 
 internal object DownloadTransfer {
+    data class Publication(val format: DownloadFormat, val extension: String, val quality: String, val convert: Boolean) {
+        val label: String get() = if (format == DownloadFormat.MP3 && quality == "High") "MP3 320 kbps" else extension.uppercase()
+    }
+
+    /** A FLAC request uses the completed file's audio stream, even after a cache hit or retry. */
+    fun publication(request: DownloadFormat, mime: String, quality: String, verifiedFlac: Boolean): Publication {
+        if (request == DownloadFormat.FLAC) return if (verifiedFlac) {
+            Publication(DownloadFormat.FLAC, "flac", quality, false)
+        } else {
+            Publication(DownloadFormat.MP3, "mp3", "High", true)
+        }
+        val extension = request.extension ?: publicationExtensionFor(mime)
+        return Publication(request, extension, quality, request == DownloadFormat.MP3 || extension != extensionFor(mime))
+    }
+
+    /** A second failed lossless source must still reach the normal audio fallback. */
+    suspend fun <T : Any> losslessTransfer(
+        resolve: suspend () -> T?, transfer: suspend (T) -> T,
+        reject: (T) -> Unit, fallback: suspend () -> T
+    ): T {
+        repeat(2) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            val candidate = try { resolve() } catch (_: java.io.IOException) { null } ?: return fallback()
+            try {
+                return transfer(candidate)
+            } catch (error: java.io.IOException) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                reject(candidate)
+            }
+        }
+        return fallback()
+    }
+
     fun extensionFor(mimeType: String): String = when (mimeType.substringBefore(';').trim().lowercase()) {
         "audio/webm", "video/webm" -> "webm"
         "video/mp4" -> "mp4"

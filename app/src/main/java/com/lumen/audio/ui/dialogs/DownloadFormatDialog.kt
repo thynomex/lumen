@@ -40,10 +40,11 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun DownloadFormatDialog(
     playlistTitle: String,
-    onFormatSelected: (String) -> Unit, // "OPUS" or "MP3"
+    onFormatSelected: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var selectedFormat by remember { mutableStateOf("OPUS") }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var selectedFormat by remember { mutableStateOf(com.lumen.audio.service.PlaybackQolPreferences(context).downloadFormat) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -71,103 +72,16 @@ fun DownloadFormatDialog(
             }
         },
         text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    "Choose audio format:",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-
-                // OPUS option
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { selectedFormat = "OPUS" },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (selectedFormat == "OPUS") MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = selectedFormat == "OPUS",
-                            onClick = { selectedFormat = "OPUS" }
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Icon(
-                            Icons.Rounded.AudioFile,
-                            contentDescription = null,
-                            tint = if (selectedFormat == "OPUS") MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                "OPUS Format",
-                                fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (selectedFormat == "OPUS") MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                "High quality • Original YouTube audio",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (selectedFormat == "OPUS") MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
-                // MP3 option
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { selectedFormat = "MP3" },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (selectedFormat == "MP3") MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = selectedFormat == "MP3",
-                            onClick = { selectedFormat = "MP3" }
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Icon(
-                            Icons.Rounded.MusicNote,
-                            contentDescription = null,
-                            tint = if (selectedFormat == "MP3") MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                "MP3 Format",
-                                fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (selectedFormat == "MP3") MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                "Universal compatibility • High bitrate",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (selectedFormat == "MP3") MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
+            Column {
+                com.lumen.audio.ui.library.DownloadFormatPicker(selectedFormat) { selectedFormat = it }
+                if (selectedFormat == com.lumen.audio.util.DownloadFormat.FLAC) {
+                    Text("If lossless audio is unavailable, Lumen saves a 320 kbps MP3.")
                 }
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onFormatSelected(selectedFormat) },
+                onClick = { onFormatSelected(selectedFormat.name) },
                 shapes = ExpressiveButtonTokens.shapes()
             ) {
                 Text("Download", fontWeight = FontWeight.Bold)

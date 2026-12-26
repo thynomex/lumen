@@ -1,5 +1,9 @@
+// Adapted for Lumen from SpatialFlow v1.8.4 by Shubham Karande, copyright 2026, Apache-2.0.
+// Modified for Lumen playback, lyric timing and sharing. See LICENSE and NOTICE.
 package com.lumen.audio.util
 
+import com.lumen.audio.service.PlaybackQolPreferences
+import com.lumen.audio.ui.player.LyricsExportTiming
 import android.app.ActivityManager
 import android.content.ContentValues
 import android.content.Context
@@ -63,21 +67,38 @@ import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import coil.imageLoader
 import coil.request.ImageRequest
-import androidx.media3.datasource.okhttp.OkHttpDataSource
-import com.lumen.audio.data.innertube.SharedHttpClients
 import com.lumen.audio.data.lyrics.LyricLine
+import com.lumen.audio.data.innertube.SharedHttpClients
+import com.lumen.audio.data.innertube.InnerTubeXResolver
+import com.lumen.audio.data.innertube.YouTubeMusic
+import com.lumen.audio.ui.player.withoutRomanizationForVideoExport
+import com.lumen.audio.ui.player.canvas.CanvasPlayerResources
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import com.lumen.audio.model.SongItem
+import com.lumen.audio.ui.player.ExtractedPaletteColors
 import com.lumen.audio.ui.player.LyricsShareAspectRatio
 import com.lumen.audio.ui.player.LyricsShareImageOptions
 import com.lumen.audio.ui.player.LyricsShareTheme
 import com.lumen.audio.ui.player.LyricsVideoCard
 import com.lumen.audio.ui.player.LyricsVideoQuality
+import com.lumen.audio.ui.player.PlayerColorExtractor
 import com.lumen.audio.ui.player.canvas.CanvasArtwork
 import com.lumen.audio.ui.explore.resizeCDN
-import com.lumen.audio.ui.player.share.export.BackdropBlurPassEffect
+import com.lumen.audio.ui.player.share.export.DualKawaseBlurEffect
 import com.lumen.audio.ui.player.share.export.LyricsOverlayEffect
 import com.lumen.audio.ui.player.share.export.RenderedVideoFrame
+import com.lumen.audio.ui.player.share.export.SeasonalForegroundEffect
+import com.lumen.audio.ui.player.share.export.ShareFluidBackgroundEffect
+import com.lumen.audio.ui.player.share.export.ShareVideoBackgroundEffect
 import com.lumen.audio.ui.player.share.export.VideoFrameRenderer
+import com.lumen.audio.ui.player.share.export.isLowRamOrThermallyThrottled
+import com.lumen.audio.ui.player.share.theme.SeasonalShadersGlsl
+import com.lumen.audio.ui.player.share.theme.ShareBackdropSource
+import com.lumen.audio.ui.player.share.theme.ShareSeasonalTheme
+import com.lumen.audio.ui.player.share.theme.ShareVideoBackgroundPolicy
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -99,11 +120,13 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+class LyricsAudioExportException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
 data class LyricsVideoClipWindow(
     val startMs: Long,
     val endMs: Long
 ) {
-    val durationMs: Long get() = (endMs - startMs).coerceAtLeast(1500L)
+    val durationMs: Long get() = (endMs - startMs).coerceAtLeast(1L)
 }
 
 data class LyricsVideoVisualWord(
@@ -250,6 +273,9 @@ fun computeLyricsVideoClipWindow(
     }
     val bgWordEnd = lastLine.backgroundWords.maxOfOrNull { it.absoluteStartTimeMs + it.durationMs } ?: 0L
     val lastWordEnd = maxOf(mainWordEnd, bgWordEnd)
+    val selectedEnd = sorted.maxOf {
+        com.lumen.audio.ui.player.lyrics.getLineSweepEndTimeMs(it, it.startTimeMs)
+    }
 
     val nextAllLine = allLyrics
         .filter { !it.isInterlude && it.startTimeMs > lastLine.startTimeMs }
@@ -263,12 +289,11 @@ fun computeLyricsVideoClipWindow(
     }
 
     val startMs = (firstStart - 400L).coerceAtLeast(0L)
-    var endMs = naturalEnd + 600L
+    var endMs = maxOf(naturalEnd, selectedEnd) + 600L
+    if (endMs <= startMs + 1500L) endMs = startMs + 3500L
     if (songDurationMs > 0L) {
         endMs = endMs.coerceAtMost(songDurationMs)
-    }
-    if (endMs <= startMs + 1500L) {
-        endMs = startMs + 3500L
+        if (startMs >= endMs) return LyricsVideoClipWindow((endMs - 1500L).coerceAtLeast(0L), endMs)
     }
     return LyricsVideoClipWindow(startMs = startMs, endMs = endMs)
 }
@@ -277,12 +302,13 @@ fun computeLyricsVideoClipWindow(
  * Lumen Media3 Transformer + [VideoFrameRenderer] MP4 exporter.
  * Renders [LyricsVideoCard] offscreen via [BroadcastFrameClock] and composites it
  * via [LyricsOverlayEffect] in OpenGL while Media3 Transformer clips, fades, and muxes
- * the song's audio through Lumen's [playbackDataSourceFactory].
+ * the song audio using Lumen’s playback HTTP client and the selected stream headers.
  */
 @OptIn(UnstableApi::class)
 object LyricsVideoExporter {
 
     private const val Tag = "LyricsVideoExporter"
+    private const val ExportFps = LyricsExportTiming.FPS
     private const val WarmUpFrames = 3
     private const val ReferenceDpWidth = 360f
     private const val FadeInMs = 250L
@@ -298,8 +324,43 @@ object LyricsVideoExporter {
     private data class ExportAttempt(
         val quality: LyricsVideoQuality,
         val useCanvas: Boolean,
-        val includeAudio: Boolean
+        val refreshedAudio: Boolean
     )
+
+    internal enum class AudioErrorAction {
+        RETRY_WITH_FRESH_STREAM,
+        FAIL_WITH_AUDIO_ERROR,
+        NONE
+    }
+
+    /**
+     * Explicit policy guaranteeing lyrics videos NEVER fall back to silent export.
+     */
+    internal object AudioExportPolicy {
+        fun isAudioErrorCode(errorCode: Int?): Boolean =
+            errorCode == ExportException.ERROR_CODE_DECODER_INIT_FAILED ||
+                errorCode == ExportException.ERROR_CODE_DECODING_FAILED ||
+                errorCode == ExportException.ERROR_CODE_AUDIO_PROCESSING_FAILED ||
+                errorCode == ExportException.ERROR_CODE_IO_UNSPECIFIED ||
+                errorCode == ExportException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                errorCode == ExportException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                errorCode == ExportException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+                errorCode == ExportException.ERROR_CODE_IO_FILE_NOT_FOUND ||
+                errorCode == ExportException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
+
+        fun decideAction(
+            isAudioError: Boolean,
+            hasOnlineVideoId: Boolean,
+            alreadyRefreshedAudio: Boolean
+        ): AudioErrorAction {
+            if (!isAudioError) return AudioErrorAction.NONE
+            return if (hasOnlineVideoId && !alreadyRefreshedAudio) {
+                AudioErrorAction.RETRY_WITH_FRESH_STREAM
+            } else {
+                AudioErrorAction.FAIL_WITH_AUDIO_ERROR
+            }
+        }
+    }
 
     /**
      * Hardware-aware H.264 encoder capability checks for 4K (2160p) and 1080p export presets.
@@ -352,13 +413,13 @@ object LyricsVideoExporter {
 
         fun is4kSupported(ratio: LyricsShareAspectRatio): Boolean {
             val (w, h) = dimensionsFor(LyricsVideoQuality.UHD_4K, ratio)
-            return canEncode(w, h, 30, requireHardware = true)
+            return canEncode(w, h, ExportFps, requireHardware = true)
         }
 
         fun bitrateFor(quality: LyricsVideoQuality, durationMs: Long): Int {
             val base = when (quality) {
-                LyricsVideoQuality.UHD_4K -> 32_000_000
-                LyricsVideoQuality.FHD_1080P -> 10_000_000
+                LyricsVideoQuality.UHD_4K -> 48_000_000
+                LyricsVideoQuality.FHD_1080P -> 16_000_000
             }
             val factor = when {
                 durationMs <= 60_000L -> 1f
@@ -379,9 +440,12 @@ object LyricsVideoExporter {
         selectedLines: List<LyricLine>,
         allLyrics: List<LyricLine>,
         options: LyricsShareImageOptions,
+        forcedBackdrop: ShareBackdropSource? = null,
         onProgress: (Float, String) -> Unit
     ): Uri {
-        val sortedLines = selectedLines.sortedBy { it.startTimeMs }
+        val sortedLines = selectedLines.filter { !it.isInterlude && it.content.isNotBlank() }
+            .withoutRomanizationForVideoExport().sortedBy { it.startTimeMs }
+        val exportLyrics = allLyrics.withoutRomanizationForVideoExport()
         require(sortedLines.isNotEmpty()) { "No lyrics selected" }
 
         val progressLock = Any()
@@ -402,36 +466,59 @@ object LyricsVideoExporter {
         monotonicProgress(0.02f, "Preparing video...")
         withContext(Dispatchers.IO) { sweepStaleExports(context) }
 
-        val clipWindow = computeLyricsVideoClipWindow(sortedLines, allLyrics, song?.duration ?: 0L)
+        val clipWindow = computeLyricsVideoClipWindow(sortedLines, exportLyrics, song?.duration ?: 0L)
         val effectiveQuality = resolveEffectiveQuality(context, options.videoQuality, clipWindow.durationMs)
-        val fps = 30
-        val songUri = if (options.includeAudio) resolveSongUri(song) else null
-        val songMediaId = song?.videoId ?: song?.id?.toString() ?: "song_audio"
-        val rawCanvasUrl = if (options.theme == LyricsShareTheme.FLUID) {
-            canvasArtwork?.preferredVerticalAnimationUrl
-                ?: canvasArtwork?.preferredAnimationUrl
-                ?: canvasArtwork?.videoUrlVertical
-                ?: canvasArtwork?.videoUrl
-                ?: canvasArtwork?.animated
-        } else null
+        val fps = ExportFps
 
-        // Preload cover & pre-cache Canvas video in parallel on IO before offscreen composition starts
-        val cachedCanvasUri = withContext(Dispatchers.IO) {
-            preloadCoverBitmap(context, song)
-            if (!rawCanvasUrl.isNullOrBlank()) ensureCachedCanvasUri(context, rawCanvasUrl) else null
+        val songMediaId = song?.videoId ?: song?.id?.toString() ?: "song_audio"
+        val (rawCanvasUrl, rawFallbackCanvasUrl) = if (options.theme == LyricsShareTheme.FLUID) {
+            ShareVideoBackgroundPolicy.resolveCanvasUrls(canvasArtwork)
+        } else {
+            null to null
         }
+        val backdropChoice = ShareVideoBackgroundPolicy.resolveShareBackdropSource(
+            isFluidTheme = options.theme == LyricsShareTheme.FLUID,
+            hasCanvas = !rawCanvasUrl.isNullOrBlank(),
+            forcedSource = forcedBackdrop,
+        )
+
+        // Preload cover palette, saturated blurred Fluid cover & optional Canvas video before frame 0
+        val preloaded = withContext(Dispatchers.IO) {
+            val coverAssets = preloadFluidAssets(context, song)
+            val canvasUri = if (backdropChoice == ShareBackdropSource.CANVAS) {
+                resolveReachableCanvasUri(context, rawCanvasUrl, rawFallbackCanvasUrl)
+            } else null
+            coverAssets to canvasUri
+        }
+        val initialPalette = preloaded.first.first
+        val initialFluidCover = preloaded.first.second
+        val cachedCanvasUri = preloaded.second
+        Log.i(
+            Tag,
+            "Resolved backdrop choice=$backdropChoice canvas=${!cachedCanvasUri.isNullOrBlank()} " +
+                "blur=${"%.2f".format(options.videoBlur)} brightness=${"%.2f".format(options.videoBrightness)}"
+        )
+
+        var resolvedAudioUri = resolveConcreteAudioUri(
+            context = context,
+
+            song = song,
+            forceRefresh = false
+        ) ?: throw LyricsAudioExportException(
+            "Could not load audio for this song. Check your connection and try again."
+        )
 
         var attempt = ExportAttempt(
             quality = effectiveQuality,
             useCanvas = !cachedCanvasUri.isNullOrBlank(),
-            includeAudio = songUri != null
+            refreshedAudio = false
         )
         var lastError: Throwable? = null
 
         while (true) {
             val (width, height) = VideoEncoderCapabilities.dimensionsFor(attempt.quality, LyricsShareAspectRatio.STORY_9_16)
             val bitrate = VideoEncoderCapabilities.bitrateFor(attempt.quality, clipWindow.durationMs)
-            val totalFrames = (clipWindow.durationMs * fps / 1000L).coerceAtLeast(1L)
+            val totalFrames = LyricsExportTiming.frameCount(clipWindow.durationMs)
             try {
                 return runExportPass(
                     context = context,
@@ -442,7 +529,7 @@ object LyricsVideoExporter {
                     canvasArtwork = if (attempt.useCanvas) canvasArtwork else null,
                     canvasUrl = if (attempt.useCanvas) cachedCanvasUri else null,
                     sortedLines = sortedLines,
-                    allLyrics = allLyrics,
+                    allLyrics = exportLyrics,
                     options = options,
                     clipWindow = clipWindow,
                     width = width,
@@ -450,18 +537,54 @@ object LyricsVideoExporter {
                     fps = fps,
                     bitrate = bitrate,
                     totalFrames = totalFrames,
-                    songUri = if (attempt.includeAudio) songUri else null,
+                    songUri = resolvedAudioUri,
                     songMediaId = songMediaId,
+                    initialPalette = initialPalette,
+                    initialFluidCover = initialFluidCover,
                     onProgress = monotonicProgress
                 )
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
                 lastError = t
+                logExportFailure(attempt, t)
+                val exportCode = (t as? ExportException)?.errorCode
+                // The compositor can report Canvas HTTP and decoder failures as generic I/O.
+                // Drop that source first so an inaccessible backdrop never blocks the audio.
+                val isAudioErr = !attempt.useCanvas && AudioExportPolicy.isAudioErrorCode(exportCode)
+                val audioAction = AudioExportPolicy.decideAction(
+                    isAudioError = isAudioErr,
+                    hasOnlineVideoId = !song?.videoId.isNullOrBlank(),
+                    alreadyRefreshedAudio = attempt.refreshedAudio
+                )
+                if (audioAction == AudioErrorAction.RETRY_WITH_FRESH_STREAM) {
+                    synchronized(progressLock) { highWaterProgress = 0.04f }
+                    onProgress(0.04f, "Refreshing audio stream...")
+                    val refreshed = resolveConcreteAudioUri(
+                        context = context,
+
+                        song = song,
+                        forceRefresh = true
+                    )
+                    if (refreshed == null) {
+                        throw LyricsAudioExportException(
+                            "Audio stream could not be loaded for export. Please retry.",
+                            t
+                        )
+                    }
+                    resolvedAudioUri = refreshed
+                    attempt = attempt.copy(refreshedAudio = true)
+                    continue
+                }
+                if (audioAction == AudioErrorAction.FAIL_WITH_AUDIO_ERROR) {
+                    throw LyricsAudioExportException(
+                        "Failed to process audio for export (${describeExportError(t)}). Please retry.",
+                        t
+                    )
+                }
                 val next = nextFallbackAttempt(attempt, t) ?: throw lastError
                 val msg = when {
                     next.quality != attempt.quality -> "Switching to 1080p..."
-                    !next.useCanvas && attempt.useCanvas -> "Switching to blurred cover..."
-                    else -> "Retrying without audio..."
+                    else -> "Switching to Fluid background..."
                 }
                 Log.w(Tag, "Export attempt $attempt failed (${t.message}), falling back to $next", t)
                 synchronized(progressLock) { highWaterProgress = 0.04f }
@@ -471,6 +594,21 @@ object LyricsVideoExporter {
         }
     }
 
+    private fun logExportFailure(attempt: ExportAttempt, t: Throwable) {
+        if (t is ExportException) {
+            Log.e(
+                Tag,
+                "Export failed attempt=$attempt code=${t.errorCode} (${t.errorCodeName}) msg=${t.message} cause=${t.cause?.javaClass?.simpleName}:${t.cause?.message}",
+                t
+            )
+        } else {
+            Log.e(Tag, "Export failed attempt=$attempt type=${t.javaClass.simpleName} msg=${t.message}", t)
+        }
+    }
+
+    private fun describeExportError(t: Throwable): String =
+        if (t is ExportException) t.errorCodeName else (t.message ?: t.javaClass.simpleName)
+
     private fun nextFallbackAttempt(current: ExportAttempt, error: Throwable): ExportAttempt? {
         val code = (error as? ExportException)?.errorCode
         val isOom = error is OutOfMemoryError || error.cause is OutOfMemoryError
@@ -478,17 +616,12 @@ object LyricsVideoExporter {
             code == ExportException.ERROR_CODE_ENCODER_INIT_FAILED ||
             code == ExportException.ERROR_CODE_ENCODING_FAILED ||
             code == ExportException.ERROR_CODE_ENCODING_FORMAT_UNSUPPORTED
-        val isAudioError = code == ExportException.ERROR_CODE_DECODER_INIT_FAILED ||
-            code == ExportException.ERROR_CODE_DECODING_FAILED ||
-            code == ExportException.ERROR_CODE_AUDIO_PROCESSING_FAILED
 
         return when {
             isEncoderOrFormat && current.quality == LyricsVideoQuality.UHD_4K ->
                 current.copy(quality = LyricsVideoQuality.FHD_1080P)
-            current.useCanvas && !isAudioError ->
+            current.useCanvas ->
                 current.copy(useCanvas = false)
-            current.includeAudio ->
-                current.copy(includeAudio = false)
             current.quality == LyricsVideoQuality.UHD_4K ->
                 current.copy(quality = LyricsVideoQuality.FHD_1080P)
             else -> null
@@ -532,13 +665,25 @@ object LyricsVideoExporter {
         fps: Int,
         bitrate: Int,
         totalFrames: Long,
-        songUri: Uri?,
+        songUri: Uri,
         songMediaId: String,
+        initialPalette: ExtractedPaletteColors,
+        initialFluidCover: Bitmap?,
         onProgress: (Float, String) -> Unit
     ): Uri {
         val flag = ExportCancelledFlag()
         val playhead = mutableLongStateOf(clipWindow.startMs)
         val hasCanvasVideo = !canvasUrl.isNullOrBlank()
+        val hasVideoBackdrop = hasCanvasVideo
+        val useGlFluid = !hasVideoBackdrop && options.theme == LyricsShareTheme.FLUID
+        val videoBrightness = options.videoBrightness.coerceIn(
+            ShareVideoBackgroundPolicy.MIN_VIDEO_BRIGHTNESS,
+            ShareVideoBackgroundPolicy.MAX_VIDEO_BRIGHTNESS,
+        )
+        val videoBlur = options.videoBlur.coerceIn(0f, 1f)
+        val useLowResEffects = isLowRamOrThermallyThrottled(context)
+        val seasonalTheme = ShareSeasonalTheme.fromId(options.seasonalThemeId)
+        val fluidUniforms = seasonalTheme.resolveFluidUniforms(initialPalette)
 
         val frames = withContext(Dispatchers.Main) {
             VideoFrameRenderer(offscreenHost, width, height) {
@@ -553,8 +698,12 @@ object LyricsVideoExporter {
                             allLyrics = allLyrics,
                             options = options,
                             canvasArtwork = canvasArtwork,
-                            transparentBackground = hasCanvasVideo,
+                            transparentBackground = hasVideoBackdrop || useGlFluid,
                             positionMsProvider = { playhead.longValue },
+                            initialPaletteColors = initialPalette,
+                            initialFluidCover = initialFluidCover,
+                            renderBackgroundInGl = true,
+                            isPreviewActive = false,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -578,7 +727,33 @@ object LyricsVideoExporter {
                 onProgress = onProgress
             ).also { feederRef = it }
 
-            val overlayEffects = listOf(LyricsOverlayEffect(exporter::frameAt))
+            val overlayEffects = buildList {
+                add(LyricsOverlayEffect(exporter::frameAt))
+                if (seasonalTheme.hasForegroundEffects) {
+                    add(
+                        SeasonalForegroundEffect(
+                            lightsEnabled = seasonalTheme.stringLightsEnabled,
+                            snowStrength = seasonalTheme.snowFrontStrength,
+                            seed = seasonalTheme.seed,
+                        )
+                    )
+                }
+            }
+            val carrierEffects = buildList {
+                add(Presentation.createForWidthAndHeight(width, height, Presentation.LAYOUT_STRETCH_TO_FIT))
+                if (useGlFluid) {
+                    add(
+                        ShareFluidBackgroundEffect(
+                            uniforms = fluidUniforms,
+                            blurredCover = initialFluidCover,
+                            useLowResEffects = useLowResEffects,
+                        )
+                    )
+                }
+                if (!hasVideoBackdrop) {
+                    addAll(overlayEffects)
+                }
+            }
             val carrierItem = EditedMediaItem.Builder(
                 MediaItem.Builder()
                     .setUri(Uri.fromFile(carrierImage(context)))
@@ -586,76 +761,84 @@ object LyricsVideoExporter {
                     .build()
             )
                 .setFrameRate(fps)
-                .setEffects(
-                    Effects(
-                        emptyList(),
-                        listOf(Presentation.createForWidthAndHeight(width, height, Presentation.LAYOUT_STRETCH_TO_FIT)) +
-                            if (!hasCanvasVideo) overlayEffects else emptyList()
+                .setEffects(Effects(emptyList(), carrierEffects))
+                .build()
+
+            fun buildCanvasBackdropEffects(): List<androidx.media3.effect.GlEffect> = buildList {
+                // Full-res center-crop first; DualKawaseBlurEffect is bypassed at 0% blur
+                add(Presentation.createForWidthAndHeight(width, height, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP))
+                if (videoBlur > 0.01f) {
+                    add(DualKawaseBlurEffect(blurStrength = videoBlur))
+                }
+                add(
+                    ShareVideoBackgroundEffect(
+                        dimFactor = videoBrightness,
+                        tintColor = seasonalTheme.videoTintColor ?: Color.Transparent,
+                        tintStrength = seasonalTheme.videoTintStrength,
+                        snowBackStrength = seasonalTheme.snowBackStrength,
+                        seed = seasonalTheme.seed,
                     )
                 )
-                .build()
+            }
 
             val sequences = buildList {
                 add(EditedMediaItemSequence.Builder(listOf(carrierItem)).build())
                 if (hasCanvasVideo) {
-                    val blurW = (width / 4).coerceAtLeast(180).let { (it / 2) * 2 }
-                    val blurH = (height / 4).coerceAtLeast(320).let { (it / 2) * 2 }
-                    val blurUnit = (blurH / 480f).coerceAtLeast(0.5f)
-                    val canvasEffects = listOf(
-                        Presentation.createForWidthAndHeight(blurW, blurH, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP),
-                        BackdropBlurPassEffect(horizontal = true, stepPx = 5.5f * blurUnit),
-                        BackdropBlurPassEffect(horizontal = false, stepPx = 5.5f * blurUnit),
-                        BackdropBlurPassEffect(horizontal = true, stepPx = 8.5f * blurUnit),
-                        BackdropBlurPassEffect(horizontal = false, stepPx = 8.5f * blurUnit, dimFactor = 0.72f),
-                        Presentation.createForWidthAndHeight(width, height, Presentation.LAYOUT_STRETCH_TO_FIT)
-                    )
-                    val canvasItem = EditedMediaItem.Builder(MediaItem.fromUri(canvasUrl))
+                    val canvasMediaBuilder = MediaItem.Builder().setUri(canvasUrl!!)
+                    if (ShareVideoBackgroundPolicy.isHlsCanvasUrl(canvasUrl)) {
+                        canvasMediaBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+                    }
+                    val canvasItem = EditedMediaItem.Builder(canvasMediaBuilder.build())
                         .setRemoveAudio(true)
-                        .setEffects(Effects(emptyList(), canvasEffects))
+                        .setEffects(Effects(emptyList(), buildCanvasBackdropEffects()))
                         .build()
                     add(EditedMediaItemSequence.Builder(listOf(canvasItem)).setIsLooping(true).build())
                 }
-                if (songUri != null) {
-                    val clippedSong = MediaItem.Builder()
-                        .setMediaId(songMediaId)
-                        .setUri(songUri)
-                        .setClippingConfiguration(
-                            MediaItem.ClippingConfiguration.Builder()
-                                .setStartPositionMs(clipWindow.startMs)
-                                .setEndPositionMs(clipWindow.endMs)
-                                .setRelativeToDefaultPosition(false)
-                                .build()
-                        )
-                        .build()
-                    val audioItem = EditedMediaItem.Builder(clippedSong)
-                        .setRemoveVideo(true)
-                        .setEffects(Effects(listOf(CosineAudioFadeProcessor(clipWindow.durationMs)), emptyList()))
-                        .build()
-                    add(EditedMediaItemSequence.Builder(listOf(audioItem)).build())
-                }
+                val clippedSong = MediaItem.Builder()
+                    .setMediaId(songMediaId)
+                    .setUri(songUri)
+                    .setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(clipWindow.startMs)
+                            .setEndPositionMs(clipWindow.endMs)
+                            .setRelativeToDefaultPosition(false)
+                            .build()
+                    )
+                    .build()
+                val audioItem = EditedMediaItem.Builder(clippedSong)
+                    .setRemoveVideo(true)
+                    .setEffects(Effects(listOf(CosineAudioFadeProcessor(clipWindow.durationMs)), emptyList()))
+                    .build()
+                add(EditedMediaItemSequence.Builder(listOf(audioItem)).build())
             }
 
             val composition = Composition.Builder(sequences)
                 .apply {
-                    if (hasCanvasVideo) {
+                    if (hasVideoBackdrop) {
                         setVideoCompositorSettings(BackdropCompositorSettings(Size(width, height)))
                         setEffects(Effects(emptyList(), overlayEffects))
                     }
                 }
                 .build()
-            val httpFactory = OkHttpDataSource.Factory(SharedHttpClients.streaming)
-            val playbackFactory = DefaultDataSource.Factory(context, httpFactory)
+
+            val audioHttp = OkHttpDataSource.Factory(SharedHttpClients.streaming)
+                .setDefaultRequestProperties(InnerTubeXResolver.headersFor(songUri.toString()).orEmpty())
             val mediaSources = CompositeMediaSourceFactory(
                 songId = songMediaId,
-                song = DefaultMediaSourceFactory(playbackFactory),
-                local = DefaultMediaSourceFactory(DefaultDataSource.Factory(context))
+                song = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, audioHttp)),
+                local = DefaultMediaSourceFactory(CanvasPlayerResources.getDataSourceFactory(context))
             )
 
-            runTransformer(context, composition, outFile, mediaSources, bitrate, flag, onProgress)
-            onProgress(1f, "Done!")
-            return withContext(Dispatchers.IO) {
+            withContext(Dispatchers.Main.immediate) {
+                runTransformer(context, composition, outFile, mediaSources, bitrate, flag, onProgress)
+            }
+            check(!flag.cancelled) { "Could not render lyric frames" }
+            val result = withContext(Dispatchers.IO) {
+                currentCoroutineContext().ensureActive()
                 saveMp4ToGalleryOrShare(context, outFile, "Lumen_Lyrics_${System.currentTimeMillis()}")
             }
+            onProgress(1f, "Done!")
+            return result
         } finally {
             val exportMs = (System.nanoTime() - exportStartNs) / 1_000_000L
             val rtFactor = exportMs.toFloat() / clipWindow.durationMs.coerceAtLeast(1L)
@@ -666,14 +849,16 @@ object LyricsVideoExporter {
             } else -1
             Log.i(
                 Tag,
-                "Export ${width}x$height @ $fps fps canvas=$hasCanvasVideo audio=${songUri != null} " +
+                "Export ${width}x$height @ $fps fps canvas=$hasCanvasVideo audio=true " +
                     "time=${exportMs}ms (${"%.2f".format(rtFactor)}x) heap=${usedMb}MB thermal=$thermal " +
                     "feeder=[${feederRef?.summary() ?: "none"}] ${frames.summary()}"
             )
-            withContext(Dispatchers.Main) {
-                frames.release()
+            flag.cancelled = true
+            try {
+                withContext(NonCancellable + Dispatchers.Main) { frames.release() }
+            } finally {
+                outFile.delete()
             }
-            outFile.delete()
         }
     }
 
@@ -733,7 +918,7 @@ object LyricsVideoExporter {
         private suspend fun draw(presentationTimeUs: Long): RenderedVideoFrame {
             val stepMs = if (lastPtsUs < 0L) 0.0 else (presentationTimeUs - lastPtsUs) / 1000.0
             lastPtsUs = presentationTimeUs
-            playhead.longValue = startMs + presentationTimeUs / 1000L
+            playhead.longValue = LyricsExportTiming.positionMs(startMs, presentationTimeUs)
             frames.advance(stepMs)
             val frame = frames.capture()
             drawn++
@@ -818,17 +1003,22 @@ object LyricsVideoExporter {
         }
 
         mainHandler.post {
-            if (flag.cancelled) return@post
-            transformer.start(composition, out.path)
-            mainHandler.postDelayed(progressPoll, 250L)
+            if (flag.cancelled || !continuation.isActive) return@post
+            try {
+                transformer.start(composition, out.path)
+                mainHandler.postDelayed(progressPoll, 250L)
+            } catch (error: Exception) {
+                if (continuation.isActive) continuation.resumeWithException(error)
+            }
         }
         continuation.invokeOnCancellation {
             flag.cancelled = true
-            mainHandler.post {
+            val stop = Runnable {
                 mainHandler.removeCallbacks(progressPoll)
                 transformer.cancel()
                 out.delete()
             }
+            if (Looper.myLooper() == Looper.getMainLooper()) stop.run() else mainHandler.post(stop)
         }
     }
 
@@ -847,10 +1037,13 @@ object LyricsVideoExporter {
             local.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
         }
 
-        override fun getSupportedTypes(): IntArray = (song.supportedTypes.toSet() + local.supportedTypes.toSet()).toIntArray()
+        override fun getSupportedTypes(): IntArray =
+            (song.supportedTypes.toSet() + local.supportedTypes.toSet()).toIntArray()
 
-        override fun createMediaSource(mediaItem: MediaItem): MediaSource =
-            if (mediaItem.mediaId == songId) song.createMediaSource(mediaItem) else local.createMediaSource(mediaItem)
+        override fun createMediaSource(mediaItem: MediaItem): MediaSource = when {
+            mediaItem.mediaId == songId -> song.createMediaSource(mediaItem)
+            else -> local.createMediaSource(mediaItem)
+        }
     }
 
     private class CosineAudioFadeProcessor(private val lengthMs: Long) : BaseAudioProcessor() {
@@ -909,11 +1102,49 @@ object LyricsVideoExporter {
             if (inputId == 0) hidden else shown
     }
 
-    private fun resolveSongUri(song: SongItem?): Uri? {
-        if (song == null) return null
-        return song.path?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
-            ?: song.videoId?.takeIf { it.isNotBlank() }?.let { Uri.parse("innertube://$it") }
-            ?: song.contentUri
+    private suspend fun resolveConcreteAudioUri(
+        context: Context,
+        song: SongItem?,
+        forceRefresh: Boolean
+    ): Uri? = withContext(Dispatchers.IO) {
+        if (song == null) return@withContext null
+        currentCoroutineContext().ensureActive()
+        if (!forceRefresh) {
+            SongDownloader.getDownloadedUri(context, song)?.let { return@withContext it }
+            val path = song.path?.takeIf { it.isNotBlank() }
+            if (path != null) {
+                val uri = Uri.parse(path)
+                if (uri.scheme in setOf("content", "file", "android.resource")) return@withContext uri
+                if (path.startsWith('/') && File(path).isFile) return@withContext Uri.fromFile(File(path))
+            }
+        }
+        val id = song.videoId?.takeIf { it.isNotBlank() }
+        if (id == null) return@withContext song.contentUri.takeIf {
+            it.scheme in setOf("content", "file", "android.resource")
+        }
+        if (PlaybackQolPreferences(context).offlineOnlyMode) return@withContext null
+        if (forceRefresh) YouTubeMusic.invalidateStream(id)
+        YouTubeMusic.getStreamUrl(id).getOrNull()?.takeIf { it.isNotBlank() }?.let(Uri::parse)
+    }
+
+    private suspend fun preloadFluidAssets(
+        context: Context,
+        song: SongItem?
+    ): Pair<ExtractedPaletteColors, Bitmap?> {
+        val model = song?.getArtworkModel(140) ?: return ExtractedPaletteColors.Default to null
+        return runCatching {
+            val req = ImageRequest.Builder(context)
+                .data(model)
+                .size(140)
+                .allowHardware(false)
+                .build()
+            val drawable = context.imageLoader.execute(req).drawable
+            val bmp = (drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                ?: return@runCatching ExtractedPaletteColors.Default to null
+            val palette = PlayerColorExtractor.extractFromBitmap(song.videoId, bmp)
+            val blurred = SeasonalShadersGlsl.prepareBlurredFluidCover(bmp)
+            palette to blurred
+        }.getOrElse { ExtractedPaletteColors.Default to null }
     }
 
     private fun exportDir(context: Context): File = File(context.cacheDir, "videos").apply { mkdirs() }
@@ -939,19 +1170,17 @@ object LyricsVideoExporter {
         }
     }
 
-    private suspend fun preloadCoverBitmap(context: Context, song: SongItem?) {
-        val url = song?.thumbnailUrl?.takeIf { it.isNotBlank() } ?: return
-        runCatching {
-            val req = ImageRequest.Builder(context)
-                .data(url.resizeCDN(140))
-                .size(140)
-                .allowHardware(false)
-                .build()
-            context.imageLoader.execute(req)
-        }
+    private suspend fun resolveReachableCanvasUri(
+        context: Context,
+        primaryUrl: String?,
+        fallbackUrl: String?,
+    ): String? {
+        return ShareVideoBackgroundPolicy.firstUsableCanvas(
+            primaryUrl, fallbackUrl, PlaybackQolPreferences(context).offlineOnlyMode
+        ) { url -> ensureCachedCanvasUri(context, url) }
     }
 
-    private fun ensureCachedCanvasUri(context: Context, rawUrl: String): String {
+    private suspend fun ensureCachedCanvasUri(context: Context, rawUrl: String): String? {
         if (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://")) return rawUrl
         val hash = MessageDigest.getInstance("SHA-256")
             .digest(rawUrl.toByteArray())
@@ -961,26 +1190,34 @@ object LyricsVideoExporter {
         if (cached.exists() && cached.length() > 1024L) {
             return Uri.fromFile(cached).toString()
         }
-        val tmp = File(exportDir(context), "canvas_$hash.tmp")
-        return runCatching {
-            val conn = (URL(rawUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 15000
-                instanceFollowRedirects = true
-            }
+        val tmp = File.createTempFile("canvas-", ".tmp", exportDir(context))
+        var connection: HttpURLConnection? = null
+        return try {
+            val conn = URL(rawUrl).openConnection() as? HttpURLConnection ?: return null
+            connection = conn
+            conn.connectTimeout = 8_000
+            conn.readTimeout = 15_000
+            if (!ShareVideoBackgroundPolicy.canReadCanvasResponse(conn.responseCode)) return null
+            val job = currentCoroutineContext()
             conn.inputStream.use { input ->
-                tmp.outputStream().use { out -> input.copyTo(out, 64 * 1024) }
+                tmp.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        job.ensureActive()
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
+                    }
+                }
             }
-            if (tmp.length() > 1024L && tmp.renameTo(cached)) {
-                Uri.fromFile(cached).toString()
-            } else {
-                tmp.delete()
-                rawUrl
-            }
-        }.getOrElse {
+            if (tmp.length() > 1024L && tmp.renameTo(cached)) Uri.fromFile(cached).toString() else null
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: java.io.IOException) {
+            null
+        } finally {
+            connection?.disconnect()
             tmp.delete()
-            Log.w(Tag, "Canvas pre-cache failed, streaming directly: ${it.message}")
-            rawUrl
         }
     }
 
@@ -1004,7 +1241,7 @@ object LyricsVideoExporter {
                     }
                 }
                 val clearPending = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
-                resolver.update(uri, clearPending, null, null)
+                check(resolver.update(uri, clearPending, null, null) == 1) { "Could not publish lyric video" }
                 return uri
             } catch (t: Throwable) {
                 runCatching { resolver.delete(uri, null, null) }

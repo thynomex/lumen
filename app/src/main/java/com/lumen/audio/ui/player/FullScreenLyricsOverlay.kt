@@ -1,5 +1,7 @@
 package com.lumen.audio.ui.player
 
+import com.lumen.audio.ui.canvas.LocalPlayerCanvas
+import com.lumen.audio.ui.player.canvas.CanvasArtwork
 import com.lumen.audio.model.ArtistCredit
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -378,6 +380,7 @@ internal fun FullScreenLyricsOverlay(
                     betterLyricsMode && betterLyricsLines.isNotEmpty() -> {
                         BetterLyricsMiniPlayer(
                             song = currentSong,
+                            lyricsOffsetKey = resolvedKey.takeUnless { syncedLyrics.isNullOrEmpty() },
                             lyrics = betterLyricsLines,
                             isPlaying = isPlaying,
                             currentPositionProvider = currentPositionProvider,
@@ -407,7 +410,7 @@ internal fun FullScreenLyricsOverlay(
                             selectedProvider = selectedProvider,
                             providerResults = providerResults,
                             modifier = Modifier.fillMaxSize(),
-                            trackKey = trackKey,
+                            trackKey = resolvedKey,
                             showSyncControls = false,
                             onInteraction = resetTimer,
                             romanizationEnabled = showRomanization,
@@ -530,7 +533,9 @@ internal fun FullScreenLyricsOverlay(
                 val lines = remember(quoteLines, selectedLines) {
                     if (selectedLines.isEmpty()) emptyList() else LyricShareCardRenderer.selectedLines(quoteLines, selectedLines)
                 }
-                LyricShareControls(currentSong, lines, dynamicAccentColor, contentColor, ::leaveShareMode)
+                LyricShareControls(currentSong, lines, dynamicAccentColor, contentColor, ::leaveShareMode) {
+                    showShareStudio = true
+                }
             }
             if (showEditor && resolvedKey != null) {
                 CustomLyricsEditorSheet(resolvedKey, providerResults[selectedProvider]?.syncedLyrics ?: syncedLyrics?.filterNot { it.isInterlude }?.joinToString("\n") {
@@ -540,10 +545,29 @@ internal fun FullScreenLyricsOverlay(
                     onDismiss = { showEditor = false; resetTimer() }, onSaved = onRetryLyrics)
             }
             if (showShareStudio && betterLyricsLines.isNotEmpty()) {
+                val sources = remember(syncedLyrics, quoteLines) {
+                    syncedLyrics?.takeIf { it.isNotEmpty() }
+                        ?: quoteLines.mapIndexed { index, text -> LyricLine(index * 4_000L, text) }
+                }
+                val studioLyrics = remember(sources, resolvedKey) {
+                    val offsetMs = if (syncedLyrics.isNullOrEmpty() || resolvedKey.isNullOrBlank()) 0L
+                        else LyricsOffsetStore.getInstance(context).getOffset(resolvedKey)
+                    sources.forLyricsStudio(offsetMs)
+                }
+                val selected = remember(studioLyrics, selectedLines) {
+                    selectedLines.sorted().mapNotNull(studioLyrics::getOrNull)
+                }
+                // The player owns artwork resolution. Cache-only URLs must never start network previews.
+                val canvas = LocalPlayerCanvas.current
+                val artwork = remember(canvas) {
+                    canvas?.takeUnless { it.cacheOnly }?.let { CanvasArtwork(videoUrl = it.url) }
+                }
                 LyricShareBottomSheet(
                     currentSong = currentSong,
-                    allLyrics = betterLyricsLines,
-                    initialLine = betterLyricsLines.first(),
+                    allLyrics = studioLyrics,
+                    initialLine = selected.firstOrNull() ?: studioLyrics.first(),
+                    initialSelection = selected,
+                    canvasArtwork = artwork,
                     onDismiss = { showShareStudio = false; resetTimer() }
                 )
             }
@@ -551,7 +575,7 @@ internal fun FullScreenLyricsOverlay(
                 val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                 var optionsTab by remember { mutableIntStateOf(0) } // 0 = Providers, 1 = Sync, 2 = Manage
                 val offsetStore = remember(context) { LyricsOffsetStore.getInstance(context) }
-                val offsetKey = resolvedKey ?: trackKey ?: currentSong?.id?.toString().orEmpty()
+                val offsetKey = resolvedKey.orEmpty()
                 val currentOffsetMs by remember(offsetKey, offsetStore) { offsetStore.observe(offsetKey) }.collectAsState()
 
                 ModalBottomSheet(
@@ -1389,10 +1413,7 @@ private fun ProvidersSelector(
             visibleProviders.forEachIndexed { index, provider ->
                 val result = providerResults[provider]
 
-                val isSelected = selectedProvider == provider || (selectedProvider == null && result != null && result.confidence >= 0f && result == providerResults.values.filter { it.confidence >= 0f }.maxWithOrNull(
-                    compareBy<LyricsResult> { it.isWordByWord }.thenBy { it.isSynced }
-                        .thenBy { it.confidence }
-                ))
+                val isSelected = selectedProvider == provider
 
                 val hasData = result != null && result.hasLyrics() && result.confidence >= 0f
 

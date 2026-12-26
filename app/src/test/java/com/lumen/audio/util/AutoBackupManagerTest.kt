@@ -9,6 +9,14 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 
 class AutoBackupManagerTest {
+    @org.junit.Test fun scheduleMatchesDuePolicyAndMarkerStaysLocal() {
+        org.junit.Assert.assertEquals(7L, AutoBackupManager.intervalDays("WEEKLY"))
+        org.junit.Assert.assertEquals(1L, AutoBackupManager.intervalDays("daily"))
+        org.junit.Assert.assertEquals(30L, AutoBackupManager.intervalDays("MONTHLY"))
+        org.junit.Assert.assertNull(AutoBackupManager.intervalDays("MANUAL"))
+        org.junit.Assert.assertFalse(AutoBackupManager.portableSetting("lumen_defaults_184"))
+    }
+
     @get:Rule val temporary = TemporaryFolder()
     private val day = 86_400_000L
 

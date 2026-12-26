@@ -182,6 +182,7 @@ public class AudioFileManager {
         values.put(MediaStore.Audio.Media.DISPLAY_NAME, sourceFile.getName());
         if (metadata.getTitle() != null) values.put(MediaStore.Audio.Media.TITLE, metadata.getTitle());
         if (metadata.getArtist() != null) values.put(MediaStore.Audio.Media.ARTIST, metadata.getArtist());
+        if (metadata.getAlbum() != null) values.put(MediaStore.Audio.Media.ALBUM, metadata.getAlbum());
         values.put(MediaStore.Audio.Media.IS_MUSIC, 1);
         
         String extension = sourceFile.getName().substring(sourceFile.getName().lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);

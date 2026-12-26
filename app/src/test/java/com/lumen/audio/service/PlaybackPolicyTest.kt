@@ -4,6 +4,43 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlaybackPolicyTest {
+    @Test fun stalledMirrorHasOneAlternativeAttemptAndOneStandardRetry() {
+        val policy = PlaybackFailurePolicy()
+        val first = policy.onStreamFailure(true, failedMirror = true)
+        assertEquals(PlaybackFailureAction.RETRY_SAME_TRACK, first.action)
+        assertTrue(first.tryAnotherHost)
+        policy.onPlaybackReady(stable = false)
+        val next = policy.onStreamFailure(true, failedMirror = true)
+        assertEquals(PlaybackFailureAction.RETRY_SAME_TRACK, next.action)
+        assertFalse(next.tryAnotherHost)
+        policy.onPlaybackReady(stable = false)
+        assertEquals(PlaybackFailureAction.SKIP_TRACK, policy.onStreamFailure(true, true).action)
+        policy.onPlaybackReady()
+        assertTrue(policy.onStreamFailure(true, true).tryAnotherHost)
+    }
+
+    @Test fun delayedRecoveryCannotMoveBetweenRepeatedEntriesOrOverrideASkip() {
+        val first = com.lumen.audio.model.SongItem(1L, "Track", "Artist", -1L, null, 120_000L, 0L, null)
+        val second = first.copy()
+        val queue = listOf(first, second)
+        val request = PlaybackLoadTarget(9L, 0, first, 3L)
+        assertTrue(request.matches(9L, 0, queue, 3L))
+        assertTrue(request.matches(9L, 0, queue + second, 4L))
+        assertTrue(request.matches(9L, 1, listOf(second, first), 4L))
+        assertFalse(request.matches(9L, 1, queue, 3L))
+        assertFalse(request.matches(10L, 0, queue, 3L))
+        assertFalse(request.matches(9L, 0, listOf(second), 4L))
+        assertFalse(request.matches(9L, 0, emptyList(), 4L))
+    }
+
+    @Test fun compressedBitrateUsesContainerBytesAndMediaDurationWhenMetadataIsMissing() {
+        assertEquals(800_000, encodedBitrateBps(-1, 18_000_000L, 180_000L))
+        assertEquals(320_000, encodedBitrateBps(320_000, 18_000_000L, 180_000L))
+        assertEquals(null, encodedBitrateBps(-1, null, 180_000L))
+        assertEquals(null, encodedBitrateBps(0, 100L, -1L))
+        assertEquals(null, encodedBitrateBps(0, Long.MAX_VALUE, 1L))
+    }
+
     @Test fun failedTrackRetryBypassesLosslessProvidersAndKeepsTheNormalSourceOrder() {
         assertTrue(PlaybackPolicy.shouldResolveLosslessOnRetry(isRetry = false))
         assertFalse(PlaybackPolicy.shouldResolveLosslessOnRetry(isRetry = true))
@@ -72,8 +109,12 @@ class PlaybackPolicyTest {
 
     @Test fun nextTrackDoesNotCompeteWithStarvedForegroundAudio() {
         assertFalse(PlaybackPolicy.mayPrepareNext(true, true, true, 2_000, 100_000))
+        assertFalse(PlaybackPolicy.mayPrepareNext(true, true, true, 14_999, 100_000))
         assertTrue(PlaybackPolicy.mayPrepareNext(true, true, true, 15_000, 100_000))
+        assertFalse(PlaybackPolicy.mayPrepareNext(true, true, true, 2_999, 3_000))
         assertTrue(PlaybackPolicy.mayPrepareNext(true, true, true, 3_000, 3_000))
+        assertFalse(PlaybackPolicy.mayPrepareNext(true, true, true, 14_999, -1))
+        assertTrue(PlaybackPolicy.mayPrepareNext(true, true, true, 15_000, -1))
         assertFalse(PlaybackPolicy.mayPrepareNext(false, true, false, 0, 100_000))
         assertFalse(PlaybackPolicy.mayPrepareNext(false, false, true, 0, 100_000))
         assertTrue(PlaybackPolicy.mayPrepareNext(false, true, true, 0, 100_000))

@@ -92,7 +92,7 @@ fun BetterLyricsScroller(
 
     // ── High-frequency sub-frame playback clock ──
     var interpolatedPosMs by remember { mutableFloatStateOf(currentPositionProvider().toFloat()) }
-    LaunchedEffect(isPlaying) {
+    LaunchedEffect(isPlaying, currentPositionProvider) {
         if (!isPlaying) {
             interpolatedPosMs = currentPositionProvider().toFloat()
             return@LaunchedEffect
@@ -391,4 +391,3 @@ private fun BetterLyricsWordItem(
         }
     }
 }
-

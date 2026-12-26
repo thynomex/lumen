@@ -1,5 +1,9 @@
 package com.lumen.audio.ui.player
 
+import com.lumen.audio.ui.player.lyrics.LyricsMotionSpec
+import com.lumen.audio.ui.player.lyrics.LyricsMotionTimeline
+import com.lumen.audio.ui.player.lyrics.getLineSweepEndTimeMs
+import com.lumen.audio.ui.player.lyrics.resolveSingerAlignments
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.animation.core.AnimationState
@@ -52,7 +56,8 @@ import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.toArgb
 import com.lumen.audio.data.lyrics.LyricsOffsetStore
 import com.lumen.audio.data.lyrics.LyricsRomanizer
-import com.lumen.audio.data.lyrics.MetadataRepair
+import com.lumen.audio.data.lyrics.lyricsPositionMs
+import com.lumen.audio.data.lyrics.lyricsSeekMs
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -132,15 +137,11 @@ internal fun SyncedLyricsCompose(
     val context = LocalContext.current
     val qol = rememberLyricsQolState(context)
     val offsets = remember(context) { LyricsOffsetStore.getInstance(context) }
-    val resolvedKey = remember(trackKey, currentSong, lyrics) {
-        trackKey?.takeIf { it.isNotBlank() } ?: currentSong?.let {
-            MetadataRepair().repair(it.title, it.artist, null, it.duration, it.path, it.videoId).getCacheKey()
-        } ?: "lyrics:" + lyrics.hashCode().toString()
-    }
+    val resolvedKey = trackKey.orEmpty()
     val offsetState = remember(resolvedKey, offsets) { offsets.observe(resolvedKey) }.collectAsState()
     val rawPosition = rememberUpdatedState(currentPositionProvider)
     val adjustedPosition = remember(resolvedKey) {
-        { (rawPosition.value().toLong() + offsetState.value).coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt() }
+        { lyricsPositionMs(rawPosition.value(), offsetState.value) }
     }
     // The explicit screen override is used by callers that expose the feature,
     // while the persisted QOL preference controls the normal lyrics screen.
@@ -149,15 +150,19 @@ internal fun SyncedLyricsCompose(
     val romanizationDisplay = qol.romanizationDisplay
     // Pre-compute romanization once per script config (Spicy Lyrics RomanizedRowsShown approach)
     // so toggling Romanize opens/closes rows smoothly in place without re-running transliteration.
-    val romanizedLines by androidx.compose.runtime.produceState(lyrics, lyrics, qol, showRomanization) {
-        value = lyrics
-        if (showRomanization) {
-            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                LyricsRomanizer.romanizeLines(lyrics, qol.copy(romanizationEnabled = true))
+    // A provider or song change can shrink the list before the romanizer finishes.
+    // Reset the state together with the timing and alignment arrays on that change.
+    val romanizedLines by androidx.compose.runtime.key(lyrics, showRomanization, qol) {
+        androidx.compose.runtime.produceState(lyrics) {
+            if (showRomanization) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    LyricsRomanizer.romanizeLines(lyrics, qol.copy(romanizationEnabled = true))
+                }
             }
         }
     }
-    val primaryAgent = remember(lyrics) { lyrics.firstNotNullOfOrNull { it.agent } }
+    val singerAlignments = remember(lyrics) { resolveSingerAlignments(lyrics) }
+    val motionTimeline = remember(lyrics) { LyricsMotionTimeline(lyrics) }
     val listState = rememberLazyListState()
     val dragging by listState.interactionSource.collectIsDraggedAsState()
 
@@ -179,20 +184,15 @@ internal fun SyncedLyricsCompose(
         }
     }
 
-    // ── Optimized binary search for active line index using derivedStateOf ──
     val positionProvider = rememberUpdatedState(adjustedPosition)
-    val activeIndex by remember(displayItems) {
-        derivedStateOf {
-            val currentPos = positionProvider.value()
-            if (displayItems.isEmpty()) -1
-            else binarySearchActiveIndex(displayItems, currentPos)
-        }
+    val activeIndex by remember(motionTimeline) {
+        derivedStateOf { motionTimeline.activeIndexAt(positionProvider.value().toLong()) }
     }
 
-    // ── Improved Apple Music-style springy auto-scroll ──
-    LaunchedEffect(activeIndex, selectionMode) {
-        if (!selectionMode && activeIndex >= 0 && !listState.isScrollInProgress) {
-            performSmoothedScroll(listState, activeIndex, displayItems)
+    // A new transition starts at the measured scroll position. User drags take priority.
+    LaunchedEffect(activeIndex, selectionMode, dragging, motionTimeline) {
+        if (!dragging && !selectionMode && activeIndex in displayItems.indices) {
+            performSmoothedScroll(listState, activeIndex)
         }
     }
 
@@ -212,12 +212,10 @@ internal fun SyncedLyricsCompose(
                 key = { _, item -> "${item.line.startTimeMs}_${item.originalIndex}" }
             ) { displayIndex, item ->
                 val line = item.line
-                val backgroundActive by remember(line, adjustedPosition) {
-                    derivedStateOf {
-                        line.isBackground && adjustedPosition().toLong() in line.startTimeMs..maxOf(line.startTimeMs, line.endTimeMs)
-                    }
+                val inSweep by remember(motionTimeline, displayIndex) {
+                    derivedStateOf { motionTimeline.isSweeping(displayIndex, positionProvider.value().toLong()) }
                 }
-                val isActive = if (line.isBackground) backgroundActive else displayIndex == activeIndex
+                val isActive = displayIndex == activeIndex || (!line.isInterlude && inSweep)
                 val isPast = displayIndex < activeIndex
                 val isVisible by remember(listState, displayIndex) {
                     derivedStateOf { listState.layoutInfo.visibleItemsInfo.any { it.index == displayIndex } }
@@ -286,14 +284,10 @@ internal fun SyncedLyricsCompose(
                             isPast = isPast,
                             currentPositionProvider = adjustedPosition,
                             lineStartMs = line.startTimeMs,
-                            lineEndMs = if (line.endTimeMs > line.startTimeMs) line.endTimeMs else if (item.originalIndex + 1 < lyrics.size) {
-                                lyrics[item.originalIndex + 1].startTimeMs
-                            } else {
-                                line.startTimeMs + 5000
-                            },
+                            lineEndMs = motionTimeline.sweepEndAt(displayIndex),
                             contentColor = contentColor,
                             accentColor = dynamicAccentColor,
-                            secondaryAgent = line.agent == "v2" || line.agent != null && line.agent != primaryAgent,
+                            singerAlignment = singerAlignments[displayIndex],
                             showRomanization = showRomanization,
                             romanizationDisplay = romanizationDisplay,
                             visualStyle = qol.visualStyle,
@@ -305,7 +299,7 @@ internal fun SyncedLyricsCompose(
                             onClick = {
                                 onInteraction()
                                 if (selectionMode) onLineSelected(item.originalIndex) else onSeekTo(
-                                    (line.startTimeMs - offsetState.value).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+                                    lyricsSeekMs(line.startTimeMs, offsetState.value)
                                 )
                             }
                         )
@@ -362,7 +356,7 @@ private fun LyricLineItem(
     accentColor: Color,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
-    secondaryAgent: Boolean = false,
+    singerAlignment: TextAlign = TextAlign.Start,
     showRomanization: Boolean = false,
     romanizationDisplay: com.lumen.audio.data.lyrics.RomanizationDisplayMode = com.lumen.audio.data.lyrics.RomanizationDisplayMode.UNDER_LINE,
     visualStyle: SpicyVisualStyle = SpicyVisualStyle.BLOOM,
@@ -378,7 +372,7 @@ private fun LyricLineItem(
     val position = rememberUpdatedState(currentPositionProvider)
     val backingVisible by remember(line) { derivedStateOf {
         val now = position.value().toLong()
-        line.backgroundVocals.any { now in (it.startTimeMs - 350)..(it.endTimeMs + 350) }
+        line.backgroundVocals.any { LyricsMotionSpec.visibleBackingAt(now, it.startTimeMs, it.endTimeMs) }
     } }
 
     // Exact Spicy Lyrics IdleLyricsScale = 0.95 -> Active = 1.0
@@ -442,7 +436,7 @@ private fun LyricLineItem(
     val bracketStart = bracketWords.firstOrNull()?.absoluteStartTimeMs ?: lineStartMs
     val bracketEnd = bracketWords.lastOrNull()?.let { it.absoluteStartTimeMs + it.durationMs } ?: lineEndMs
     val bracketVisible by remember(bracketStart, bracketEnd) { derivedStateOf {
-        position.value().toLong() in (bracketStart - 350)..(bracketEnd + 350)
+        LyricsMotionSpec.visibleBackingAt(position.value().toLong(), bracketStart, bracketEnd)
     } }
 
     // Spicy Lyrics Bloom active unsung dim tone = 0.40 (0.30 bg); lit = pure crisp white (1.0)
@@ -471,7 +465,7 @@ private fun LyricLineItem(
             val s = scaleState.value
             scaleX = s
             scaleY = s
-            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(if (secondaryAgent) 1f else 0f, 0.5f)
+            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(singerAlignment.singerPivotX, 0.5f)
 
             val driftProgress = if (isActive && !isKaraoke) {
                 val pos = currentPositionProvider()
@@ -501,7 +495,7 @@ private fun LyricLineItem(
         fontWeight = FontWeight.Bold,
         letterSpacing = if (line.isBackground) (-0.2).sp else (-0.45).sp,
         lineHeight = if (line.isBackground) 30.sp else 45.sp,
-        textAlign = if (secondaryAgent) TextAlign.End else TextAlign.Start,
+        textAlign = singerAlignment,
         shadow = activeLineShadow,
         platformStyle = PlatformTextStyle(includeFontPadding = true)
     )
@@ -524,7 +518,7 @@ private fun LyricLineItem(
         !line.romanizedContent.isNullOrBlank()
     val beforeBackground = line.backgroundVocals.isNotEmpty() || bracketContent != null
 
-    Column(modifier = commonModifier, horizontalAlignment = if (secondaryAgent) Alignment.End else Alignment.Start) {
+    Column(modifier = commonModifier, horizontalAlignment = singerAlignment.singerHorizontalAlignment) {
         Text(
             text = mainContent,
             style = mainTextStyle,
@@ -552,17 +546,17 @@ private fun LyricLineItem(
                 isPast = isPast,
                 isBackground = line.isBackground,
                 beforeBackground = beforeBackground,
-                secondaryAgent = secondaryAgent,
+                singerAlignment = singerAlignment,
                 parentFontSizeSp = mainFontSize.value,
                 contentColor = contentColor,
                 currentPositionProvider = currentPositionProvider
             )
         }
         for (backing in line.backgroundVocals) {
-            BackgroundVocal(backing, currentPositionProvider, contentColor, accentColor, secondaryAgent, showRomanization, romanizationDisplay, visualStyle, fadePreviousLines, reading, onClick)
+            BackgroundVocal(backing, currentPositionProvider, contentColor, accentColor, singerAlignment, showRomanization, romanizationDisplay, visualStyle, fadePreviousLines, reading, onClick)
         }
         if (bracketContent != null) {
-            AnimatedVisibility(visible = reading || bracketVisible, enter = fadeIn() + expandVertically(), exit = shrinkVertically() + fadeOut()) {
+            AnimatedVisibility(visible = reading || bracketVisible, enter = backingEnter(), exit = backingExit()) {
             Text(
                 text = bracketContent,
                 style = bracketTextStyle,
@@ -606,7 +600,7 @@ private fun SpicyRomanizedRow(
     isPast: Boolean,
     isBackground: Boolean,
     beforeBackground: Boolean,
-    secondaryAgent: Boolean,
+    singerAlignment: TextAlign,
     parentFontSizeSp: Float,
     contentColor: Color,
     currentPositionProvider: () -> Int
@@ -660,7 +654,7 @@ private fun SpicyRomanizedRow(
             fontSize = rowFontSizeSp.sp,
             fontWeight = FontWeight.Bold,
             lineHeight = (rowFontSizeSp * 1.32f).sp,
-            textAlign = if (secondaryAgent) TextAlign.End else TextAlign.Start,
+            textAlign = singerAlignment,
             platformStyle = PlatformTextStyle(includeFontPadding = false)
         )
         Text(
@@ -683,7 +677,7 @@ private fun SpicyRomanizedRow(
                     scaleX = s
                     scaleY = s
                     translationY = -(1f - p) * (rowFontSizeSp * 0.6f).sp.toPx()
-                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(if (secondaryAgent) 1f else 0f, 0f)
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(singerAlignment.singerPivotX, 0f)
                 }
                 .then(
                     if (isTimed && isActive) Modifier.karaokeHighlight(
@@ -952,42 +946,31 @@ internal fun LyricsErrorState(
 // ─ Helper Functions
 // ════════════════════════════════════════════════════════════════════════════════
 
-/**
- * Binary search to find the index of the active lyric line
- */
-private fun binarySearchActiveIndex(
-    displayItems: List<LyricDisplayItem>,
-    currentPosition: Int
-): Int {
-    if (displayItems.isEmpty()) return -1
-
-    var lo = 0
-    var hi = displayItems.size - 1
-    var result = -1
-
-    while (lo <= hi) {
-        val mid = (lo + hi) / 2
-        val itemStartTime = displayItems[mid].line.startTimeMs
-
-        when {
-            itemStartTime <= currentPosition -> {
-                result = mid
-                lo = mid + 1
-            }
-            else -> hi = mid - 1
-        }
+private val TextAlign.singerPivotX: Float
+    get() = when (this) {
+        TextAlign.Center -> 0.5f
+        TextAlign.End -> 1f
+        else -> 0f
     }
 
-    return result
-}
+private val TextAlign.singerHorizontalAlignment: Alignment.Horizontal
+    get() = when (this) {
+        TextAlign.Center -> Alignment.CenterHorizontally
+        TextAlign.End -> Alignment.End
+        else -> Alignment.Start
+    }
 
-/**
- * Performs smoothed scroll animation with spring physics
- */
+private fun backingEnter() =
+    fadeIn(tween(LyricsMotionSpec.BG_ENTER_MS.toInt(), easing = LyricsMotionSpec.TransitionEasing)) +
+        expandVertically(spring(dampingRatio = 0.75f, stiffness = 400f), expandFrom = Alignment.Top)
+
+private fun backingExit() =
+    fadeOut(tween(LyricsMotionSpec.BG_EXIT_MS.toInt(), easing = LyricsMotionSpec.TransitionEasing)) +
+        shrinkVertically(spring(dampingRatio = 1f, stiffness = 1500f), shrinkTowards = Alignment.Top)
+
 private suspend fun performSmoothedScroll(
     listState: androidx.compose.foundation.lazy.LazyListState,
-    activeIndex: Int,
-    displayItems: List<LyricDisplayItem>
+    activeIndex: Int
 ) {
     val visibleItem = listState.layoutInfo.visibleItemsInfo
         .firstOrNull { it.index == activeIndex }
@@ -997,7 +980,7 @@ private suspend fun performSmoothedScroll(
 
     if (visibleItem != null && viewportHeight > 0) {
         val targetCenterOffset = visibleItem.offset -
-                (viewportHeight / 2 - visibleItem.size / 2)
+                (listState.layoutInfo.viewportStartOffset + (viewportHeight - visibleItem.size) / 2)
 
         if (targetCenterOffset != 0) {
             var previousValue = 0f
@@ -1006,9 +989,9 @@ private suspend fun performSmoothedScroll(
             listState.scroll {
                 animState.animateTo(
                     targetValue = targetCenterOffset.toFloat(),
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = 85f
+                    animationSpec = tween(
+                        durationMillis = LyricsMotionSpec.SCROLL_DURATION_MS.toInt(),
+                        easing = LyricsMotionSpec.ScrollEasing
                     )
                 ) {
                     val delta = this.value - previousValue
@@ -1020,7 +1003,7 @@ private suspend fun performSmoothedScroll(
     } else {
         listState.animateScrollToItem(
             index = activeIndex,
-            scrollOffset = -350
+            scrollOffset = -(viewportHeight / 2).coerceAtLeast(0)
         )
     }
 }
@@ -1151,7 +1134,7 @@ private fun BackgroundVocal(
     position: () -> Int,
     color: Color,
     accent: Color,
-    secondary: Boolean,
+    parentAlignment: TextAlign,
     showRomanization: Boolean,
     romanizationDisplay: com.lumen.audio.data.lyrics.RomanizationDisplayMode,
     visualStyle: SpicyVisualStyle,
@@ -1160,23 +1143,27 @@ private fun BackgroundVocal(
     onClick: () -> Unit
 ) {
     val latestPosition = rememberUpdatedState(position)
-    val active by remember(line) { derivedStateOf { latestPosition.value().toLong() in line.startTimeMs..maxOf(line.startTimeMs, line.endTimeMs) } }
-    val visible by remember(line) { derivedStateOf {
-        latestPosition.value().toLong() in (line.startTimeMs - 350)..(maxOf(line.startTimeMs, line.endTimeMs) + 350)
+    val endMs = remember(line) { getLineSweepEndTimeMs(line, line.startTimeMs + 2_000L) }
+    val active by remember(line) { derivedStateOf {
+        LyricsMotionSpec.activeBackingAt(latestPosition.value().toLong(), line.startTimeMs, endMs)
     } }
-    AnimatedVisibility(visible = reading || visible, enter = expandVertically(spring()) + slideInVertically() + fadeIn(),
-        exit = shrinkVertically(spring()) + slideOutVertically() + fadeOut()) {
+    val visible by remember(line) { derivedStateOf {
+        LyricsMotionSpec.visibleBackingAt(latestPosition.value().toLong(), line.startTimeMs, endMs)
+    } }
+    AnimatedVisibility(visible = reading || visible, enter = backingEnter(), exit = backingExit()) {
         LyricLineItem(
             line = line.copy(isBackground = true, backgroundVocals = emptyList()),
             isActive = active,
             isPast = false,
             currentPositionProvider = position,
             lineStartMs = line.startTimeMs,
-            lineEndMs = line.endTimeMs,
+            lineEndMs = endMs,
             contentColor = color,
             accentColor = accent,
             onClick = onClick,
-            secondaryAgent = line.agent == "v2" || secondary,
+            singerAlignment = remember(line, parentAlignment) {
+                if (line.agent == null) parentAlignment else resolveSingerAlignments(listOf(line)).single()
+            },
             showRomanization = showRomanization,
             romanizationDisplay = romanizationDisplay,
             visualStyle = visualStyle,

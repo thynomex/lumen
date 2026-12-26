@@ -153,6 +153,11 @@ object TtmlParser {
         private var tickRate = 1.0
         fun start(name: String, attrs: Map<String, String>) {
             if (stack.size >= 128) return
+            // Head metadata can contain copies of the body paragraphs.
+            if (name == "head" || name == "metadata" || stack.any { it.name == "head" || it.name == "metadata" }) {
+                stack.addLast(Frame(name, 0L, 0L, false, null, 0, 0, false))
+                return
+            }
             if (name == "tt") {
                 frameRate = attrs["frameRate"]?.toDoubleOrNull() ?: 30.0
                 val multiplier = attrs["frameRateMultiplier"]?.split(' ')

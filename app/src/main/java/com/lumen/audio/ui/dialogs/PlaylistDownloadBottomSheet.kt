@@ -75,9 +75,10 @@ private data class FormatInfo(
 )
 
 private val AVAILABLE_FORMATS = listOf(
+    FormatInfo("ORIGINAL", "Original", "Keep the source audio format"),
     FormatInfo("OPUS", "OPUS", "Original stream • ~160 kbps (High efficiency)"),
     FormatInfo("MP3", "MP3", "Universal audio • 320 kbps (High compatibility)"),
-    FormatInfo("FLAC", "FLAC", "Lossless audio where available")
+    FormatInfo("FLAC", "FLAC", "Lossless when available, otherwise MP3 at 320 kbps")
 )
 
 /**
@@ -105,7 +106,7 @@ fun PlaylistDownloadBottomSheet(
     // Format selection state (OPUS, MP3, FLAC)
     var selectedFormat by remember {
         val prefs = context.getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE)
-        val defaultFormat = prefs.getString("download_audio_format", "OPUS")?.uppercase() ?: "OPUS"
+        val defaultFormat = com.lumen.audio.util.DownloadFormat.fromPreference(prefs.getString("download_audio_format", null)).name
         mutableStateOf(initialFormat?.uppercase() ?: defaultFormat)
     }
 

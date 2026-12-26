@@ -12,7 +12,10 @@ object LrcParser {
     // Minimum gap (ms) between two lyric lines to insert an interlude marker
     private const val INTERLUDE_THRESHOLD_MS = 5000L
 
-    data class ParsedLyrics(val lines: List<LyricLine>, val isSynced: Boolean)
+    // All formats and decoded offline snapshots pass through here before scoring or display.
+    class ParsedLyrics(lines: List<LyricLine>, val isSynced: Boolean) {
+        val lines = if (isSynced) cleanSyncedLines(lines) else lines
+    }
 
     @JvmStatic
     fun parse(lrcContent: String?): List<LyricLine> = parseWithTiming(lrcContent).lines
@@ -77,7 +80,16 @@ object LrcParser {
                         content = line.text,
                         isInterlude = false,
                         isWordByWord = words.isNotEmpty(),
-                        words = words
+                        words = words,
+                        agent = line.speaker?.let { speaker ->
+                            when {
+                                speaker.isVoice2 -> "v2"
+                                speaker.isGroup -> "group"
+                                else -> "v1"
+                            }
+                        },
+                        isBackground = line.speaker?.isBackground == true,
+                        endTimeMs = if (!line.endIsImplicit) line.end.toLong() else 0L
                     )
                 )
             }

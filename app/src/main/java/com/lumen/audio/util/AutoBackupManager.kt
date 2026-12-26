@@ -15,7 +15,7 @@ import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
-/** Call runIfDue from deferred startup. No scheduler, service, or network is needed. */
+/** Serialize manual backups and scheduled runs against the same local files. */
 object AutoBackupManager {
     const val ENABLED_KEY = "auto_backup_enabled"
     const val FREQUENCY_KEY = "auto_backup_freq"
@@ -32,16 +32,18 @@ object AutoBackupManager {
         "lastfm_session_key", "lastfm_username", "lastfm_avatar_url", "lastfm_scrobble_count",
         "lastfm_custom_api_key", "lastfm_custom_api_secret", "is_supporter", "awaiting_supporter_reward",
         "search_cache_purge_pending", "search_cache_purge_revision", "has_restored_backup", "dismissed_restore_prompt",
-        LAST_BACKUP_KEY
+        LAST_BACKUP_KEY, "lumen_defaults_184"
     )
 
+    internal fun intervalDays(frequency: String): Long? = when (frequency.uppercase(java.util.Locale.ROOT)) {
+        "DAILY" -> 1L
+        "WEEKLY" -> 7L
+        "MONTHLY" -> 30L
+        else -> null
+    }
+
     fun isBackupDue(enabled: Boolean, frequency: String, lastBackupMs: Long, nowMs: Long = System.currentTimeMillis()): Boolean {
-        val days = when (frequency.uppercase(java.util.Locale.ROOT)) {
-            "DAILY" -> 1
-            "WEEKLY" -> 7
-            "MONTHLY" -> 30
-            else -> return false
-        }
+        val days = intervalDays(frequency) ?: return false
         return enabled && nowMs >= lastBackupMs && (lastBackupMs <= 0 || nowMs - lastBackupMs >= days * DAY_MS)
     }
 
@@ -50,7 +52,8 @@ object AutoBackupManager {
         fun due() = isBackupDue(prefs.getBoolean(ENABLED_KEY, false), prefs.getString(FREQUENCY_KEY, "WEEKLY").orEmpty(), prefs.getLong(LAST_BACKUP_KEY, 0))
         if (!due()) return
         lock.withLock {
-            if (due()) createBackup(context).onSuccess {
+            if (due()) {
+                createBackup(context).getOrThrow()
                 prefs.edit().putLong(LAST_BACKUP_KEY, System.currentTimeMillis()).apply()
             }
         }

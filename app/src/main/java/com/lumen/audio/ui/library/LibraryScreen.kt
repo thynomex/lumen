@@ -4,6 +4,8 @@
 
 package com.lumen.audio.ui.library
 
+import com.lumen.audio.data.innertube.toPlayableSong
+
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -240,23 +242,10 @@ fun LibraryScreen(
                 val durationMs = song.durationMs
                 val onlineQueue = playbackState.onlineQueue
                 if (onlineQueue.isNotEmpty()) {
-                    val songItems = onlineQueue.map { os ->
-                        SongItem.createOnlineSong(
-                            os.videoId,
-                            os.title,
-                            os.artist,
-                            "", // Empty streamUrl permits automatic resolving pipeline promotion
-                            os.durationMs,
-                            os.thumbnailUrl,
-                            os.artistId,
-                            os.isExplicit
-                        )
-                    }
+                    val songItems = onlineQueue.map { it.toPlayableSong() }
                     viewModel.playQueue(songItems, playbackState.currentOnlineIndex)
                 } else {
-                    val songItem = SongItem.createOnlineSong(
-                        videoId, song.title, song.artist, "", durationMs, song.thumbnailUrl, song.artistId
-                    )
+                    val songItem = song.toPlayableSong()
                     viewModel.playSong(songItem)
                 }
             }

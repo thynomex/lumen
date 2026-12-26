@@ -1,3 +1,5 @@
+// Adapted for Lumen from SpatialFlow v1.8.4 by Shubham Karande, copyright 2026, Apache-2.0.
+// Modified for Lumen playback, lyric timing and sharing. See LICENSE and NOTICE.
 package com.lumen.audio.ui.player
 
 enum class LyricsShareFormat(val displayName: String) {
@@ -21,21 +23,28 @@ enum class LyricsShareTheme(val displayName: String) {
     STATIC("Static Theme")
 }
 
-enum class LyricsShareTextAlign(val displayName: String) {
-    LEFT("Left"),
-    CENTER("Center"),
-    RIGHT("Right")
-}
-
 data class LyricsShareImageOptions(
     val format: LyricsShareFormat = LyricsShareFormat.IMAGE,
     val videoQuality: LyricsVideoQuality = LyricsVideoQuality.FHD_1080P,
     val aspectRatio: LyricsShareAspectRatio = LyricsShareAspectRatio.SQUARE_1_1,
     val theme: LyricsShareTheme = LyricsShareTheme.FLUID,
-    val textAlign: LyricsShareTextAlign = LyricsShareTextAlign.LEFT,
-    val includeAudio: Boolean = true,
+    val fontKey: String = "google_sans_flex",
     val blurRadius: Float = 24f,
     val backgroundDim: Float = 1.0f,
     val showArtwork: Boolean = true,
-    val showWatermark: Boolean = true
+    val seasonalThemeId: String = "none",
+    val greetingText: String = "",
+    val videoBlur: Float = 0f,
+    val videoBrightness: Float = 0.64f,
 )
+
+/** Use Media3 presentation timestamps directly so frame rounding never accumulates. */
+internal object LyricsExportTiming {
+    const val FPS = 60
+
+    fun frameCount(durationMs: Long): Long =
+        ((durationMs.coerceAtLeast(0L) * FPS + 999L) / 1_000L).coerceAtLeast(1L)
+
+    fun positionMs(clipStartMs: Long, presentationTimeUs: Long): Long =
+        clipStartMs + presentationTimeUs.coerceAtLeast(0L) / 1_000L
+}

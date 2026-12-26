@@ -113,19 +113,27 @@ import com.lumen.audio.service.dsp.DspBands
 import com.lumen.audio.service.dsp.DspConfig
 import com.lumen.audio.service.dsp.DspPreferences
 import com.lumen.audio.service.dsp.DspPreset
+import com.lumen.audio.service.dsp.EqMode
+import com.lumen.audio.service.dsp.EqFilter
+import com.lumen.audio.service.dsp.ReplayGainMode
+import com.lumen.audio.service.dac.UsbDacManager
 import com.lumen.audio.ui.theme.LumenTheme
 import com.lumen.audio.viewmodel.PlayerSharedViewModel
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.time.Duration.Companion.milliseconds
 
-private enum class EffectSection { SPATIAL, REVERB, BASS, EQUALIZER, LOUDNESS, BALANCE, SPEED }
-private val PRIMARY_EFFECTS = listOf(EffectSection.SPATIAL, EffectSection.REVERB, EffectSection.BASS, EffectSection.EQUALIZER)
-private val SECONDARY_EFFECTS = listOf(EffectSection.LOUDNESS, EffectSection.BALANCE, EffectSection.SPEED)
+enum class EffectGroup(val title: String, val caption: String) {
+    EQUALIZATION("Equalization", "Graphic EQ, parametric filters and AutoEQ"),
+    DYNAMICS("Dynamics", "ReplayGain and loudness"),
+    ENHANCERS("Enhancers", "Bass boost and device equalizer"),
+    SPATIAL("Spatial audio", "8D, binaural audio and reverb"),
+    PLAYBACK("Playback effects", "Balance, speed and pitch")
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DspControls(onLiveChange: (DspConfig) -> Unit) {
+private fun DspControls(group: EffectGroup, onLiveChange: (DspConfig) -> Unit) {
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences(DspPreferences.PREFS_NAME, android.content.Context.MODE_PRIVATE) }
     val presetStore = remember(preferences) { CustomEqPresetStore(preferences) }
@@ -166,14 +174,34 @@ private fun DspControls(onLiveChange: (DspConfig) -> Unit) {
             } },
             confirmButton = { TextButton(onClick = {
                 val config = read()
-                if (presetStore.save(CustomEqPreset(presetName, config.preampDb, List(DspBands.COUNT) { config.bands.gainDb(it) }))) {
+                if (presetStore.save(CustomEqPreset.from(presetName, config))) {
                     customPresets = presetStore.list(); saveDialog = false
                 } else presetError = "Enter a name. Up to 32 presets can be saved."
             }) { Text("Save") } },
             dismissButton = { TextButton(onClick = { saveDialog = false }) { Text("Cancel") } })
     }
     Column(verticalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(top = 16.dp)) {
-        DspCard("Multi-Space Reverb", "Choose a space and adjust its wet mix and decay.") {
+        if (group == EffectGroup.DYNAMICS) DspCard("ReplayGain", "Track and album modes use local tags in place of volume normalization.") {
+            val gain = read().replayGain
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ReplayGainMode.entries.forEach { mode ->
+                    FilterChip(selected = mode == gain.mode, label = { Text(mode.label) },
+                        onClick = { update { it.copy(replayGain = it.replayGain.copy(mode = mode)) } })
+                }
+            }
+            if (gain.mode != ReplayGainMode.OFF) {
+                DspSwitch("Prevent clipping", read, { it.replayGain.preventClipping }) { enabled ->
+                    update { it.copy(replayGain = it.replayGain.copy(preventClipping = enabled)) }
+                }
+                DspSlider("Preamp", "dB", -12f..12f, read, { it.replayGain.preampDb }, { true }, writer::flush) { value ->
+                    update { it.copy(replayGain = it.replayGain.copy(preampDb = value)) }
+                }
+                DspSlider("Untagged audio", "dB", -12f..12f, read, { it.replayGain.untaggedDb }, { true }, writer::flush) { value ->
+                    update { it.copy(replayGain = it.replayGain.copy(untaggedDb = value)) }
+                }
+            }
+        }
+        if (group == EffectGroup.SPATIAL) DspCard("Multi-Space Reverb", "Choose a space and adjust its wet mix and decay.") {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ReverbSpace.entries.forEach { space ->
                     FilterChip(selected = read().reverb.space == space,
@@ -184,20 +212,28 @@ private fun DspControls(onLiveChange: (DspConfig) -> Unit) {
             DspSlider("Wet Mix", "", 0f..0.75f, read, { it.reverb.wet }, { it.reverb.space != ReverbSpace.OFF }, writer::flush) { value -> update { it.copy(reverb = it.reverb.copy(wet = value)) } }
             DspSlider("Decay", "", 0f..1f, read, { it.reverb.decay }, { it.reverb.space != ReverbSpace.OFF }, writer::flush) { value -> update { it.copy(reverb = it.reverb.copy(decay = value)) } }
         }
-        DspCard("Real-Time 8D Spatial Audio", "Instant real-time DSP. No conversion wait for streams or local files.") {
+        if (group == EffectGroup.SPATIAL) DspCard("Real-Time 8D Spatial Audio", "Instant real-time DSP. No conversion wait for streams or local files.") {
             DspSwitch("Enable real-time 8D", read, { it.realtime8D.enabled }) { enabled -> update { it.copy(realtime8D = it.realtime8D.copy(enabled = enabled)) } }
             DspSlider("Orbit speed", "Hz", 0.05f..0.5f, read, { it.realtime8D.speedHz }, { it.realtime8D.enabled }, writer::flush) { value -> update { it.copy(realtime8D = it.realtime8D.copy(speedHz = value)) } }
             DspSlider("Orbit depth", "", 0f..1f, read, { it.realtime8D.depth }, { it.realtime8D.enabled }, writer::flush) { value -> update { it.copy(realtime8D = it.realtime8D.copy(depth = value)) } }
             DspSlider("Room ambience", "", 0f..0.6f, read, { it.realtime8D.reverbWet }, { it.realtime8D.enabled }, writer::flush) { value -> update { it.copy(realtime8D = it.realtime8D.copy(reverbWet = value)) } }
         }
-        DspCard("Binaural Spatializer & Crossfeed", "Headphone stereo width, ear delay and a soft head-shadow filter.") {
+        if (group == EffectGroup.SPATIAL) DspCard("Binaural Spatializer & Crossfeed", "Headphone stereo width, ear delay and a soft head-shadow filter.") {
             DspSwitch("Enable binaural spatializer", read, { it.binaural.enabled }) { enabled -> update { it.copy(binaural = it.binaural.copy(enabled = enabled)) } }
             DspSwitch("Crossfeed", read, { it.binaural.crossfeedEnabled }) { enabled -> update { it.copy(binaural = it.binaural.copy(crossfeedEnabled = enabled)) } }
             DspSlider("Strength", "", 0f..1f, read, { it.binaural.strength }, { it.binaural.enabled }, writer::flush) { value -> update { it.copy(binaural = it.binaural.copy(strength = value)) } }
             DspSlider("Room size", "", 0f..1f, read, { it.binaural.roomSize }, { it.binaural.enabled }, writer::flush) { value -> update { it.copy(binaural = it.binaural.copy(roomSize = value)) } }
         }
-        DspCard("10-Band Parametric Equalizer", "32-bit float processing with 5 ms parameter ramps and output protection.") {
-            DspSwitch("Enable parametric EQ", read, { it.eqEnabled }) { enabled -> update { it.copy(eqEnabled = enabled) } }
+        if (group == EffectGroup.EQUALIZATION) DspCard("Equalizer", "Select a layout or tune a headphone profile.") {
+            val bank = read().bands
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                EqMode.entries.forEach { mode ->
+                    FilterChip(selected = bank.mode == mode, label = { Text(mode.label) },
+                        onClick = { update { it.copy(bands = it.bands.withMode(mode)) } })
+                }
+            }
+            AutoEqPicker { preset -> update(preset::applyTo) }
+            DspSwitch("Enable equalizer", read, { it.eqEnabled }) { enabled -> update { it.copy(eqEnabled = enabled) } }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DspPreset.entries.forEach { preset ->
                     DspPresetChip(preset, read) { update(preset::applyTo) }
@@ -207,9 +243,8 @@ private fun DspControls(onLiveChange: (DspConfig) -> Unit) {
             TextButton(onClick = { presetName = ""; presetError = null; saveDialog = true }) { Text("Save Preset") }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 customPresets.forEach { preset ->
-                    FilterChip(selected = read().eqEnabled && read().preampDb == preset.preampDb &&
-                        (0 until DspBands.COUNT).all { read().bands.gainDb(it) == preset.bandGainsDb[it] },
-                        onClick = { update { it.copy(eqEnabled = true, preampDb = preset.preampDb, bands = DspBands(preset.bandGainsDb.toFloatArray())) } },
+                    FilterChip(selected = preset.matches(read()),
+                        onClick = { update(preset::applyTo) },
                         label = { Text(preset.name) },
                         trailingIcon = { IconButton(onClick = {
                             presetStore.delete(preset.name); customPresets = presetStore.list()
@@ -220,15 +255,33 @@ private fun DspControls(onLiveChange: (DspConfig) -> Unit) {
             }
             DspSlider("Preamp", "dB", -12f..12f, read, { it.preampDb }, { it.eqEnabled }, writer::flush) { value -> update { it.copy(preampDb = value) } }
             var showQuality by rememberSaveable { mutableStateOf(false) }
-            TextButton(onClick = { showQuality = !showQuality }) { Text(if (showQuality) "Hide band Q controls" else "Show band Q controls") }
-            FlowRow(maxItemsInEachRow = 2, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                for (band in 0 until DspBands.COUNT) {
-                    val frequency = DspBands.FREQUENCIES_HZ[band]
-                    val label = if (frequency >= 1000f) "${(frequency / 1000f).toInt()} kHz" else "${frequency.toInt()} Hz"
-                    Column(Modifier.weight(1f)) {
-                        DspSlider(label, "dB", -12f..12f, read, { it.bands.gainDb(band) }, { it.eqEnabled }, writer::flush) { value -> update { it.copy(bands = it.bands.withGain(band, value)) } }
-                        if (showQuality) DspSlider("$label Q", "", 0.1f..10f, read, { it.bands.q(band) }, { it.eqEnabled }, writer::flush) { value -> update { it.copy(bands = it.bands.withQ(band, value)) } }
+            if (bank.mode != EqMode.PARAMETRIC) {
+                TextButton(onClick = { showQuality = !showQuality }) { Text(if (showQuality) "Hide Q controls" else "Show Q controls") }
+            }
+            val order = remember(bank.mode) {
+                if (bank.mode == EqMode.PARAMETRIC) (0 until bank.size).toList()
+                else (0 until bank.size).sortedBy(bank::frequency)
+            }
+            for (band in order) {
+                val parametric = bank.mode == EqMode.PARAMETRIC
+                val label = if (parametric) "Band ${band + 1}" else "${bank.frequency(band).toInt()} Hz"
+                if (parametric) {
+                    Text(label, style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        EqFilter.entries.forEach { filter ->
+                            FilterChip(selected = bank.filter(band) == filter, label = { Text(filter.label) },
+                                onClick = { update { it.copy(bands = it.bands.withFilter(band, filter)) } })
+                        }
                     }
+                    DspSlider("Frequency", "Hz", 20f..20000f, read, { it.bands.frequency(band) }, { it.eqEnabled }, writer::flush) { value ->
+                        update { it.copy(bands = it.bands.withFrequency(band, value)) }
+                    }
+                }
+                DspSlider(if (parametric) "Gain" else label, "dB", -12f..12f, read, { it.bands.gainDb(band) }, { it.eqEnabled }, writer::flush) { value ->
+                    update { it.copy(bands = it.bands.withGain(band, value)) }
+                }
+                if (parametric || showQuality) DspSlider("$label Q", "", 0.1f..10f, read, { it.bands.q(band) }, { it.eqEnabled }, writer::flush) { value ->
+                    update { it.copy(bands = it.bands.withQ(band, value)) }
                 }
             }
         }
@@ -289,6 +342,15 @@ private fun DspSlider(
 fun EffectsScreenEntryPoint(
     viewmodel: PlayerSharedViewModel = viewModel()
 ) {
+    val locked by UsbDacManager.processingLocked.collectAsStateWithLifecycle()
+    if (locked) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().padding(24.dp)) {
+            Text("Audio Effects", style = MaterialTheme.typography.headlineMedium)
+            Spacer(Modifier.height(24.dp))
+            DspCard("USB bit-perfect playback", "Audio processing is off. Disconnect the DAC or turn off bit-perfect playback to edit effects.") {}
+        }
+        return
+    }
     // Observe processing states
     val isProcessing by viewmodel.isProcessingFlow.collectAsStateWithLifecycle()
     val processingProgress by viewmodel.processingProgressFlow.collectAsStateWithLifecycle()
@@ -392,7 +454,8 @@ fun EffectsScreenEntryPoint(
             if (isSpeedSwitchOn) viewmodel.audioService?.setPlaybackSpeed(speed, isPitchMatched)
         },
         isPitchMatched = isPitchMatched,
-        dspContent = { DspControls { viewmodel.audioService?.setDspConfig(it) } },
+        dspContent = { group -> DspControls(group) { viewmodel.audioService?.setDspConfig(it) } },
+        meters = { DspMeters(viewmodel) },
         onPitchMatchToggle = { 
             val newState = !isPitchMatched
             viewmodel.setPitchMatched(newState)
@@ -437,7 +500,8 @@ fun EffectsScreen(
     onPlaybackSpeedChange: (Float) -> Unit,
     isPitchMatched: Boolean,
     onPitchMatchToggle: () -> Unit,
-    dspContent: @Composable () -> Unit = {}
+    meters: @Composable () -> Unit = {},
+    dspContent: @Composable (EffectGroup) -> Unit = {}
 ) {
     val scrollState = rememberScrollState()
     val configuration = LocalConfiguration.current
@@ -489,7 +553,7 @@ fun EffectsScreen(
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
         )
         Text(
-            text = "Configure studio-grade soundstages, equalizers, and performance enhancers",
+            text = "Tune the sound for your headphones and playback device.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 14.dp)
@@ -513,101 +577,49 @@ fun EffectsScreen(
             ProcessingCard(processingProgress)
         }
 
-        val columns = if (isLandscape) 2 else 1
-
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            maxItemsInEachRow = columns,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Box(modifier = Modifier.weight(1f)) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Spatial Audio & Dynamics",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    // GROUP 1: (8D + Reverb + Bass + EQ)
-                    SegmentedFeatureCard(
-                        enabled = isInteractionEnabled,
-                        items = PRIMARY_EFFECTS
-                    ) { effect ->
-                        when (effect) {
-                            EffectSection.SPATIAL -> SwitchSection(
-                                title = "8D Audio",
-                                desc = "Spatial 360° rotating audio effect for an immersive sound stage experience.",
-                                checked = is8DEnabled,
-                                onToggle = on8DToggle,
-                                enabled = isInteractionEnabled,
-                                infoTooltip = "Rotates stereo channels in a 360° circle around your head. Best experienced with headphones."
-                            )
-                            EffectSection.REVERB -> ReverbSection(isReverbEnabled, onReverbToggle, reverbPreset, onReverbPresetChange, isInteractionEnabled, playbackSpeed)
-                            EffectSection.BASS -> LabelSliderSection("Bass Boost", "Bass Level", bassLevel, -15f..15f, isBassEnabled, onBassToggle, onBassLevelChange, isInteractionEnabled)
-                            EffectSection.EQUALIZER -> EqualizerSection(isEqualizerEnabled, onEqualizerToggle, eqBands, onEqBandChange, isInteractionEnabled)
-                            else -> Unit
-                        }
-                    }
-                }
-            }
-
-            Box(modifier = Modifier.weight(1f)) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Playback & Balance",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(top = if (isLandscape) 0.dp else 12.dp)
-                    )
-                    // GROUP 2: (Loudness + Balance + Speed)
-                    SegmentedFeatureCard(
-                        enabled = isInteractionEnabled,
-                        items = SECONDARY_EFFECTS
-                    ) { effect ->
-                        when (effect) {
-                            EffectSection.LOUDNESS -> LabelSliderSection("Loudness Enhancer", "Gain", loudnessGain, 0f..12f, isLoudnessEnabled, onLoudnessToggle, onLoudnessGainChange, isInteractionEnabled, prefix = "+", suffix = " dB") {
-                                LoudnessRingIndicator(loudnessGain, isInteractionEnabled)
-                            }
-                            EffectSection.BALANCE -> BalanceSection(isBalanceEnabled, onBalanceToggle, balancePosition, onBalancePositionChange, isInteractionEnabled)
-                            EffectSection.SPEED -> SpeedSection(isSpeedEnabled, onSpeedToggle, playbackSpeed, onPlaybackSpeedChange, isInteractionEnabled, isPitchMatched, onPitchMatchToggle)
-                            else -> Unit
-                        }
-                    }
-                }
-            }
-        }
-
-        // Collapsible Native DSP & 10-Band Parametric EQ (preserves branch QoL without cluttering primary Effects view)
-        var showAdvancedDsp by remember { mutableStateOf(false) }
-        Spacer(modifier = Modifier.height(16.dp))
-        Surface(
-            onClick = { showAdvancedDsp = !showAdvancedDsp },
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        meters()
+        var expanded by rememberSaveable { mutableStateOf<EffectGroup?>(null) }
+        EffectGroup.entries.forEach { group ->
+            val open = expanded == group
+            Spacer(Modifier.height(12.dp))
+            Surface(
+                onClick = { expanded = if (open) null else group },
+                shape = RoundedCornerShape(20.dp),
+                color = if (open) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Advanced Native DSP & 10-Band EQ", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                    Text(
-                        if (showAdvancedDsp) "Tap to collapse real-time DSP engine controls" else "Multi-space reverb, binaural spatializer & 10-band parametric EQ",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(group.title, style = MaterialTheme.typography.titleMedium)
+                        Text(group.caption, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text(if (open) "Hide" else "Show", style = MaterialTheme.typography.labelLarge)
                 }
-                Text(
-                    text = if (showAdvancedDsp) "Hide" else "Show",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
             }
-        }
-        AnimatedVisibility(visible = showAdvancedDsp) {
-            Column(modifier = Modifier.padding(top = 8.dp)) {
-                dspContent()
+            if (open) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (group == EffectGroup.EQUALIZATION || group == EffectGroup.DYNAMICS || group == EffectGroup.SPATIAL) dspContent(group)
+                    when (group) {
+                        EffectGroup.EQUALIZATION -> Unit
+                        EffectGroup.DYNAMICS -> LabelSliderSection("Loudness Enhancer", "Gain", loudnessGain, 0f..12f, isLoudnessEnabled, onLoudnessToggle, onLoudnessGainChange, isInteractionEnabled, prefix = "+", suffix = " dB") {
+                            LoudnessRingIndicator(loudnessGain, isInteractionEnabled)
+                        }
+                        EffectGroup.ENHANCERS -> {
+                            LabelSliderSection("Bass Boost", "Bass Level", bassLevel, -15f..15f, isBassEnabled, onBassToggle, onBassLevelChange, isInteractionEnabled)
+                            EqualizerSection(isEqualizerEnabled, onEqualizerToggle, eqBands, onEqBandChange, isInteractionEnabled)
+                        }
+                        EffectGroup.SPATIAL -> {
+                            SwitchSection(title = "8D Audio", desc = "Rotate stereo audio around your headphones.",
+                                checked = is8DEnabled, onToggle = on8DToggle, enabled = isInteractionEnabled,
+                                infoTooltip = "Controls the same orbit processor as real-time 8D.")
+                            ReverbSection(isReverbEnabled, onReverbToggle, reverbPreset, onReverbPresetChange, isInteractionEnabled, playbackSpeed)
+                        }
+                        EffectGroup.PLAYBACK -> {
+                            BalanceSection(isBalanceEnabled, onBalanceToggle, balancePosition, onBalancePositionChange, isInteractionEnabled)
+                            SpeedSection(isSpeedEnabled, onSpeedToggle, playbackSpeed, onPlaybackSpeedChange, isInteractionEnabled, isPitchMatched, onPitchMatchToggle)
+                        }
+                    }
+                }
             }
         }
     }
@@ -660,31 +672,7 @@ fun ProcessingCard(progress: Int) {
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun SegmentedFeatureCard(
-    enabled: Boolean,
-    items: List<EffectSection>,
-    itemContent: @Composable (EffectSection) -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 20.dp)
-            .alpha(if (enabled) 1f else 0.6f),
-        verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
-    ) {
-        items.forEachIndexed { index, item ->
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = getEffectsSegmentedShape(index = index, count = items.size),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh
-            ) {
-                itemContent(item)
-            }
-        }
-    }
-}
+
 
 private fun getEffectsSegmentedShape(index: Int, count: Int): androidx.compose.ui.graphics.Shape {
     val outer = 28.dp

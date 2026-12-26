@@ -15,11 +15,8 @@ import java.io.InterruptedIOException
 import kotlin.math.min
 
 /**
- * Bounded-range DataSource that splits continuous HTTP media streams into bounded Range chunks.
- *
- * Uses InnerTubeX client-aligned chunk sizes (512 KB for ANDROID_VR/TVHTML5, 1 MB for other
- * GoogleVideo clients, 2 MB for lossless CDNs) and discovers unknown content lengths via
- * Content-Range on the first 206 response before falling back to passthrough.
+ * Use client-sized ranges on GoogleVideo. Other providers receive the original request,
+ * including any explicit seek offset, length and headers, without a separate range probe.
  */
 @OptIn(UnstableApi::class)
 class ChunkedRangeDataSource(
@@ -40,8 +37,14 @@ class ChunkedRangeDataSource(
             return resolveChunkSize(host, client, defaultChunkBytes)
         }
 
+        internal fun shouldChunk(host: String?): Boolean {
+            val name = host?.trimEnd('.') ?: return false
+            return name.equals("googlevideo.com", ignoreCase = true) ||
+                name.endsWith(".googlevideo.com", ignoreCase = true)
+        }
+
         internal fun resolveChunkSize(host: String, clientParam: String?, defaultChunkBytes: Long): Long {
-            if (!host.contains("googlevideo.com", ignoreCase = true)) {
+            if (!shouldChunk(host)) {
                 return maxOf(defaultChunkBytes, LARGE_CDN_CHUNK_SIZE)
             }
             val client = clientParam.orEmpty().uppercase()
@@ -117,12 +120,23 @@ class ChunkedRangeDataSource(
 
         val uriStr = dataSpec.uri.toString()
         val isHttp = uriStr.startsWith("http://", ignoreCase = true) || uriStr.startsWith("https://", ignoreCase = true)
-        if (!isHttp) {
+        if (!isHttp || !shouldChunk(effectiveSpec.uri.host)) {
             passthrough = true
             isChunkOpen = true
-            val len = upstream.open(dataSpec)
+            val start = System.nanoTime()
+            val len = try {
+                upstream.open(effectiveSpec)
+            } catch (error: Exception) {
+                closeQuietly()
+                throw error
+            }
+            bytesRemaining = len
             opened = true
-            transferStarted(dataSpec)
+            transferStarted(effectiveSpec)
+            if (isHttp) StreamingDiagnostics.onChunkEvent(
+                "PASSTHROUGH", effectiveSpec.uri.host.orEmpty(), currentPosition, len,
+                (System.nanoTime() - start) / 1_000_000L, "continuous"
+            )
             return len
         }
 
@@ -163,6 +177,7 @@ class ChunkedRangeDataSource(
             try {
                 upstream.open(probeSpec)
             } catch (e: HttpDataSource.InvalidResponseCodeException) {
+                runCatching { upstream.close() }
                 val refreshed = tryRefreshExpiredSpec(baseSpec ?: dataSpec, e) ?: throw e
                 val retryProbe = refreshed.buildUpon()
                     .setPosition(currentPosition)
@@ -261,6 +276,7 @@ class ChunkedRangeDataSource(
             try {
                 upstream.open(chunkSpec)
             } catch (e: HttpDataSource.InvalidResponseCodeException) {
+                runCatching { upstream.close() }
                 val refreshed = tryRefreshExpiredSpec(base, e) ?: throw e
                 val retrySpec = refreshed.buildUpon()
                     .setPosition(currentPosition)
@@ -289,7 +305,15 @@ class ChunkedRangeDataSource(
             val t0 = System.nanoTime()
             val n = upstream.read(buffer, offset, length)
             StreamingDiagnostics.onReadSample(n, System.nanoTime() - t0)
-            if (n > 0) bytesTransferred(n)
+            if (n == C.RESULT_END_OF_INPUT && bytesRemaining > 0L) {
+                // Report truncation so the player can recover at media time on another source.
+                throw java.io.EOFException("Premature EOF at $currentPosition (remaining=$bytesRemaining)")
+            }
+            if (n > 0) {
+                currentPosition += n
+                if (bytesRemaining != C.LENGTH_UNSET.toLong()) bytesRemaining -= n
+                bytesTransferred(n)
+            }
             return n
         }
 

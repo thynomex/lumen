@@ -97,6 +97,7 @@ internal fun directMpdAudioUrl(text: String): String? {
 }
 
 internal object HiFiStreams {
+    private val cooldown = PlaybackHostCooldown { android.os.SystemClock.elapsedRealtime() }
     private const val CHROME_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
     private val client = SharedHttpClients.api.newBuilder().followRedirects(false).followSslRedirects(false)
         .callTimeout(4, TimeUnit.SECONDS).build()
@@ -107,9 +108,6 @@ internal object HiFiStreams {
     private val streamAliases = object : LinkedHashMap<String, String>(48, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 96
     }
-    private val failed = object : LinkedHashMap<String, Long>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?) = size > 64
-    }
     private val recent = object : LinkedHashMap<String, String>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 64
     }
@@ -119,10 +117,17 @@ internal object HiFiStreams {
     @Synchronized fun providerFor(url: String): String? = recent[url]
     @Synchronized fun rejectIfResolved(url: String): Boolean {
         if (recent.remove(url) == null) return false
-        failed[url] = System.currentTimeMillis() + 5 * 60_000L
+        cooldown.reject(url)
+        // Expire cached copies as well, so a failed address cannot return after cooldown.
+        val entries = streamUrls.entries.iterator()
+        while (entries.hasNext()) {
+            if (!usable(entries.next().value.first.url)) entries.remove()
+        }
+        streamAliases.entries.removeAll { it.value !in streamUrls }
         return true
     }
-    @Synchronized private fun usable(url: String) = (failed[url] ?: 0) <= System.currentTimeMillis()
+
+    private fun usable(url: String) = cooldown.usable(url)
 
     internal fun cacheKey(song: SongItem, stream: StreamData): String? {
         val mime = stream.mimeType.substringBefore(';').trim().lowercase(java.util.Locale.ROOT)
@@ -356,7 +361,9 @@ internal object HiFiStreams {
 
     private fun stream(value: String?, mime: String, codec: String, provider: String, rate: Int = 0, size: Long? = null): StreamData? {
         val url = progressiveHttpsUrl(value) ?: return null
-        return StreamData(url.toString(), mime, rate, size, provider, codec = codec, isProgressive = true)
+        // Some providers report FLAC sample rate in Hz. The encoded rate comes from the container.
+        val bitrate = if (mime.equals("audio/flac", true)) 0 else rate
+        return StreamData(url.toString(), mime, bitrate, size, provider, codec = codec, isProgressive = true)
     }
 
     internal fun deezerStream(match: DeezerAudioProvider.Resolved): StreamData? {

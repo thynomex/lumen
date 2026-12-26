@@ -68,7 +68,7 @@ fun PlaylistOptionsBottomSheet(
     onStartMix: () -> Unit,
     onEditPlaylist: () -> Unit,
     onAddToQueue: () -> Unit,
-    onDownload: () -> Unit,
+    onDownload: (String) -> Unit,
     onDeletePlaylist: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -271,7 +271,7 @@ fun PlaylistOptionsBottomSheet(
             playlistTitle = title,
             onFormatSelected = { format ->
                 showDownloadDialog = false
-                onDownload()
+                onDownload(format)
                 onDismiss()
             },
             onDismiss = { showDownloadDialog = false }

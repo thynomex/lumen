@@ -1,3 +1,5 @@
+// Adapted for Lumen from SpatialFlow v1.8.4 by Shubham Karande, copyright 2026, Apache-2.0.
+// Modified for Lumen playback, lyric timing and sharing. See LICENSE and NOTICE.
 package com.lumen.audio.ui.player
 
 import androidx.compose.foundation.background
@@ -46,7 +48,8 @@ import com.lumen.audio.model.SongItem
 import com.lumen.audio.ui.explore.ImageSemanticSize
 import com.lumen.audio.ui.explore.SpatialImage
 import com.lumen.audio.ui.explore.SpatialImageDefaults
-import com.lumen.audio.ui.explore.resizeCDN
+import com.lumen.audio.ui.player.lyrics.resolveSingerAlignments
+import com.lumen.audio.ui.theme.FontManager
 import com.lumen.audio.ui.theme.GoogleSansFlexLyrics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -71,22 +74,22 @@ fun LyricsImageCard(
     val lyricsText = selectedLines.joinToString("\n") { it.content }
 
     // Palette Extraction for Static Theme
-    var extractedColors by remember(currentSong?.thumbnailUrl) { mutableStateOf(ExtractedPaletteColors.Default) }
-    LaunchedEffect(currentSong?.thumbnailUrl) {
-        val thumbUrl = currentSong?.thumbnailUrl
+    var extractedColors by remember(currentSong?.getArtworkCacheKey()) { mutableStateOf(ExtractedPaletteColors.Default) }
+    LaunchedEffect(currentSong?.getArtworkCacheKey()) {
+        val artwork = currentSong?.getArtworkModel(120)
         val vId = currentSong?.videoId
-        if (!thumbUrl.isNullOrBlank()) {
+        if (artwork != null) {
             withContext(Dispatchers.IO) {
                 try {
                     val loader = context.imageLoader
                     val req = ImageRequest.Builder(context)
-                        .data(thumbUrl.resizeCDN(120))
+                        .data(artwork)
                         .size(120)
                         .allowHardware(false)
                         .build()
                     val drawable = loader.execute(req).drawable
                     val bitmap = (drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
-                    if (bitmap != null && vId != null) {
+                    if (bitmap != null) {
                         extractedColors = PlayerColorExtractor.extractFromBitmap(vId, bitmap)
                     }
                 } catch (_: Exception) {}
@@ -94,10 +97,18 @@ fun LyricsImageCard(
         }
     }
 
-    val composeTextAlign = when (options.textAlign) {
-        LyricsShareTextAlign.LEFT -> TextAlign.Left
-        LyricsShareTextAlign.CENTER -> TextAlign.Center
-        LyricsShareTextAlign.RIGHT -> TextAlign.Right
+    val selectedFontFamily = remember(context, options.fontKey) {
+        if (options.fontKey == "google_sans_flex") {
+            GoogleSansFlexLyrics
+        } else {
+            FontManager.getFontFamilyForKey(context, options.fontKey)
+        }
+    }
+    val lineAlignments = remember(selectedLines) { resolveSingerAlignments(selectedLines) }
+    val composeTextAlign = when {
+        lineAlignments.isNotEmpty() && lineAlignments.all { it == TextAlign.Center } -> TextAlign.Center
+        lineAlignments.isNotEmpty() && lineAlignments.all { it == TextAlign.End } -> TextAlign.End
+        else -> TextAlign.Start
     }
 
     BoxWithConstraints(
@@ -200,7 +211,7 @@ fun LyricsImageCard(
                         fontSize = responsiveFontSize,
                         lineHeight = responsiveLineHeight,
                         fontWeight = FontWeight.Bold,
-                        fontFamily = GoogleSansFlexLyrics
+                        fontFamily = selectedFontFamily
                     ),
                     color = Color.White,
                     textAlign = composeTextAlign,
@@ -224,9 +235,9 @@ fun LyricsImageCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy((cardWidthVal * 0.034f).dp)
                 ) {
-                    if (options.showArtwork && !currentSong?.thumbnailUrl.isNullOrBlank()) {
+                    if (options.showArtwork && currentSong != null) {
                         SpatialImage(
-                            model = currentSong.thumbnailUrl,
+                            model = currentSong.getArtworkModel(256),
                             contentDescription = currentSong.title,
                             size = ImageSemanticSize.ThumbnailSmall,
                             shape = RoundedCornerShape(artworkCorner),
@@ -261,29 +272,27 @@ fun LyricsImageCard(
                             overflow = TextOverflow.Ellipsis
                         )
 
-                        // Lumen Branding Badge
-                        if (options.showWatermark) {
-                            Spacer(Modifier.height((cardWidthVal * 0.008f).dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy((cardWidthVal * 0.012f).dp)
-                            ) {
-                                Icon(
-                                    painter = painterResource(id = R.drawable.ic_applogo),
-                                    contentDescription = null,
-                                    tint = Color.White.copy(alpha = 0.70f),
-                                    modifier = Modifier.size(badgeIconSize)
-                                )
-                                Text(
-                                    text = "Lumen",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = badgeFontSize,
-                                        fontWeight = FontWeight.SemiBold,
-                                        letterSpacing = 0.2.sp
-                                    ),
-                                    color = Color.White.copy(alpha = 0.70f)
-                                )
-                            }
+                        // Lumen Branding Badge (always on)
+                        Spacer(Modifier.height((cardWidthVal * 0.008f).dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy((cardWidthVal * 0.012f).dp)
+                        ) {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_applogo),
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.70f),
+                                modifier = Modifier.size(badgeIconSize)
+                            )
+                            Text(
+                                text = "Lumen",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = badgeFontSize,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.2.sp
+                                ),
+                                color = Color.White.copy(alpha = 0.70f)
+                            )
                         }
                     }
                 }

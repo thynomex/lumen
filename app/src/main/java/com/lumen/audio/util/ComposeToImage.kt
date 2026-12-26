@@ -1,13 +1,18 @@
+// Adapted for Lumen from SpatialFlow v1.8.4 by Shubham Karande, copyright 2026, Apache-2.0.
+// Modified for Lumen playback, lyric timing and sharing. See LICENSE and NOTICE.
 package com.lumen.audio.util
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -18,6 +23,7 @@ import android.text.TextUtils
 import android.text.TextPaint
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.drawable.toBitmap
@@ -27,8 +33,8 @@ import com.lumen.audio.R
 import com.lumen.audio.data.lyrics.LyricLine
 import com.lumen.audio.model.SongItem
 import com.lumen.audio.ui.player.LyricsShareImageOptions
-import com.lumen.audio.ui.player.LyricsShareTextAlign
 import com.lumen.audio.ui.player.LyricsShareTheme
+import com.lumen.audio.ui.player.lyrics.resolveSingerAlignments
 import com.lumen.audio.ui.player.PlayerColorExtractor
 import com.lumen.audio.util.CanvasFontProvider
 import com.lumen.audio.util.CanvasFontProvider.applyBody
@@ -59,12 +65,13 @@ object ComposeToImage {
 
         // Fetch cover drawable & bitmap (preserving 1:1 intrinsic aspect ratio without stretching)
         var coverBitmap: Bitmap? = null
-        val thumbnailUrl = song?.thumbnailUrl
-        if (!thumbnailUrl.isNullOrBlank()) {
+        val artworkModel = song?.getArtworkModel(1000)
+        if (artworkModel != null) {
             try {
                 val imageLoader = context.imageLoader
                 val request = ImageRequest.Builder(context)
-                    .data(thumbnailUrl)
+                    .data(artworkModel)
+                    .size(1000)
                     .allowHardware(false)
                     .build()
                 val coverDrawable = imageLoader.execute(request).drawable
@@ -186,13 +193,23 @@ object ComposeToImage {
         val lyricsPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = exportLyricsColor
             textSize = lyricsTextSize
-            applyLyrics(weight = 750, width = 105f)
+            if (options.fontKey == "google_sans_flex") {
+                applyLyrics(weight = 750, width = 105f)
+            } else {
+                typeface = android.graphics.Typeface.create(
+                    CanvasFontProvider.getTypefaceForKey(context, options.fontKey),
+                    android.graphics.Typeface.BOLD
+                )
+            }
         }
 
-        val layoutAlignment = when (options.textAlign) {
-            LyricsShareTextAlign.LEFT -> Layout.Alignment.ALIGN_NORMAL
-            LyricsShareTextAlign.CENTER -> Layout.Alignment.ALIGN_CENTER
-            LyricsShareTextAlign.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
+        val resolvedAligns = resolveSingerAlignments(lyrics)
+        val layoutAlignment = when {
+            resolvedAligns.isNotEmpty() && resolvedAligns.all { it == androidx.compose.ui.text.style.TextAlign.Center } ->
+                Layout.Alignment.ALIGN_CENTER
+            resolvedAligns.isNotEmpty() && resolvedAligns.all { it == androidx.compose.ui.text.style.TextAlign.End } ->
+                Layout.Alignment.ALIGN_OPPOSITE
+            else -> Layout.Alignment.ALIGN_NORMAL
         }
 
         val contentWidth = (cardWidth - (2 * cardPadding)).toInt().coerceAtLeast(100)
@@ -207,7 +224,7 @@ object ComposeToImage {
         val topSegmentHeight = lyricsLayout.height + (2 * cardPadding)
 
         // Metadata pre-measurement (Segment 2)
-        val hasArtwork = options.showArtwork && !song?.thumbnailUrl.isNullOrBlank()
+        val hasArtwork = options.showArtwork && coverBitmap != null
         val metaArtworkGap = if (hasArtwork) cardWidth * 0.034f else 0f
         val metaArtworkWidth = if (hasArtwork) artworkSize else 0f
         val metadataMaxWidth = (contentWidth - metaArtworkWidth - metaArtworkGap).toInt().coerceAtLeast(100)
@@ -238,8 +255,8 @@ object ComposeToImage {
             .setEllipsize(TextUtils.TruncateAt.END)
             .build()
 
-        val watermarkGap = if (options.showWatermark) cardWidth * 0.010f else 0f
-        val watermarkHeight = if (options.showWatermark) badgeIconSize else 0f
+        val watermarkGap = cardWidth * 0.010f
+        val watermarkHeight = badgeIconSize
         val textGroupHeight = titleLayout.height + (cardWidth * 0.008f) + artistLayout.height + watermarkGap + watermarkHeight
         val botPaddingY = cardPadding * 0.70f
         val botSegmentHeight = maxOf(artworkSize, textGroupHeight) + (2 * botPaddingY)
@@ -301,15 +318,9 @@ object ComposeToImage {
         val artworkY = botRectTop + botPaddingY
         val metaTop = artworkY
 
-        if (hasArtwork && song?.thumbnailUrl != null) {
-            val imageLoader = context.imageLoader
-            val request = ImageRequest.Builder(context)
-                .data(song.thumbnailUrl)
-                .allowHardware(false)
-                .build()
-            val thumbDrawable = imageLoader.execute(request).drawable
-            val thumbBitmap = thumbDrawable?.toBitmap(artworkSize.toInt(), artworkSize.toInt())
-
+        if (hasArtwork) {
+            // Reuse the software bitmap that supplied the palette, including embedded local art.
+            val thumbBitmap = coverBitmap
             val thumbRect = RectF(textLeft, metaTop, textLeft + artworkSize, metaTop + artworkSize)
             val thumbPath = Path().apply {
                 addRoundRect(thumbRect, artworkCorner, artworkCorner, Path.Direction.CW)
@@ -346,8 +357,8 @@ object ComposeToImage {
         artistLayout.draw(canvas)
         canvas.restore()
 
-        // Draw Lumen Branding Badge
-        if (options.showWatermark) {
+        // Draw Lumen Branding Badge (always on)
+        run {
             metaY += artistLayout.height + (cardWidth * 0.010f)
             val logoSize = badgeIconSize
             val pxSize = logoSize.toInt().coerceAtLeast(20)

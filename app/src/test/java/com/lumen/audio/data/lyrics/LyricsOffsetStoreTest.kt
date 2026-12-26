@@ -11,6 +11,21 @@ import java.util.concurrent.TimeUnit
 
 class LyricsOffsetStoreTest {
     @get:Rule val temporary = TemporaryFolder()
+    @Test fun timingAdjustmentMovesHighlightsAndSeeksInOppositeDirections() {
+        val key = TrackMetadata(cleanedTitle = "Test", cleanedArtist = "Test", durationMs = 180000).getCacheKey()
+        LyricsOffsetStore(File(temporary.root, "offsets.json")).use { store ->
+            val clock = store.observe(key)
+            for (offset in listOf(500L, -500L, 0L)) {
+                store.setOffset(key, offset)
+                val seek = lyricsSeekMs(2000L, clock.value)
+                assertEquals(2000 - offset.toInt(), seek)
+                assertEquals(2000, lyricsPositionMs(seek, clock.value))
+            }
+            assertEquals(0, lyricsSeekMs(100L, 500L))
+            assertEquals(-400, lyricsPositionMs(100, -500L))
+            assertEquals(Int.MAX_VALUE, lyricsSeekMs(Long.MAX_VALUE, -500L))
+        }
+    }
     @Test fun clampsAndPersistsBeforeDebounceWithImmediateMemoryReads() {
         val file = File(temporary.root, "offsets.json")
         LyricsOffsetStore(file).use { store ->

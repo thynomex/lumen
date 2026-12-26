@@ -2,6 +2,12 @@
 
 package com.lumen.audio.ui.player.betterlyrics
 
+import com.lumen.audio.ui.player.lyrics.LyricsMotionSpec
+import com.lumen.audio.ui.player.lyrics.LyricsMotionTimeline
+import com.lumen.audio.ui.player.lyrics.getLineSweepEndTimeMs
+import com.lumen.audio.ui.player.lyrics.resolveSingerAlignments
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.snapshotFlow
 import com.lumen.audio.ui.components.ExpressiveButtonTokens
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -100,9 +106,9 @@ fun BetterLyricsKaraokeStage(
 
     // Sub-frame clock for smooth syllable swipe
     var interpolatedPosMs by remember { mutableFloatStateOf(currentPositionProvider().toFloat()) }
-    LaunchedEffect(isPlaying) {
+    LaunchedEffect(isPlaying, currentPositionProvider) {
         if (!isPlaying) {
-            interpolatedPosMs = currentPositionProvider().toFloat()
+            snapshotFlow { currentPositionProvider() }.collect { interpolatedPosMs = it.toFloat() }
             return@LaunchedEffect
         }
         var lastFrameNanos = 0L
@@ -123,28 +129,38 @@ fun BetterLyricsKaraokeStage(
         }
     }
 
-    val activeIndex by remember(lyrics) {
-        derivedStateOf {
-            val pos = interpolatedPosMs.toLong()
-            if (lyrics.isEmpty() || pos < lyrics.first().startTimeMs) return@derivedStateOf -1
-            var low = 0
-            var high = lyrics.lastIndex
-            var best = 0
-            while (low <= high) {
-                val mid = (low + high) ushr 1
-                if (lyrics[mid].startTimeMs <= pos) {
-                    best = mid
-                    low = mid + 1
-                } else {
-                    high = mid - 1
-                }
+    val motionTimeline = remember(lyrics) { LyricsMotionTimeline(lyrics) }
+    val alignments = remember(lyrics) { resolveSingerAlignments(lyrics) }
+    val activeIndex by remember(motionTimeline) {
+        derivedStateOf { motionTimeline.activeIndexAt(interpolatedPosMs.toLong()) }
+    }
+    val nextLine = remember(lyrics, activeIndex) {
+        (activeIndex + 1..lyrics.lastIndex).firstOrNull { !lyrics[it].isBackground }?.let(lyrics::get)
+    }
+    val backing = remember(lyrics) {
+        lyrics.flatMap { line ->
+            when {
+                line.isBackground -> listOf(line)
+                line.backgroundVocals.isNotEmpty() -> line.backgroundVocals
+                !line.backgroundContent.isNullOrBlank() -> listOf(LyricLine(
+                    line.backgroundWords.minOfOrNull { it.absoluteStartTimeMs } ?: line.startTimeMs,
+                    line.backgroundContent.orEmpty(), isBackground = true, words = line.backgroundWords,
+                    isWordByWord = line.backgroundWords.isNotEmpty(), endTimeMs = line.endTimeMs,
+                    agent = line.agent
+                ))
+                else -> emptyList()
             }
-            best
+        }.map { it to getLineSweepEndTimeMs(it, it.startTimeMs + 2_000L) }
+    }
+    val visibleBacking by remember(backing) {
+        derivedStateOf {
+            val now = interpolatedPosMs.toLong()
+            backing.filter { (line, end) ->
+                now in (line.startTimeMs - LyricsMotionSpec.BG_LEAD_IN_MS)..
+                    (end + LyricsMotionSpec.BG_TAIL_OUT_MS + LyricsMotionSpec.BG_EXIT_MS)
+            }
         }
     }
-
-    val activeLine = if (activeIndex in lyrics.indices) lyrics[activeIndex] else null
-    val nextLine = if (activeIndex + 1 in lyrics.indices) lyrics[activeIndex + 1] else null
 
     Box(
         modifier = modifier
@@ -220,7 +236,7 @@ fun BetterLyricsKaraokeStage(
 
                 // Active singing line
                 AnimatedContent(
-                    targetState = activeLine,
+                    targetState = activeIndex,
                     transitionSpec = {
                         (fadeIn(animationSpec = spring(dampingRatio = 0.68f, stiffness = 300f)) +
                                 slideInVertically(animationSpec = spring(dampingRatio = 0.68f, stiffness = 300f)) { it / 2 })
@@ -230,16 +246,26 @@ fun BetterLyricsKaraokeStage(
                             )
                     },
                     label = "stageActiveLine"
-                ) { line ->
+                ) { index ->
+                    val line = lyrics.getOrNull(index)?.takeUnless { it.isBackground || it.isInterlude }
+                    val alignment = alignments.getOrNull(index) ?: TextAlign.Center
                     if (line != null) {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                            horizontalAlignment = when (alignment) {
+                                TextAlign.Start -> Alignment.Start
+                                TextAlign.End -> Alignment.End
+                                else -> Alignment.CenterHorizontally
+                            }
                         ) {
                             if (line.isWordByWord && line.words.isNotEmpty()) {
                                 FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.Center,
+                                    horizontalArrangement = when (alignment) {
+                                        TextAlign.Start -> Arrangement.Start
+                                        TextAlign.End -> Arrangement.End
+                                        else -> Arrangement.Center
+                                    },
                                     verticalArrangement = Arrangement.Center
                                 ) {
                                     line.words.forEach { word ->
@@ -263,7 +289,7 @@ fun BetterLyricsKaraokeStage(
                                         )
                                     ),
                                     color = Color.White,
-                                    textAlign = TextAlign.Center
+                                    textAlign = alignment
                                 )
                             }
 
@@ -277,7 +303,7 @@ fun BetterLyricsKaraokeStage(
                                         fontSize = 13.sp
                                     ),
                                     color = Color.White.copy(alpha = 0.65f),
-                                    textAlign = TextAlign.Center
+                                    textAlign = alignment
                                 )
                             }
                         }
@@ -288,6 +314,24 @@ fun BetterLyricsKaraokeStage(
                             color = Color.White.copy(alpha = 0.50f)
                         )
                     }
+                }
+
+                // A backing phrase can outlive the foreground line that introduced it.
+                visibleBacking.forEach { (line, end) ->
+                    val state = remember(line) { FloatArray(2) }
+                    motionTimeline.bgVocalStateAt(interpolatedPosMs.toLong(), line.startTimeMs, end, false, state)
+                    val opacity = state[0]
+                    val scale = state[1]
+                    Text(
+                        text = line.content,
+                        textAlign = remember(line) { resolveSingerAlignments(listOf(line)).single() },
+                        color = Color.White.copy(alpha = 0.78f),
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.fillMaxWidth().graphicsLayer {
+                            alpha = opacity
+                            scaleY = scale
+                        }
+                    )
                 }
 
                 // Upcoming line preview (dimmed 0.40)
@@ -364,4 +408,3 @@ private fun StageWordItem(
         }
     }
 }
-

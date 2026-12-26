@@ -8,6 +8,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChunkedRangeDataSourceTest {
+    @Test fun onlyGoogleVideoStreamsUseBoundedChunks() {
+        assertTrue(ChunkedRangeDataSource.shouldChunk("rr3---sn-a5mekn6k.googlevideo.com"))
+        assertFalse(ChunkedRangeDataSource.shouldChunk("audio.tidal.com"))
+        assertFalse(ChunkedRangeDataSource.shouldChunk("cdn.example.net"))
+        assertTrue(ChunkedRangeDataSource.shouldChunk("GOOGLEVIDEO.COM"))
+        assertTrue(ChunkedRangeDataSource.shouldChunk("media.googlevideo.com."))
+        assertFalse(ChunkedRangeDataSource.shouldChunk("notgooglevideo.com"))
+        assertFalse(ChunkedRangeDataSource.shouldChunk("googlevideo.com.example"))
+        assertFalse(ChunkedRangeDataSource.shouldChunk(null))
+    }
+
     @Test
     fun resolveChunkSizeMatchesClientAndLosslessCdnRules() {
         assertEquals(ChunkedRangeDataSource.VR_TV_CHUNK_SIZE, ChunkedRangeDataSource.resolveChunkSize(

@@ -22,6 +22,32 @@ import java.nio.ByteBuffer
 class OfflineDownloadTest {
     private val context: Context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
+    @Test fun mislabeledLossyFileFallsBackAndNativeFlacIsRetained() = runBlocking {
+        val input = File.createTempFile("payload-", ".part", context.cacheDir)
+        val mp3 = File.createTempFile("fallback-", ".mp3", context.cacheDir)
+        val flac = File.createTempFile("verified-", ".flac", context.cacheDir)
+        try {
+            InstrumentationRegistry.getInstrumentation().context.assets.open("artwork/red.mp3").use { source ->
+                input.outputStream().use { source.copyTo(it) }
+            }
+            val plan = DownloadTransfer.publication(DownloadFormat.FLAC, "audio/flac", "Low", SongDownloader.isNativeFlac(input))
+            assertEquals(DownloadFormat.MP3,plan.format)
+            assertTrue(plan.convert)
+            SongDownloader.remuxToAudio(input,mp3,"audio/flac",plan.format,plan.quality)
+            LocalAudioTagWriter.write(mp3,"Fixture","Artist","Album")
+            val probe = com.arthenica.ffmpegkit.FFprobeKit.getMediaInformation(mp3.absolutePath).mediaInformation
+            val audio = probe.streams.first { it.type == "audio" }
+            assertEquals("mp3",audio.codec)
+            assertEquals("320000",audio.allProperties.optString("bit_rate"))
+            assertEquals("Album",probe.tags.optString("album"))
+            SongDownloader.remuxToAudio(input,flac,"audio/mpeg",DownloadFormat.FLAC,"High")
+            assertTrue(SongDownloader.isNativeFlac(flac))
+            val keep = DownloadTransfer.publication(DownloadFormat.FLAC, "audio/mpeg", "Low", SongDownloader.isNativeFlac(flac))
+            assertEquals(DownloadFormat.FLAC,keep.format)
+            assertFalse(keep.convert)
+        } finally { input.delete(); mp3.delete(); flac.delete() }
+    }
+
     @Test fun explicitDownloadFormatsProducePlayableOpusMp3AndFlac() = runBlocking {
         val input = File.createTempFile("release-audio-", ".mp3", context.cacheDir)
         try {

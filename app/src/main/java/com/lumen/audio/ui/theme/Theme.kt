@@ -1,6 +1,10 @@
 package com.lumen.audio.ui.theme
 
 import android.app.Activity
+import com.google.android.material.color.utilities.MaterialDynamicColors
+import androidx.compose.material3.ColorScheme
+import com.google.android.material.color.utilities.Hct
+import com.google.android.material.color.utilities.SchemeContent
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.os.Build
@@ -126,149 +130,12 @@ fun LumenTheme(
             else lightColorScheme()
         }
 
-        val finalScheme = if (darkTheme && amoledEnabled && !(albumArtThemeEnabled && dynamicAlbumColor != null)) {
-            baseScheme.copy(
-                background = Color.Black,
-                surface = Color.Black,
-                surfaceContainerLowest = Color.Black,
-                surfaceContainerLow = Color(0xFF0E0E11),
-                surfaceContainer = Color(0xFF141418),
-                surfaceContainerHigh = Color(0xFF1A1A20),
-                surfaceContainerHighest = Color(0xFF22222A)
-            )
-        } else {
-            baseScheme
-        }
-
-        if (albumArtThemeEnabled && dynamicAlbumColor != null) {
-            val seedColor = Color(dynamicAlbumColor)
-            val hsl = FloatArray(3)
-            androidx.core.graphics.ColorUtils.colorToHSL(seedColor.toArgb(), hsl)
-            
-            val isMonochrome = hsl[1] < 0.06f
-            val baseHue = hsl[0]
-            val baseSat = if (isMonochrome) 0f else hsl[1]
-            
-            // Saturation calculations that respect monochrome
-            val primarySat = if (isMonochrome) 0f else baseSat.coerceAtLeast(0.5f)
-            val primaryContainerSat = if (isMonochrome) 0f else baseSat.coerceAtLeast(0.4f)
-            val secondarySat = if (isMonochrome) 0f else (baseSat * 0.5f).coerceIn(0.2f, 0.35f)
-            val secondaryContainerSat = if (isMonochrome) 0f else (baseSat * 0.5f).coerceIn(0.15f, 0.30f)
-            val tertiarySat = if (isMonochrome) 0f else (baseSat * 0.6f).coerceIn(0.3f, 0.5f)
-            val tertiaryContainerSat = if (isMonochrome) 0f else (baseSat * 0.6f).coerceIn(0.25f, 0.45f)
-            
-            fun colorAt(h: Float, s: Float, l: Float): Color {
-                return Color(
-                    androidx.core.graphics.ColorUtils.HSLToColor(floatArrayOf(h, s, l))
-                )
-            }
-
-            val finalDynamicScheme = if (darkTheme) {
-                // Dark Theme Tones
-                val bgSat = (baseSat * 0.15f).coerceAtMost(0.1f)
-                
-                finalScheme.copy(
-                    background = colorAt(baseHue, bgSat, 0.04f),
-                    onBackground = colorAt(baseHue, bgSat, 0.90f),
-                    
-                    surface = colorAt(baseHue, bgSat, 0.06f),
-                    onSurface = colorAt(baseHue, bgSat, 0.90f),
-                    
-                    surfaceContainerLowest = colorAt(baseHue, bgSat, 0.02f),
-                    surfaceContainerLow = colorAt(baseHue, bgSat, 0.08f),
-                    surfaceContainer = colorAt(baseHue, bgSat, 0.12f),
-                    surfaceContainerHigh = colorAt(baseHue, bgSat, 0.16f),
-                    surfaceContainerHighest = colorAt(baseHue, bgSat, 0.22f),
-                    
-                    surfaceVariant = colorAt(baseHue, bgSat, 0.28f),
-                    onSurfaceVariant = colorAt(baseHue, bgSat, 0.80f),
-                    
-                    primary = colorAt(baseHue, primarySat, 0.75f),
-                    onPrimary = colorAt(baseHue, primarySat, 0.20f),
-                    primaryContainer = colorAt(baseHue, primaryContainerSat, 0.25f),
-                    onPrimaryContainer = colorAt(baseHue, primaryContainerSat, 0.90f),
-                    
-                    secondary = colorAt(baseHue, secondarySat, 0.70f),
-                    onSecondary = colorAt(baseHue, secondarySat, 0.20f),
-                    secondaryContainer = colorAt(baseHue, secondaryContainerSat, 0.20f),
-                    onSecondaryContainer = colorAt(baseHue, secondaryContainerSat, 0.85f),
-                    
-                    tertiary = colorAt((baseHue + 60f) % 360f, tertiarySat, 0.70f),
-                    onTertiary = colorAt((baseHue + 60f) % 360f, tertiarySat, 0.20f),
-                    tertiaryContainer = colorAt((baseHue + 60f) % 360f, tertiaryContainerSat, 0.20f),
-                    onTertiaryContainer = colorAt((baseHue + 60f) % 360f, tertiaryContainerSat, 0.85f),
-                    
-                    outline = colorAt(baseHue, bgSat, 0.60f),
-                    outlineVariant = colorAt(baseHue, bgSat, 0.30f),
-                    
-                    error = colorAt(0f, 0.60f, 0.65f),
-                    onError = colorAt(0f, 0.60f, 0.20f),
-                    errorContainer = colorAt(0f, 0.60f, 0.25f),
-                    onErrorContainer = colorAt(0f, 0.60f, 0.90f)
-                )
-            } else {
-                // Light Theme Tones
-                val bgSat = (baseSat * 0.15f).coerceAtMost(0.15f)
-                
-                finalScheme.copy(
-                    background = colorAt(baseHue, bgSat, 0.98f),
-                    onBackground = colorAt(baseHue, bgSat, 0.10f),
-                    
-                    surface = colorAt(baseHue, bgSat, 0.98f),
-                    onSurface = colorAt(baseHue, bgSat, 0.10f),
-                    
-                    surfaceContainerLowest = colorAt(baseHue, bgSat, 1.0f),
-                    surfaceContainerLow = colorAt(baseHue, bgSat, 0.96f),
-                    surfaceContainer = colorAt(baseHue, bgSat, 0.94f),
-                    surfaceContainerHigh = colorAt(baseHue, bgSat, 0.90f),
-                    surfaceContainerHighest = colorAt(baseHue, bgSat, 0.86f),
-                    
-                    surfaceVariant = colorAt(baseHue, bgSat, 0.80f),
-                    onSurfaceVariant = colorAt(baseHue, bgSat, 0.30f),
-                    
-                    primary = colorAt(baseHue, primarySat, 0.40f),
-                    onPrimary = colorAt(baseHue, primarySat, 0.95f),
-                    primaryContainer = colorAt(baseHue, primaryContainerSat, 0.85f),
-                    onPrimaryContainer = colorAt(baseHue, primaryContainerSat, 0.10f),
-                    
-                    secondary = colorAt(baseHue, secondarySat, 0.45f),
-                    onSecondary = colorAt(baseHue, secondarySat, 0.95f),
-                    secondaryContainer = colorAt(baseHue, secondaryContainerSat, 0.85f),
-                    onSecondaryContainer = colorAt(baseHue, secondaryContainerSat, 0.10f),
-                    
-                    tertiary = colorAt((baseHue + 60f) % 360f, tertiarySat, 0.45f),
-                    onTertiary = colorAt((baseHue + 60f) % 360f, tertiarySat, 0.95f),
-                    tertiaryContainer = colorAt((baseHue + 60f) % 360f, tertiaryContainerSat, 0.85f),
-                    onTertiaryContainer = colorAt((baseHue + 60f) % 360f, tertiaryContainerSat, 0.10f),
-                    
-                    outline = colorAt(baseHue, bgSat, 0.50f),
-                    outlineVariant = colorAt(baseHue, bgSat, 0.80f),
-                    
-                    error = colorAt(0f, 0.60f, 0.45f),
-                    onError = colorAt(0f, 0.60f, 0.95f),
-                    errorContainer = colorAt(0f, 0.60f, 0.85f),
-                    onErrorContainer = colorAt(0f, 0.60f, 0.10f)
-                )
-            }
-            
-            // AMOLED black override for dynamic theme (keep card containers subtly elevated so cards never vanish)
-            if (darkTheme && amoledEnabled) {
-                val bgSat = (baseSat * 0.14f).coerceAtMost(0.08f)
-                finalDynamicScheme.copy(
-                    background = Color.Black,
-                    surface = Color.Black,
-                    surfaceContainerLowest = Color.Black,
-                    surfaceContainerLow = colorAt(baseHue, bgSat, 0.06f),
-                    surfaceContainer = colorAt(baseHue, bgSat, 0.09f),
-                    surfaceContainerHigh = colorAt(baseHue, bgSat, 0.13f),
-                    surfaceContainerHighest = colorAt(baseHue, bgSat, 0.18f)
-                )
-            } else {
-                finalDynamicScheme
-            }
-        } else {
-            finalScheme
-        }
+        val palette = themeAlbumColor?.let { expressiveSchemeFromSeed(it, darkTheme) } ?: baseScheme
+        if (darkTheme && amoledEnabled) palette.copy(
+            background = Color.Black,
+            surface = Color.Black,
+            surfaceContainerLowest = Color.Black
+        ) else palette
     }
 
     val view = LocalView.current
@@ -296,4 +163,55 @@ internal tailrec fun android.content.Context.findActivity(): Activity? = when (t
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+// Adapted for Lumen from SpatialFlow 1.8.4, ui/theme/Theme.kt (Apache License 2.0).
+// Material 1.14 marks the HCT utilities library-only. Keep that dependency in this adapter.
+// The seed and the Compose result are the only types exposed to callers.
+@android.annotation.SuppressLint("RestrictedApi")
+internal fun expressiveSchemeFromSeed(seedArgb: Int, darkTheme: Boolean): ColorScheme {
+    // SchemeContent preserves the exact album hue and keeps B&W covers neutral monochrome
+    // (SchemeExpressive rotates primary +240° away from the artwork and tints gray yellow).
+    val seed = Hct.fromInt(seedArgb)
+    val scheme = if (seed.chroma < 5.0) com.google.android.material.color.utilities.SchemeMonochrome(seed, darkTheme, 0.0)
+        else SchemeContent(seed, darkTheme, 0.0)
+    val c = MaterialDynamicColors()
+    return ColorScheme(
+        primary = Color(c.primary().getArgb(scheme)),
+        onPrimary = Color(c.onPrimary().getArgb(scheme)),
+        primaryContainer = Color(c.primaryContainer().getArgb(scheme)),
+        onPrimaryContainer = Color(c.onPrimaryContainer().getArgb(scheme)),
+        inversePrimary = Color(c.inversePrimary().getArgb(scheme)),
+        secondary = Color(c.secondary().getArgb(scheme)),
+        onSecondary = Color(c.onSecondary().getArgb(scheme)),
+        secondaryContainer = Color(c.secondaryContainer().getArgb(scheme)),
+        onSecondaryContainer = Color(c.onSecondaryContainer().getArgb(scheme)),
+        tertiary = Color(c.tertiary().getArgb(scheme)),
+        onTertiary = Color(c.onTertiary().getArgb(scheme)),
+        tertiaryContainer = Color(c.tertiaryContainer().getArgb(scheme)),
+        onTertiaryContainer = Color(c.onTertiaryContainer().getArgb(scheme)),
+        background = Color(c.background().getArgb(scheme)),
+        onBackground = Color(c.onBackground().getArgb(scheme)),
+        surface = Color(c.surface().getArgb(scheme)),
+        onSurface = Color(c.onSurface().getArgb(scheme)),
+        surfaceVariant = Color(c.surfaceVariant().getArgb(scheme)),
+        onSurfaceVariant = Color(c.onSurfaceVariant().getArgb(scheme)),
+        surfaceTint = Color(c.surfaceTint().getArgb(scheme)),
+        inverseSurface = Color(c.inverseSurface().getArgb(scheme)),
+        inverseOnSurface = Color(c.inverseOnSurface().getArgb(scheme)),
+        error = Color(c.error().getArgb(scheme)),
+        onError = Color(c.onError().getArgb(scheme)),
+        errorContainer = Color(c.errorContainer().getArgb(scheme)),
+        onErrorContainer = Color(c.onErrorContainer().getArgb(scheme)),
+        outline = Color(c.outline().getArgb(scheme)),
+        outlineVariant = Color(c.outlineVariant().getArgb(scheme)),
+        scrim = Color(c.scrim().getArgb(scheme)),
+        surfaceBright = Color(c.surfaceBright().getArgb(scheme)),
+        surfaceDim = Color(c.surfaceDim().getArgb(scheme)),
+        surfaceContainer = Color(c.surfaceContainer().getArgb(scheme)),
+        surfaceContainerLowest = Color(c.surfaceContainerLowest().getArgb(scheme)),
+        surfaceContainerLow = Color(c.surfaceContainerLow().getArgb(scheme)),
+        surfaceContainerHigh = Color(c.surfaceContainerHigh().getArgb(scheme)),
+        surfaceContainerHighest = Color(c.surfaceContainerHighest().getArgb(scheme)),
+    )
 }

@@ -1530,7 +1530,7 @@ private fun BackupRestoreScreen(
                             backupPrefs.edit { putBoolean(com.lumen.audio.util.AutoBackupManager.ENABLED_KEY, autoBackupEnabled) }
                         },
                         content = { Text("Enable Automatic Backups", style = MaterialTheme.typography.bodyLarge) },
-                        supportingContent = { Text("Saves up to 5 rotating local JSON backups on app launch", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        supportingContent = { Text("Keeps the five latest local backups on your selected schedule", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) },
                         trailingContent = {
                             Switch(checked = autoBackupEnabled, onCheckedChange = {
                                 autoBackupEnabled = it

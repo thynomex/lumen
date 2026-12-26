@@ -53,7 +53,8 @@ internal enum class PlaybackFailureAction {
 
 internal data class PlaybackFailureDecision(
     val action: PlaybackFailureAction,
-    val delayMs: Long = 0L
+    val delayMs: Long = 0L,
+    val tryAnotherHost: Boolean = false
 )
 
 /** Applies the legacy stream retry and consecutive-failure limits to service-owned playback. */
@@ -65,15 +66,18 @@ internal class PlaybackFailurePolicy {
         streamRetries = 0
     }
 
-    fun onPlaybackReady() {
-        streamRetries = 0
+    fun onPlaybackReady(stable: Boolean = true) {
+        if (stable) streamRetries = 0
         consecutiveFailures = 0
     }
 
-    fun onStreamFailure(hasInternet: Boolean): PlaybackFailureDecision {
+    fun onStreamFailure(hasInternet: Boolean, failedMirror: Boolean = false): PlaybackFailureDecision {
         if (streamRetries < MAX_STREAM_RETRIES) {
             streamRetries += 1
-            return PlaybackFailureDecision(PlaybackFailureAction.RETRY_SAME_TRACK)
+            return PlaybackFailureDecision(
+                PlaybackFailureAction.RETRY_SAME_TRACK,
+                tryAnotherHost = failedMirror && streamRetries == 1
+            )
         }
         streamRetries = 0
         consecutiveFailures += 1
@@ -111,6 +115,25 @@ internal class PlaybackFailurePolicy {
     }
 }
 
+/** Selection and queue entry captured before a suspend point. A metadata refresh may
+ * replace the object in place. An unrelated append must not interrupt the active entry. */
+internal class PlaybackLoadTarget(
+    private val generation: Long,
+    private val index: Int,
+    private val entry: SongItem?,
+    private val revision: Long
+) {
+    fun matches(currentGeneration: Long, currentIndex: Int, queue: List<SongItem>, currentRevision: Long): Boolean {
+        if (generation != currentGeneration) return false
+        val selected = entry ?: return true // Direct playback outside the queue.
+        val current = queue.getOrNull(currentIndex) ?: return false
+        if (currentIndex == index && current === selected) return true
+        if (revision == currentRevision) return currentIndex == index && selected.sameTrackAs(current)
+        // Follow a moved object only when its former slot no longer contains that same object.
+        return current === selected && queue.getOrNull(index) !== selected
+    }
+}
+
 internal object PlaybackPolicy {
     fun shouldResolveLosslessOnRetry(isRetry: Boolean): Boolean = !isRetry
 
@@ -141,9 +164,9 @@ internal object PlaybackPolicy {
         if (!ready || !playWhenReady) return false
         if (!remote) return true
         val reserve = if (remainingDurationMs > 0) {
-            minOf(3_000L, remainingDurationMs)
+            minOf(15_000L, remainingDurationMs)
         } else {
-            3_000L
+            15_000L
         }
         return bufferedDurationMs >= reserve
     }

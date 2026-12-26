@@ -52,6 +52,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +72,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumen.audio.data.lyrics.LyricLine
+import com.lumen.audio.data.lyrics.LyricsOffsetStore
+import com.lumen.audio.data.lyrics.lyricsPositionMs
+import com.lumen.audio.data.lyrics.lyricsSeekMs
 import com.lumen.audio.model.SongItem
 import com.lumen.audio.ui.explore.ImageSemanticSize
 import com.lumen.audio.ui.explore.SpatialImage
@@ -112,8 +117,19 @@ fun BetterLyricsMiniPlayer(
     backdrop: Backdrop? = null,
     hazeState: HazeState? = null,
     tokens: BetterLyricsStyleTokens = remember { BetterLyricsStyleTokens() },
-    initialLayoutMode: BetterLyricsLayoutMode = BetterLyricsLayoutMode.AUTO
+    initialLayoutMode: BetterLyricsLayoutMode = BetterLyricsLayoutMode.AUTO,
+    lyricsOffsetKey: String? = null
 ) {
+    // Shift only the lyric clock and lyric taps. Transport and video use playback time.
+    val context = LocalContext.current
+    val offsetMs = if (lyricsOffsetKey != null) {
+        remember(context, lyricsOffsetKey) {
+            LyricsOffsetStore.getInstance(context).observe(lyricsOffsetKey)
+        }.collectAsState().value
+    } else 0L
+    val position by rememberUpdatedState(currentPositionProvider)
+    val lyricPosition = remember(offsetMs) { { lyricsPositionMs(position(), offsetMs) } }
+    val seekLyric = { time: Int -> onSeekTo(lyricsSeekMs(time.toLong(), offsetMs)) }
     var layoutMode by remember { mutableStateOf(initialLayoutMode) }
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -154,7 +170,7 @@ fun BetterLyricsMiniPlayer(
 
             BetterLyricsKaraokeStage(
                 lyrics = lyrics,
-                currentPositionProvider = currentPositionProvider,
+                currentPositionProvider = lyricPosition,
                 isPlaying = isPlaying,
                 onCloseStage = { layoutMode = BetterLyricsLayoutMode.AUTO },
                 backdrop = backdrop,
@@ -223,9 +239,9 @@ fun BetterLyricsMiniPlayer(
 
                         BetterLyricsScroller(
                             lyrics = lyrics,
-                            currentPositionProvider = currentPositionProvider,
+                            currentPositionProvider = lyricPosition,
                             isPlaying = isPlaying,
-                            onSeekTo = onSeekTo,
+                            onSeekTo = seekLyric,
                             contentColor = contentColor,
                             dynamicAccentColor = dynamicAccentColor,
                             tokens = tokens,
@@ -277,9 +293,9 @@ fun BetterLyricsMiniPlayer(
 
                     BetterLyricsScroller(
                         lyrics = lyrics,
-                        currentPositionProvider = currentPositionProvider,
+                        currentPositionProvider = lyricPosition,
                         isPlaying = isPlaying,
-                        onSeekTo = onSeekTo,
+                        onSeekTo = seekLyric,
                         contentColor = contentColor,
                         dynamicAccentColor = dynamicAccentColor,
                         tokens = tokens,
@@ -417,4 +433,3 @@ private fun BetterLyricsVideoCard(
         }
     }
 }
-

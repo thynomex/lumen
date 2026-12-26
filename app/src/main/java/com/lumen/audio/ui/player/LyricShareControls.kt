@@ -37,7 +37,8 @@ internal fun LyricShareControls(
     lines: List<String>,
     accent: Color,
     contentColor: Color,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    onOpenStudio: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -120,7 +121,8 @@ internal fun LyricShareControls(
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onCancel) { Text("Cancel", color = contentColor) }
-                Button(enabled = preview != null && !sharing, onClick = { share(false) }) { Text("Share") }
+                Button(enabled = lines.isNotEmpty() && !sharing, onClick = onOpenStudio) { Text("Lyrics Studio") }
+                TextButton(enabled = preview != null && !sharing, onClick = { share(false) }) { Text("Share") }
                 TextButton(enabled = lines.isNotEmpty(), onClick = {
                     context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
                         ClipData.newPlainText("Lyrics", lines.joinToString("\n")))

@@ -1,5 +1,6 @@
 package com.lumen.audio.viewmodel.lyrics
 
+import com.lumen.audio.ui.player.forLyricsStudio
 import com.lumen.audio.data.lyrics.LyricsResult
 import com.lumen.audio.model.SongItem
 import org.junit.Assert.*
@@ -31,6 +32,8 @@ class PlayerLyricsStateControllerTest {
         val callback = controller.createCallback(1, true, "Instrumental", false)
         val result = LyricsResult(providerName = "Winner").setSyncedLyrics("[00:01.00]First\n[00:02.00]Second")
         callback.onProviderResult("Winner", result)
+        assertNull(controller.syncedLyrics.value)
+        callback.onLyricsFound(result)
         val lines = controller.syncedLyrics.value
         assertSame(result.parsedLines, lines)
         repeat(8) { callback.onProviderResult("Failure$it", null) }
@@ -54,6 +57,44 @@ class PlayerLyricsStateControllerTest {
         assertEquals(2, cancellations)
     }
 
+    @Test fun laterCandidateCannotReplaceTheWinnerUntilTheEngineApprovesIt() {
+        val controller = PlayerLyricsStateController("LyricsTest")
+        controller.clearForSongChange(song(1))
+        val callback = controller.createCallback(1, true, "Instrumental", false)
+        val first = LyricsResult(providerName = "First", confidence = 0.85f).setSyncedLyrics("[00:01.00]First")
+        val later = LyricsResult(providerName = "Later", confidence = 0.90f).setSyncedLyrics("[00:01.00]Later")
+        callback.onProviderResult("First", first)
+        callback.onLyricsFound(first)
+        callback.onProviderResult("Later", later)
+        assertSame(first.parsedLines, controller.syncedLyrics.value)
+        assertEquals("First", controller.selectedProvider.value)
+        assertSame(later, controller.providerResults.value["Later"])
+        callback.onLyricsUpgraded(later)
+        assertSame(later.parsedLines, controller.syncedLyrics.value)
+        assertEquals("Later", controller.selectedProvider.value)
+    }
+
+    @Test fun refindKeepsOfflineAliasAndManualSelectionUntilSongChanges() {
+        val controller = PlayerLyricsStateController("LyricsTest")
+        controller.clearForSongChange(song(1))
+        val callback = controller.createCallback(1, true, "Instrumental", false)
+        val saved = LyricsResult(providerName = "Original").setSyncedLyrics("[00:01.00]Saved")
+        val live = LyricsResult(providerName = "Original").setSyncedLyrics("[00:02.00]Live")
+        callback.onProviderResult("Offline", saved)
+        callback.onLyricsFound(saved)
+        assertEquals("Offline", controller.selectedProvider.value)
+        controller.selectProvider("Offline")
+        callback.onProviderResult("Original", live)
+        callback.onLyricsUpgraded(live)
+        callback.onLyricsFound(live)
+        assertSame(saved.parsedLines, controller.syncedLyrics.value)
+        controller.clearForSongChange(song(2))
+        controller.createCallback(2, true, "Instrumental", false).onLyricsFound(live)
+        callback.onLyricsFound(saved)
+        assertSame(live.parsedLines, controller.syncedLyrics.value)
+        assertEquals("Original", controller.selectedProvider.value)
+    }
+
     @Test fun selectingAnAlternateProviderUsesItsPreparedLyrics() {
         val controller = PlayerLyricsStateController("LyricsTest")
         controller.clearForSongChange(song(1))
@@ -68,6 +109,21 @@ class PlayerLyricsStateControllerTest {
         controller.selectProvider("Second")
         assertSame(second.parsedLines, controller.syncedLyrics.value)
         assertNull(controller.plainLyrics.value)
+    }
+
+    @Test fun studioOffsetsDoNotAlterPreparedPlaybackOrLaterProviderResults() {
+        val controller = PlayerLyricsStateController("LyricsTest")
+        controller.clearForSongChange(song(1))
+        val callback = controller.createCallback(1, true, "Instrumental", false)
+        val result = LyricsResult(providerName = "Timing").setSyncedLyrics("[00:01.00]A\n[00:02.00]B")
+        callback.onLyricsFound(result)
+        val original = controller.syncedLyrics.value!!
+        assertEquals(listOf(750L, 1750L), original.forLyricsStudio(250L).map { it.startTimeMs })
+        assertEquals(listOf(1_000L, 2_000L), original.map { it.startTimeMs })
+        assertSame(result.parsedLines, original)
+        controller.clearForSongChange(song(2))
+        callback.onLyricsFound(result)
+        assertNull(controller.syncedLyrics.value)
     }
 
     private fun song(id: Long) = SongItem(id, "Title", "Artist", 10L, "/music/$id.mp3", 180_000L, 0L, "/music/$id.mp3")

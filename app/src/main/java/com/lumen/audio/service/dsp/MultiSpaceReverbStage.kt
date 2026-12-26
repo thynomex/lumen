@@ -33,7 +33,7 @@ class MultiSpaceReverbStage {
     var right = 0f; private set
 
     fun configure(sampleRate: Int) {
-        require(sampleRate in 8000..192000)
+        require(sampleRate in PcmSampleCodec.MIN_RATE..PcmSampleCodec.MAX_RATE)
         val combLengths = intArrayOf(1116, 1188, 1277, 1356)
         val passLengths = intArrayOf(556, 441)
         combs = Array(8) { FloatArray(((combLengths[it / 2] + (it % 2) * 23) * sampleRate / 44100f).roundToInt().coerceAtLeast(1)) }

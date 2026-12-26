@@ -6,14 +6,17 @@ import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 @androidx.annotation.OptIn(UnstableApi::class)
-class FloatDspChainProcessor : BaseAudioProcessor() {
+class FloatDspChainProcessor(private val bypass: () -> Boolean = { false }) : BaseAudioProcessor() {
+    val meter = DspPeakMeter()
+    private var usingNative = false
     internal val reconfiguration = DspSinkReconfiguration()
 
     private class Prepared(val config: DspConfig, val rate: Int) {
         val coefficients = ParametricEqStage.coefficients(config, rate)
+        // The JNI engine accepts ten filters. Extended banks use the Kotlin stage.
+        val nativeCoefficients = coefficients.copyOf(DspBands.COUNT * 5)
         val mask = ParametricEqStage.activeMask(config)
         val preamp = ParametricEqStage.preamp(config)
         val stepSine = Realtime8DStage.incrementSine(config.realtime8D, rate)
@@ -80,13 +83,18 @@ class FloatDspChainProcessor : BaseAudioProcessor() {
         }
     }
 
-    override fun isActive(): Boolean = super.isActive() && processingRequested
+    override fun isActive(): Boolean = super.isActive() && !bypass() && (processingRequested || meter.enabled)
+
+    private fun supports(format: AudioProcessor.AudioFormat): Boolean =
+        format.channelCount in 1..2 && format.sampleRate in PcmSampleCodec.MIN_RATE..PcmSampleCodec.MAX_RATE &&
+            PcmSampleCodec.bytesPerSample(format.encoding) != 0
+
+    private fun supportsNative(format: AudioProcessor.AudioFormat): Boolean =
+        format.channelCount == 2 && format.sampleRate <= 192_000 &&
+            (format.encoding == C.ENCODING_PCM_16BIT || format.encoding == C.ENCODING_PCM_FLOAT)
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        if (inputAudioFormat.channelCount != 2 || inputAudioFormat.sampleRate !in 8000..192000 ||
-            (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT && inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT)) {
-            return AudioProcessor.AudioFormat.NOT_SET
-        }
+        if (!supports(inputAudioFormat)) return AudioProcessor.AudioFormat.NOT_SET
         synchronized(parameterLock) {
             stagedParameters = Prepared(parameters.config, inputAudioFormat.sampleRate)
         }
@@ -96,7 +104,14 @@ class FloatDspChainProcessor : BaseAudioProcessor() {
     override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
         replaceOutputBuffer(OUTPUT_CAPACITY_BYTES).limit(0)
         getOutput()
-        if (inputAudioFormat.sampleRate !in 8000..192000 || inputAudioFormat.channelCount != 2) return
+        meter.clear()
+        usingNative = false
+        if (!supports(inputAudioFormat)) {
+            stagedParameters = null
+            releaseNativeEngine()
+            stageRate = 0
+            return
+        }
         val rate = inputAudioFormat.sampleRate
         synchronized(parameterLock) {
             if (parameters.rate != rate) {
@@ -105,29 +120,12 @@ class FloatDspChainProcessor : BaseAudioProcessor() {
             }
             stagedParameters = null
         }
-        if (NativeFloatDsp.isAvailable) {
-            ensureNativeEngine(rate)
-            stageRate = rate
-            if (kotlinStageRate == rate) {
-                binaural.reset()
-                orbit.reset()
-                reverb.reset()
-                equalizer.reset(rate)
-            }
-        } else {
-            if (kotlinStageRate != rate) {
-                binaural.configure(rate)
-                orbit.configure(rate)
-                reverb.configure(rate)
-                kotlinStageRate = rate
-            } else {
-                binaural.reset()
-                orbit.reset()
-                reverb.reset()
-            }
-            equalizer.reset(rate)
-            stageRate = rate
-        }
+        // Allocate all delay buffers here so changing EQ mode costs no allocations in queueInput.
+        ensureKotlinStagesConfigured(rate)
+        if (supportsNative(inputAudioFormat) && NativeFloatDsp.isAvailable) ensureNativeEngine(rate)
+        else releaseNativeEngine()
+        stageRate = rate
+        resetKotlinStages()
         applied = null
         wetMix = 0f
         stagedParameters = null
@@ -148,21 +146,45 @@ class FloatDspChainProcessor : BaseAudioProcessor() {
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
         val snapshot = parameters
-        val floating = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
-        val bytesPerFrame = if (floating) 8 else 4
+        val encoding = inputAudioFormat.encoding
+        val channels = inputAudioFormat.channelCount
+        val stride = PcmSampleCodec.bytesPerSample(encoding)
+        if (stride == 0 || channels !in 1..2 || stageRate == 0) {
+            replaceOutputBuffer(remaining).put(inputBuffer).flip()
+            return
+        }
+        val floating = encoding == C.ENCODING_PCM_FLOAT
+        val bytesPerFrame = stride * channels
         val byteCount = min(remaining, OUTPUT_CAPACITY_BYTES) / bytesPerFrame * bytesPerFrame
         if (byteCount == 0) {
             inputBuffer.position(inputBuffer.limit())
             return
         }
         val output = replaceOutputBuffer(byteCount)
+        val locked = bypass()
+        if (locked || (!snapshot.config.processingRequested && applied == null)) {
+            val limit = inputBuffer.limit()
+            inputBuffer.limit(inputBuffer.position() + byteCount)
+            output.put(inputBuffer).flip()
+            inputBuffer.limit(limit)
+            if (locked) meter.clear() else meter.measure(output, encoding, channels)
+            return
+        }
         val handle = nativeHandle
-        if (handle != 0L && inputBuffer.isDirect && output.isDirect) {
+        val native = handle != 0L && inputBuffer.isDirect && output.isDirect &&
+            snapshot.config.bands.size <= DspBands.COUNT
+        if (native != usingNative) {
+            if (native) NativeFloatDsp.nativeReset(handle)
+            else resetKotlinStages()
+            usingNative = native
+            applied = null
+        }
+        if (native) {
             if (snapshot !== applied && snapshot.rate == stageRate) {
                 val cfg = snapshot.config
                 NativeFloatDsp.nativeUpdate(
                     handle = handle,
-                    eqCoeffs = snapshot.coefficients,
+                    eqCoeffs = snapshot.nativeCoefficients,
                     eqActiveMask = snapshot.mask,
                     eqPreamp = snapshot.preamp,
                     binauralEnabled = cfg.binaural.enabled,
@@ -199,8 +221,12 @@ class FloatDspChainProcessor : BaseAudioProcessor() {
                 inputBuffer.position(startPos + byteCount)
                 output.position(byteCount)
                 output.flip()
+                meter.measure(output, encoding, channels)
                 return
             }
+            usingNative = false
+            applied = null
+            resetKotlinStages()
         }
 
         if (stageRate > 0) ensureKotlinStagesConfigured(stageRate)
@@ -224,8 +250,8 @@ class FloatDspChainProcessor : BaseAudioProcessor() {
             var inputPosition = inputBuffer.position()
             var outputPosition = 0
             while (inputPosition < ending) {
-                val dryLeft = if (floating) DspMath.clean(inputBuffer.getFloat(inputPosition)).coerceIn(-16f, 16f) else inputBuffer.getShort(inputPosition) / 32768f
-                val dryRight = if (floating) DspMath.clean(inputBuffer.getFloat(inputPosition + 4)).coerceIn(-16f, 16f) else inputBuffer.getShort(inputPosition + 2) / 32768f
+                val dryLeft = PcmSampleCodec.read(inputBuffer, inputPosition, encoding)
+                val dryRight = if (channels == 1) dryLeft else PcmSampleCodec.read(inputBuffer, inputPosition + stride, encoding)
                 equalizer.process(dryLeft, dryRight)
                 binaural.process(equalizer.left, equalizer.right)
                 orbit.process(binaural.left, binaural.right)
@@ -235,12 +261,11 @@ class FloatDspChainProcessor : BaseAudioProcessor() {
                 } else wetMix = (wetMix - mixStep).coerceAtLeast(0f)
                 val left = if (wetMix == 1f) DspMath.softClip(reverb.left) else (dryLeft + wetMix * (DspMath.softClip(reverb.left) - dryLeft)).coerceIn(-1f, 1f)
                 val right = if (wetMix == 1f) DspMath.softClip(reverb.right) else (dryRight + wetMix * (DspMath.softClip(reverb.right) - dryRight)).coerceIn(-1f, 1f)
-                if (floating) {
-                    output.putFloat(outputPosition, left)
-                    output.putFloat(outputPosition + 4, right)
+                if (channels == 1) {
+                    PcmSampleCodec.write(output, outputPosition, encoding, (left + right) * 0.5f)
                 } else {
-                    output.putShort(outputPosition, (left * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
-                    output.putShort(outputPosition + 2, (right * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
+                    PcmSampleCodec.write(output, outputPosition, encoding, left)
+                    PcmSampleCodec.write(output, outputPosition + stride, encoding, right)
                 }
                 inputPosition += bytesPerFrame
                 outputPosition += bytesPerFrame
@@ -249,6 +274,15 @@ class FloatDspChainProcessor : BaseAudioProcessor() {
             output.position(outputPosition)
         }
         output.flip()
+        meter.measure(output, encoding, channels)
+    }
+
+    private fun resetKotlinStages() {
+        wetMix = 0f
+        binaural.reset()
+        orbit.reset()
+        reverb.reset()
+        equalizer.reset(stageRate)
     }
 
     companion object {

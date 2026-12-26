@@ -1,9 +1,16 @@
+// Adapted for Lumen from SpatialFlow v1.8.4 by Shubham Karande, copyright 2026, Apache-2.0.
+// Modified for Lumen playback, lyric timing and sharing. See LICENSE and NOTICE.
 package com.lumen.audio.ui.player.share.export
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.HardwareRenderer
 import android.graphics.Picture
+import android.graphics.PixelFormat
+import android.graphics.PorterDuff
+import android.graphics.RenderNode
+import android.media.ImageReader
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -25,9 +32,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.yield
+import java.nio.ByteBuffer
 import kotlin.coroutines.resume
 
-private const val TAG = "SpatialVideoRenderer"
+private const val TAG = "LumenVideoRenderer"
 private const val MAX_SETTLE_YIELDS = 6
 private const val BLANK_CHECK_COLS = 36
 private const val BLANK_CHECK_ROWS = 64
@@ -52,7 +60,16 @@ internal class VideoFrameRenderer(
     private var frameNanos = 1_000_000_000L
 
     private var onGpu = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+    private var persistentGpuFailed = false
+    private val persistentGpu = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        runCatching { PersistentGpuTarget(width, height) }
+            .onFailure { Log.w(TAG, "Persistent GPU unavailable, using picture capture", it) }
+            .getOrNull()
+    } else null
     private var gpuFrame: Bitmap? = null
+    private val gpuFramesBuf = arrayOfNulls<Bitmap>(2)
+    private var gpuTurn = 0
+    private var packedRowBuffer: ByteBuffer? = null
     private val softwareFrames = arrayOfNulls<Bitmap>(2)
     private var softwareTurn = 0
 
@@ -67,15 +84,23 @@ internal class VideoFrameRenderer(
     private val captureSamplesUs = ArrayList<Long>(512)
 
     private val view = ComposeView(host.context).apply {
+        setBackgroundColor(Color.TRANSPARENT)
         setParentCompositionContext(recomposer)
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
         setContent(content)
     }
 
+    private var released = false
+
     init {
-        scope.launch { recomposer.runRecomposeAndApplyChanges() }
-        host.addView(view, ViewGroup.LayoutParams(width, height))
-        layOut()
+        try {
+            scope.launch { recomposer.runRecomposeAndApplyChanges() }
+            host.addView(view, ViewGroup.LayoutParams(width, height))
+            layOut()
+        } catch (failure: Throwable) {
+            release()
+            throw failure
+        }
     }
 
     suspend fun advance(frameMs: Double) {
@@ -85,8 +110,9 @@ internal class VideoFrameRenderer(
             frameNanos += (frameMs * 1_000_000.0).toLong()
             Snapshot.sendApplyNotifications()
             if (!clock.hasAwaiters) {
+                val maxTurns = if (gpuFrames >= 1 || softwareFrameCount >= 1) 1 else MAX_SETTLE_YIELDS
                 var turns = 0
-                while (!clock.hasAwaiters && turns < MAX_SETTLE_YIELDS) {
+                while (!clock.hasAwaiters && turns < maxTurns) {
                     nextTurn()
                     turns++
                 }
@@ -111,7 +137,13 @@ internal class VideoFrameRenderer(
         val t0 = System.nanoTime()
         Trace.beginSection("Lumen.VideoFrameRenderer.capture")
         try {
-            layOut()
+            if (view.isLayoutRequested || view.width != width || view.height != height) {
+                layOut()
+            }
+            if (onGpu && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !persistentGpuFailed && persistentGpu != null) {
+                captureOnPersistentGpu(persistentGpu)?.let { return it }
+                persistentGpuFailed = true
+            }
             if (onGpu && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 captureOnGpu()?.let { return it }
                 onGpu = false
@@ -128,7 +160,12 @@ internal class VideoFrameRenderer(
     fun summary(): String {
         val adv = formatStats(advanceSamplesUs)
         val cap = formatStats(captureSamplesUs)
-        return "gpu=$gpuFrames sw=$softwareFrameCount stoodIn=$stoodIn mode=${if (onGpu) "gpu" else "sw"} advance=[$adv] capture=[$cap]"
+        val mode = when {
+            onGpu && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !persistentGpuFailed && persistentGpu != null -> "gpu-persistent"
+            onGpu -> "gpu-picture"
+            else -> "sw"
+        }
+        return "gpu=$gpuFrames sw=$softwareFrameCount stoodIn=$stoodIn mode=$mode advance=[$adv] capture=[$cap]"
     }
 
     private fun formatStats(samples: List<Long>): String {
@@ -139,16 +176,26 @@ internal class VideoFrameRenderer(
         return "avg=${avg}us p95=${p95}us"
     }
 
+
     fun release() {
+        if (released) return
+        released = true
+        scope.cancel()
+        recomposer.cancel()
+        view.disposeComposition()
+        host.removeView(view)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            persistentGpu?.release()
+        }
         gpuFrame?.recycle()
         gpuFrame = null
+        gpuFramesBuf.forEach { it?.recycle() }
+        gpuFramesBuf.fill(null)
+        packedRowBuffer = null
         softwareFrames.forEach { it?.recycle() }
         softwareFrames.fill(null)
         lastFrame = null
-        view.disposeComposition()
-        host.removeView(view)
-        recomposer.cancel()
-        scope.cancel()
+
     }
 
     private fun layOut() {
@@ -162,6 +209,80 @@ internal class VideoFrameRenderer(
     private suspend fun nextTurn() {
         yield()
         suspendCancellableCoroutine { continuation -> main.post { continuation.resume(Unit) } }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun captureOnPersistentGpu(target: PersistentGpuTarget): RenderedVideoFrame? {
+        val existing = gpuFramesBuf[gpuTurn]
+        val bitmap = if (existing != null && existing.width == width && existing.height == height) {
+            existing
+        } else {
+            existing?.recycle()
+            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { gpuFramesBuf[gpuTurn] = it }
+        }
+        val ok = runCatching {
+            val canvas = target.renderNode.beginRecording(width, height)
+            try {
+                canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                view.draw(canvas)
+            } finally {
+                target.renderNode.endRecording()
+            }
+            val syncResult = target.renderer.createRenderRequest()
+                .setVsyncTime(frameNanos)
+                .setWaitForPresent(true)
+                .syncAndDraw()
+            if (syncResult != HardwareRenderer.SYNC_OK && syncResult != HardwareRenderer.SYNC_REDRAW_REQUESTED) {
+                Log.w(TAG, "Persistent HardwareRenderer sync returned $syncResult, falling back")
+                return@runCatching false
+            }
+            val image = target.imageReader.acquireLatestImage() ?: run {
+                Log.w(TAG, "Persistent ImageReader returned null image, falling back")
+                return@runCatching false
+            }
+            try {
+                val plane = image.planes[0]
+                val src = plane.buffer
+                val pixelStride = plane.pixelStride
+                val rowStride = plane.rowStride
+                val rowBytes = width * pixelStride
+                if (pixelStride != 4) return@runCatching false
+                src.rewind()
+                if (rowStride == rowBytes) {
+                    bitmap.copyPixelsFromBuffer(src)
+                } else {
+                    val needed = width * height * 4
+                    val packed = packedRowBuffer?.takeIf { it.capacity() == needed }
+                        ?: ByteBuffer.allocateDirect(needed).also { packedRowBuffer = it }
+                    packed.clear()
+                    val srcLimit = src.limit()
+                    for (row in 0 until height) {
+                        val rowStart = row * rowStride
+                        src.limit(minOf(rowStart + rowBytes, srcLimit))
+                        src.position(rowStart)
+                        packed.put(src)
+                    }
+                    src.limit(srcLimit)
+                    packed.rewind()
+                    bitmap.copyPixelsFromBuffer(packed)
+                }
+                true
+            } finally {
+                image.close()
+            }
+        }.onFailure { Log.w(TAG, "Persistent GPU frame capture failed, falling back to HardwarePicture", it) }
+            .getOrDefault(false)
+        if (!ok) return null
+
+        val frame = RenderedVideoFrame(bitmap, width, height)
+        if (gpuFrames < 3 && frame.isBlank()) {
+            Log.w(TAG, "Persistent GPU frame came back blank after $gpuFrames frames, falling back")
+            return null
+        }
+        gpuTurn = 1 - gpuTurn
+        gpuFrames++
+        lastFrame = frame
+        return frame
     }
 
     @RequiresApi(Build.VERSION_CODES.P)
@@ -208,6 +329,35 @@ internal class VideoFrameRenderer(
         softwareFrameCount++
         lastFrame = frame
         return frame
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.Q)
+private class PersistentGpuTarget(width: Int, height: Int) {
+    val renderNode = RenderNode("LumenVideoFrame").apply {
+        setPosition(0, 0, width, height)
+    }
+    val imageReader: ImageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+    val renderer = try {
+        HardwareRenderer().also { hardware ->
+            try {
+                hardware.setOpaque(false)
+                hardware.setSurface(imageReader.surface)
+                hardware.setContentRoot(renderNode)
+            } catch (failure: Throwable) {
+                hardware.destroy()
+                throw failure
+            }
+        }
+    } catch (failure: Throwable) {
+        imageReader.close()
+        throw failure
+    }
+
+    fun release() {
+        runCatching { renderer.destroy() }
+        runCatching { renderNode.discardDisplayList() }
+        runCatching { imageReader.close() }
     }
 }
 

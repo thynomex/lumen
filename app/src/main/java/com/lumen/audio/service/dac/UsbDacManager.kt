@@ -74,12 +74,21 @@ internal object UsbDacManager {
     private var usbManager: UsbManager? = null
     private var callback: AudioDeviceCallback? = null
     @Volatile var device: AudioDeviceInfo? = null
-        private set
+        private set(value) {
+            field = value
+            mutableProcessingLocked.value = bypass
+        }
     var preferredDevice: AudioDeviceInfo? = null
         private set
     private var preferredId: Int? = null
     private var refreshDevices: (() -> Unit)? = null
+    private val mutableProcessingLocked = MutableStateFlow(false)
+    val processingLocked = mutableProcessingLocked.asStateFlow()
     @Volatile var settings: DacSettings? = null
+        set(value) {
+            field = value
+            mutableProcessingLocked.value = bypass
+        }
     val bypass: Boolean get() = device != null && settings?.bitPerfect == true
     val nativeRequested: Boolean get() = bypass && settings?.direct == true && settings?.exclusive == true
     private var mixerDevice: AudioDeviceInfo? = null
@@ -155,6 +164,7 @@ internal object UsbDacManager {
         }
     }
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     fun source(item: androidx.media3.common.MediaItem?, format: Format?, durationMs: Long, localFileBytes: Long? = null) {
         val meta = item?.mediaMetadata
         val title = listOfNotNull(meta?.title?.toString(), meta?.artist?.toString()).joinToString(" · ").ifBlank { null }
@@ -172,17 +182,17 @@ internal object UsbDacManager {
             ?: localFileBytes?.takeIf { it > 0L }
             ?: item?.localConfiguration?.uri?.takeIf { it.scheme == "file" }?.path
                 ?.let { path -> runCatching { java.io.File(path).length() }.getOrNull()?.takeIf { len -> len > 0L } }
-        val bytesDerivedBps = if (knownBytes != null && durationMs > 0L) {
-            sanitizeBps((knownBytes.toDouble() * 8000.0 / durationMs).toLong())
-        } else null
+        val bytesDerivedBps = com.lumen.audio.service.encodedBitrateBps(0, knownBytes, durationMs)?.toLong()
         val extraBps = sanitizeBps(meta?.extras?.getInt("stream_bitrate_bps", 0)?.takeIf { it > 0 }?.toLong())
         val averageBps = format?.let { f ->
-            sanitizeBps(f.bitrate.takeIf { it > 0 }?.toLong())
-                ?: sanitizeBps(f.averageBitrate.takeIf { it > 0 }?.toLong())
-                ?: sanitizeBps(f.peakBitrate.takeIf { it > 0 }?.toLong())
-                ?: extraBps
-                ?: bytesDerivedBps
-                ?: sanitizeBps(pcmBitrateBps(f))
+            if (codecInfo?.third == "FLAC") {
+                // A low measured rate is valid for highly compressible or quiet audio.
+                sanitizeBps(f.averageBitrate.toLong()) ?: bytesDerivedBps ?: extraBps
+            } else {
+                sanitizeBps(f.bitrate.toLong()) ?: sanitizeBps(f.averageBitrate.toLong())
+                    ?: sanitizeBps(f.peakBitrate.toLong()) ?: extraBps
+                    ?: bytesDerivedBps ?: sanitizeBps(pcmBitrateBps(f))
+            }
         } ?: extraBps ?: bytesDerivedBps
         val description = format?.let { f ->
             listOfNotNull(f.sampleMimeType, f.codecs, f.containerMimeType?.takeUnless { it == f.sampleMimeType },

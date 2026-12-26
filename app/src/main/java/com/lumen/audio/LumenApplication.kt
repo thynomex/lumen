@@ -74,9 +74,41 @@ class LumenApplication : Application(), ImageLoaderFactory, Configuration.Provid
             .build()
     }
 
+    private val backupChanges = android.content.SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+        if (key == null || key == "auto_backup_enabled" || key == "auto_backup_freq") scheduleBackup(prefs)
+    }
+
+    private fun scheduleBackup(prefs: android.content.SharedPreferences) {
+        com.lumen.audio.util.AutoBackupWorker.reconcile(this, prefs.getBoolean("auto_backup_enabled", false),
+            prefs.getString("auto_backup_freq", "WEEKLY").orEmpty())
+    }
+
+    internal fun applyPortDefaults(prefs: android.content.SharedPreferences) {
+        if (prefs.getBoolean("lumen_defaults_184", false)) return
+        prefs.edit().apply {
+            if (!prefs.contains("volume_normalization_enabled")) putBoolean("volume_normalization_enabled", true)
+            if (!prefs.contains("target_lufs")) putFloat("target_lufs", -11f)
+            if (!prefs.contains("download_audio_format")) putString("download_audio_format", "FLAC")
+            if (!prefs.contains("download_audio_quality")) putString("download_audio_quality", "High")
+            if (!prefs.contains("auto_backup_enabled")) putBoolean("auto_backup_enabled", true)
+            if (!prefs.contains("auto_backup_freq")) putString("auto_backup_freq", "WEEKLY")
+            if (!prefs.contains("force_high_refresh_rate")) {
+                val display = getSystemService(android.hardware.display.DisplayManager::class.java)
+                    ?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+                if (display?.supportedModes?.any { it.refreshRate > 60.5f } == true) putBoolean("force_high_refresh_rate", true)
+            }
+            if (!prefs.contains("dolby_atmos_enabled")) putBoolean("dolby_atmos_enabled", false)
+            if (!prefs.contains("artwork_display_style")) putString("artwork_display_style", "always_immersive")
+            putBoolean("lumen_defaults_184", true)
+        }.apply()
+    }
+
     override fun onCreate() {
         super.onCreate()
         instance = this
+        val settings = getSharedPreferences("AppSettings", MODE_PRIVATE)
+        applyPortDefaults(settings)
+        settings.registerOnSharedPreferenceChangeListener(backupChanges)
         com.lumen.audio.util.CrashHandler.init(this)
         CastManager.initializeApp(this)
         com.lumen.audio.data.innertube.AccountManager.configure(this)
@@ -121,6 +153,7 @@ class LumenApplication : Application(), ImageLoaderFactory, Configuration.Provid
             UnifiedLyricsAccess.migrate(this@LumenApplication)
             CacheAutoTrimWorker.schedulePeriodicTrim(this@LumenApplication)
             SourcePoolRefreshWorker.schedulePeriodicRefresh(this@LumenApplication)
+            scheduleBackup(prefs)
             if (prefs.getBoolean("smart_trim_on_startup", true)) {
                 CacheAutoTrimWorker.trimNow(this@LumenApplication)
             }

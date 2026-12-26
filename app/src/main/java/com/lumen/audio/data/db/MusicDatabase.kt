@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PendingScrobbleEntity::class,
         LocalSongEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class MusicDatabase : RoomDatabase() {
@@ -48,7 +48,8 @@ abstract class MusicDatabase : RoomDatabase() {
                     MIGRATION_4_5,
                     mergeReleaseSchema(5),
                     mergeReleaseSchema(6),
-                    MIGRATION_7_8
+                    MIGRATION_7_8,
+                    MIGRATION_8_9
                 )
                 .build()
                 INSTANCE = instance
@@ -96,6 +97,14 @@ abstract class MusicDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_playlist_songs_playlistId_songId` ON `playlist_songs` (`playlistId`, `songId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_playlists_createdAt` ON `playlists` (`createdAt`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_pending_scrobbles_attemptCount` ON `pending_scrobbles` (`attemptCount`)")
+            }
+        }
+
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `history_events` ADD COLUMN `albumId` TEXT")
+                db.execSQL("ALTER TABLE `history_events` ADD COLUMN `albumName` TEXT")
+                db.execSQL("ALTER TABLE `history_events` ADD COLUMN `artistId` TEXT")
             }
         }
 

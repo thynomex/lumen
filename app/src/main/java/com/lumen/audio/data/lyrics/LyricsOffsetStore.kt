@@ -6,6 +6,12 @@ import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
+internal fun lyricsPositionMs(playbackMs: Int, offsetMs: Long): Int =
+    (playbackMs + offsetMs).coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+
+internal fun lyricsSeekMs(startMs: Long, offsetMs: Long): Int =
+    (startMs.coerceIn(0L, Int.MAX_VALUE.toLong() + 5000L) - offsetMs).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+
 class LyricsOffsetStore(file: File) : AutoCloseable {
     private val observed = ConcurrentHashMap<String, MutableStateFlow<Long>>()
     private val store = LyricsSnapshotStore(file, Long::toString, { it.toLongOrNull()?.coerceIn(-5000L, 5000L) }) { key, value ->

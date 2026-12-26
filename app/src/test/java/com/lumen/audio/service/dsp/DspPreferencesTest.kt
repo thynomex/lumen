@@ -51,6 +51,44 @@ class DspPreferencesTest {
         assertEquals(1, preferences.writes)
     }
 
+    @Test fun legacyBankSurvivesModeChangesAndCustomPresetsRestoreFilters() {
+        val preferences = MemoryPreferences()
+        preferences.values["float_dsp_gain_9"] = 3f
+        val legacy = DspPreferences.load(preferences.api).bands
+        assertEquals(EqMode.GRAPHIC_10, legacy.mode)
+        val twenty = legacy.withMode(EqMode.GRAPHIC_20).withGain(19, -7f)
+        assertEquals(3f, twenty.gainDb(9), 0f)
+        val config = DspConfig(eqEnabled = true, bands = twenty,
+            replayGain = ReplayGainSettings(ReplayGainMode.ALBUM, -2f, -3f, true))
+        assertEquals((1 shl 19) or (1 shl 9), ParametricEqStage.activeMask(config))
+        DspPreferences.save(preferences.api, config)
+        assertEquals(config, DspPreferences.load(preferences.api))
+        val parametric = config.copy(bands = twenty.withMode(EqMode.PARAMETRIC)
+            .withFrequency(3, 630f).withQ(3, 1.2f).withFilter(3, EqFilter.HIGH_SHELF))
+        assertEquals(1 shl 9, ParametricEqStage.activeMask(parametric))
+        DspPreferences.save(preferences.api, parametric.copy(trackGainDb = -4f))
+        assertEquals(parametric, DspPreferences.load(preferences.api))
+        val store = CustomEqPresetStore(preferences.api)
+        for (preset in listOf(config, parametric)) {
+            assertTrue(store.save(CustomEqPreset.from("Test", preset)))
+            val restored = store.list().single()
+            assertTrue(restored.matches(preset))
+            assertTrue(restored.matches(restored.applyTo(DspConfig())))
+        }
+    }
+
+    @Test fun replayGainPrefersTheSelectedTagAndLimitsBoost() {
+        val tags = ReplayGainTagReader.parseTagPairs(mapOf("REPLAYGAIN_TRACK_GAIN" to "-4.5 dB",
+            "REPLAYGAIN_ALBUM_GAIN" to "+6.0 dB", "REPLAYGAIN_ALBUM_PEAK" to "1.0"))
+        assertEquals(-4.5f, tags.resolveGainDb(ReplayGainMode.TRACK, 0f, 0f, true), 0f)
+        assertEquals(0f, tags.resolveGainDb(ReplayGainMode.ALBUM, 0f, 0f, true), 0f)
+        assertEquals(6f, tags.resolveGainDb(ReplayGainMode.ALBUM, 0f, 0f, false), 0f)
+        assertEquals(-3f, ReplayGainTags().resolveGainDb(ReplayGainMode.TRACK, 5f, -3f, true), 0f)
+        assertEquals(0f, tags.resolveGainDb(ReplayGainMode.OFF, 6f, 4f, false), 0f)
+        assertTrue(DspConfig(trackGainDb = -4f).processingRequested)
+        assertEquals(0.501f, ParametricEqStage.preamp(DspConfig(trackGainDb = -6f)), 0.001f)
+    }
+
     @Test fun damagedOrOutOfRangePreferencesUseSafeDefaults() {
         val preferences = MemoryPreferences()
         preferences.values[DspPreferences.PREFIX + "eq"] = "true"

@@ -47,6 +47,8 @@ class PlayerLyricsStateController(
     private val _providerResults = MutableStateFlow<Map<String, LyricsResult>>(emptyMap())
     val providerResults: StateFlow<Map<String, LyricsResult>> = _providerResults.asStateFlow()
 
+    // The displayed source can change on an accepted upgrade until the user pins a provider.
+    private var providerPinned = false
     private val _selectedProvider = MutableStateFlow<String?>(null)
     val selectedProvider: StateFlow<String?> = _selectedProvider.asStateFlow()
 
@@ -68,6 +70,7 @@ class PlayerLyricsStateController(
         _lyricsState.value = LyricsState.IDLE
         _statusMessage.value = null
         _providerResults.value = emptyMap()
+        providerPinned = false
         _selectedProvider.value = null
     }
 
@@ -87,6 +90,7 @@ class PlayerLyricsStateController(
         _plainLyrics.value = null
         _error.value = null
         _providerResults.value = emptyMap()
+        providerPinned = false
         _selectedProvider.value = null
 
         setLyricsState(LyricsState.FETCHING)
@@ -123,6 +127,7 @@ class PlayerLyricsStateController(
         _error.value = null
         _lyricsState.value = LyricsState.IDLE
         _providerResults.value = emptyMap()
+        providerPinned = false
         _selectedProvider.value = null
 
         setLyricsState(LyricsState.FETCHING)
@@ -147,39 +152,9 @@ class PlayerLyricsStateController(
     fun selectProvider(providerName: String) {
         val result = _providerResults.value[providerName]
         if (result != null && result.hasLyrics()) {
-            _selectedProvider.value = providerName
-            applyLyricsResult(result)
-            _lyricsState.value = LyricsState.SUCCESS
-            _error.value = null
+            providerPinned = true
+            applyLyricsResult(result, providerName)
         }
-    }
-
-    fun determineBestResult(results: Map<String, LyricsResult>): LyricsResult? {
-        val candidates = results.values.filter { it.hasLyrics() || it.isInstrumental }
-
-        // First priority: Karaoke (word-by-word)
-        val karaokeCandidates = candidates.filter { it.isWordByWord }
-        if (karaokeCandidates.isNotEmpty()) {
-            return karaokeCandidates.maxWithOrNull(
-                compareBy<LyricsResult> { it.providerName == "SyncLRC" }
-                    .thenBy { it.confidence }
-            )
-        }
-
-        // Second priority: Synced
-        val syncedCandidates = candidates.filter { it.isSynced }
-        if (syncedCandidates.isNotEmpty()) {
-            return syncedCandidates.maxByOrNull { it.confidence }
-        }
-
-        // Third priority: Plain lyrics
-        val plainCandidates = candidates.filter { !it.isSynced && !it.isWordByWord && !it.isInstrumental }
-        if (plainCandidates.isNotEmpty()) {
-            return plainCandidates.maxByOrNull { it.confidence }
-        }
-
-        // Fourth priority: Instrumental
-        return candidates.firstOrNull { it.isInstrumental }
     }
 
     internal fun createCallback(
@@ -202,24 +177,17 @@ class PlayerLyricsStateController(
             override fun onLyricsFound(result: LyricsResult) {
                 if (!isActiveLyricsRequest(requestSongId)) return
 
-                if (_selectedProvider.value == null) {
-                    applyLyricsResult(result)
-                    _lyricsState.value = LyricsState.SUCCESS
-                    _isLoading.value = false
-                    _error.value = null
-                    _statusMessage.value = "Lyrics from ${result.providerName}"
-                }
+                if (!providerPinned) applyLyricsResult(result)
             }
 
             override fun onLyricsUpgraded(betterResult: LyricsResult) {
                 if (!isActiveLyricsRequest(requestSongId)) return
 
-                if (_selectedProvider.value == null && !betterResult.syncedLyrics.isNullOrEmpty()) {
+                if (!providerPinned && betterResult.hasLyrics()) {
                     applyLyricsResult(betterResult)
-                    _lyricsState.value = LyricsState.SUCCESS
                     if (logUpgrades) {
-                        _statusMessage.value = "Upgraded to synced lyrics from ${betterResult.providerName}"
-                        Log.d(logTag, "Lyrics upgraded to synced from ${betterResult.providerName}")
+                        _statusMessage.value = "Upgraded lyrics from ${betterResult.providerName}"
+                        Log.d(logTag, "Lyrics upgraded from ${betterResult.providerName}")
                     }
                 }
             }
@@ -257,32 +225,25 @@ class PlayerLyricsStateController(
             override fun onProviderResult(providerName: String, result: LyricsResult?) {
                 if (!isActiveLyricsRequest(requestSongId)) return
 
-                val currentMap = _providerResults.value.toMutableMap()
-                if (result != null) {
-                    currentMap[providerName] = result
-                } else {
-                    currentMap[providerName] = LyricsResult(providerName = providerName, confidence = -1f)
-                }
-                _providerResults.value = currentMap
-
-                if (_selectedProvider.value == null) {
-                    val best = determineBestResult(currentMap)
-                    if (best != null && best.hasLyrics() && best !== lastAppliedResult) {
-                        applyLyricsResult(best)
-                        _lyricsState.value = LyricsState.SUCCESS
-                        _error.value = null
-                    } else if (best != null && best.isInstrumental) {
-                        _syncedLyrics.value = null
-                        _plainLyrics.value = null
-                        _lyricsState.value = LyricsState.FAILED
-                        _error.value = Exception(instrumentalMessage)
-                    }
-                }
+                // Discovery populates the picker. Only found/upgraded callbacks publish winners.
+                if (providerName == _selectedProvider.value && result !== lastAppliedResult) return
+                val candidate = result ?: LyricsResult(providerName = providerName, confidence = -1f)
+                _providerResults.value = _providerResults.value + (providerName to candidate)
             }
         }
     }
 
-    private fun applyLyricsResult(result: LyricsResult) {
+    private fun applyLyricsResult(result: LyricsResult, providerName: String? = null) {
+        val name = providerName ?: _providerResults.value.entries.firstOrNull { it.value === result }?.key
+            ?: result.providerName
+        if (name != null && _providerResults.value[name] !== result) {
+            _providerResults.value = _providerResults.value + (name to result)
+        }
+        _selectedProvider.value = name
+        _lyricsState.value = LyricsState.SUCCESS
+        _isLoading.value = false
+        _error.value = null
+        _statusMessage.value = "Lyrics from $name"
         if (result === lastAppliedResult) return
         lastAppliedResult = result
         if (result.isSynced && !result.parsedLines.isNullOrEmpty()) {

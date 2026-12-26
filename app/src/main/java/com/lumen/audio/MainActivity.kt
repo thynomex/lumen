@@ -386,7 +386,7 @@ class MainActivity : AppCompatActivity() {
                                         }.padding(bottom = bannerHeight)
                                     )
                                 } else {
-                                    val navBarHeight by animateDpAsState(if (dynamicNavStyle) 64.dp else 80.dp, label = "navBarHeight")
+                                    val navBarHeight by animateDpAsState(if (hideNavLabels) 56.dp else if (dynamicNavStyle) 64.dp else 80.dp, label = "navBarHeight")
                                     val navIconSize by animateDpAsState(if (dynamicNavStyle) 34.dp else 26.dp, label = "navIconSize")
                                     val navElevation by animateDpAsState(if (dynamicNavStyle) 8.dp else 3.dp, label = "navElevation")
                                     val bottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -620,24 +620,8 @@ class MainActivity : AppCompatActivity() {
                                     )
                                 }
                                 composable("recap_stories") {
-                                    val recap by playerViewModel.listeningRecapFlow.collectAsStateWithLifecycle()
-                                    if (recap != null) {
-                                        com.lumen.audio.ui.library.recap.RecapStoryDialog(
-                                            recap = recap!!,
-                                            timeRangeLabel = "Listening Recap",
-                                            viewModel = playerViewModel,
-                                            onDismissRequest = { currentNavController.navigateUp() }
-                                        )
-                                    } else {
-                                        androidx.compose.foundation.layout.Box(
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = "No listening recap is available yet.",
-                                                style = MaterialTheme.typography.titleMedium
-                                            )
-                                        }
+                                    com.lumen.audio.ui.recap.LumenRecapScreen(playerViewModel) {
+                                        currentNavController.navigateUp()
                                     }
                                 }
                             }
@@ -868,7 +852,6 @@ class MainActivity : AppCompatActivity() {
             checkForUpdateOnLaunch()
             lifecycleScope.launch(Dispatchers.IO) {
                 com.lumen.audio.util.CacheManager.clearOldCache(applicationContext)
-                com.lumen.audio.util.AutoBackupManager.runIfDue(applicationContext)
             }
         }
     }

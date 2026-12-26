@@ -13,6 +13,7 @@ import android.util.Log
 
 import androidx.core.app.NotificationCompat
 import com.arthenica.ffmpegkit.FFmpegKit
+import com.arthenica.ffmpegkit.FFprobeKit
 import com.arthenica.ffmpegkit.FFmpegSession
 import com.arthenica.ffmpegkit.ReturnCode
 import com.lumen.audio.R
@@ -29,6 +30,8 @@ import com.lumen.audio.data.sourcepool.HiFiStreams
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.CacheDataSource
 import kotlinx.coroutines.async
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.job
 import com.lumen.audio.model.ArtistCredit
 import com.lumen.audio.model.SongItem
 import kotlinx.coroutines.CoroutineScope
@@ -137,7 +140,8 @@ object SongDownloader {
 
         com.lumen.audio.ui.SnackbarController.showMessage("Extracting and starting download: $cleanTitleStr")
 
-        scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val owner = currentCoroutineContext().job
             var outputFile: File? = null
             var publicationFile: File? = null
             var published = false
@@ -156,14 +160,7 @@ object SongDownloader {
                         val result = YouTubeMusic.getDownloadStream(videoId)
                         return if (networkDownloadAllowed(appContext)) result.getOrThrow() else null
                     }
-                    val lossless = if (format == DownloadFormat.FLAC && networkDownloadAllowed(appContext)) {
-                        HiFiStreams.resolve(appContext, song, forLosslessDownload = true)?.takeIf { networkDownloadAllowed(appContext) }
-                    } else null
-                    val online = lossless ?: onlineYouTubeStream()
-                    var stream = online ?: YouTubeMusic.cachedDownloadStream(videoId) ?: throw IOException(NETWORK_REQUIRED)
-
-                    val extension = DownloadTransfer.extensionFor(stream.mimeType)
-                    val destination = AudioFileManager.createOutputFile(appContext, filename(downloadArtist(), extension), folder)
+                    val destination = AudioFileManager.createOutputFile(appContext, "download.m4a", folder)
                     // A cancelled callback must never write into or delete a retry's file.
                     val targetFile = File.createTempFile("download-", ".part", destination.parentFile)
                     outputFile = targetFile
@@ -171,7 +168,7 @@ object SongDownloader {
                     var lastProgressUpdate = 0L
                     val onProgress: (Int) -> Unit = { progress ->
                         val now = System.nanoTime()
-                        if (now - lastProgressUpdate >= TimeUnit.MILLISECONDS.toNanos(150)) {
+                        if (owner.isActive && activeJobs[videoId] === owner && now - lastProgressUpdate >= TimeUnit.MILLISECONDS.toNanos(150)) {
                             lastProgressUpdate = now
                             _downloadProgress.update { it + (videoId to progress) }
                             updateNotification(appContext, cleanTitleStr, progress, notificationId)
@@ -201,7 +198,7 @@ object SongDownloader {
                         return networkStream
                     }
                     // Start artwork only after the network policy permits this transfer.
-                    val artworkDeferred = scope.async(Dispatchers.IO) {
+                    val artworkDeferred = async(Dispatchers.IO) {
                         try {
                             if (!networkDownloadAllowed(appContext) && song.videoId != null) return@async null
                             withTimeoutOrNull(5_000L) {
@@ -232,37 +229,50 @@ object SongDownloader {
                         }
                     }
 
-                    stream = try {
-                        transfer(online, stream)
-                    } catch (error: InnerTubeHttpException) {
-                        if (error.statusCode !in listOf(401, 403, 410)) throw error
-                        if (lossless != null) HiFiStreams.rejectIfResolved(stream.url)
-                        else if (networkDownloadAllowed(appContext)) {
-                            InnerTubeXResolver.onRefused(stream.url)
-                            YouTubeMusic.invalidateStream(videoId)
+                    suspend fun ordinaryTransfer(): StreamData {
+                        val initial = onlineYouTubeStream()
+                        return try {
+                            transfer(initial, null)
+                        } catch (error: InnerTubeHttpException) {
+                            if (initial == null || error.statusCode !in listOf(401, 403, 410)) throw error
+                            if (networkDownloadAllowed(appContext)) {
+                                InnerTubeXResolver.onRefused(initial.url)
+                                YouTubeMusic.invalidateStream(videoId)
+                            }
+                            transfer(onlineYouTubeStream(), initial)
                         }
-                        val refreshed = if (lossless != null && networkDownloadAllowed(appContext)) {
-                            HiFiStreams.resolve(appContext, song, forLosslessDownload = true)?.takeIf { networkDownloadAllowed(appContext) }
-                        } else null
-                        transfer(refreshed ?: onlineYouTubeStream(), stream.takeIf { lossless == null })
                     }
-
-                    val sourceExtension = DownloadTransfer.extensionFor(stream.mimeType)
-                    val publicationExtension = format.extension ?: DownloadTransfer.publicationExtensionFor(stream.mimeType)
+                    val stream = if (format == DownloadFormat.FLAC) DownloadTransfer.losslessTransfer(
+                        resolve = {
+                            if (networkDownloadAllowed(appContext)) {
+                                HiFiStreams.resolve(appContext, song, forLosslessDownload = true)
+                                    ?.takeIf { networkDownloadAllowed(appContext) }
+                            } else null
+                        },
+                        transfer = { candidate -> transfer(candidate, null) },
+                        reject = { candidate -> HiFiStreams.rejectIfResolved(candidate.url) },
+                        fallback = { ordinaryTransfer() }
+                    ) else ordinaryTransfer()
+                    currentCoroutineContext().ensureActive()
+                    val publication = DownloadTransfer.publication(
+                        format, stream.mimeType, PlaybackQolPreferences(appContext).downloadAudioQuality,
+                        verifiedFlac = format == DownloadFormat.FLAC && isNativeFlac(targetFile)
+                    )
                     val metadata = LocalTrackMetadata(tagTitle, downloadArtist(),
                         song.albumName?.takeIf { it.isNotBlank() } ?: tagTitle?.let(::cleanAlbum))
-                    val finalName = filename(metadata.artist, publicationExtension)
-                    val audioFile = if (publicationExtension != sourceExtension) {
-                        AudioFileManager.createOutputFile(appContext, finalName, folder).also { converted ->
-                            publicationFile = converted
-                            remuxToAudio(targetFile, converted, stream.mimeType, format, PlaybackQolPreferences(appContext).downloadAudioQuality)
-                        }
-                    } else AudioFileManager.createOutputFile(appContext, finalName, folder).also {
-                        publicationFile = it
-                        if (!targetFile.renameTo(it)) throw IOException("Could not save downloaded audio")
-                    }
+                    val finalName = filename(metadata.artist, publication.extension)
+                    val intended = AudioFileManager.createOutputFile(appContext, finalName, folder)
+                    val audioFile = if (intended.exists()) {
+                        // Legacy downloads can still be the active library copy until the new URI commits.
+                        File(intended.parentFile, intended.nameWithoutExtension + " (" + System.nanoTime() + ")." + publication.extension)
+                    } else intended
+                    publicationFile = audioFile
+                    if (publication.convert) {
+                        remuxToAudio(targetFile, audioFile, stream.mimeType, publication.format, publication.quality)
+                    } else if (!targetFile.renameTo(audioFile)) throw IOException("Could not save downloaded audio")
 
                     val artworkBytes = artworkDeferred.await()
+                    currentCoroutineContext().ensureActive()
 
                     // Tag containers supported by jaudiotagger; unsupported containers still keep valid audio.
                     try {
@@ -278,6 +288,9 @@ object SongDownloader {
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (e: Exception) {
+                        if (publication.format == DownloadFormat.FLAC || publication.format == DownloadFormat.MP3) {
+                            throw IOException("Unable to tag downloaded audio", e)
+                        }
                         Log.e(TAG, "Failed to write tags to file", e)
                     }
 
@@ -308,18 +321,18 @@ object SongDownloader {
                     published = true
 
                     // Show completion status
-                    showFinishedNotification(appContext, cleanTitleStr, ArtistCredit.display(metadata.artist), notificationId)
+                    showFinishedNotification(appContext, cleanTitleStr + " · " + publication.label, ArtistCredit.display(metadata.artist), notificationId)
 
                     withContext(Dispatchers.Main) {
                         com.lumen.audio.ui.SnackbarController.showMessage(
-                            "Downloaded: $cleanTitleStr",
+                            "Downloaded $cleanTitleStr · " + publication.label,
                             iconResId = R.drawable.ic_downloaded
                         )
                     }
                 }
 
             } catch (e: CancellationException) {
-                cancelNotification(appContext, notificationId)
+                if (activeJobs[videoId] === owner) cancelNotification(appContext, notificationId)
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Download failed for ${song.title}", e)
@@ -330,9 +343,27 @@ object SongDownloader {
             } finally {
                 if (!published || configuredTree != null || Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) publicationFile?.delete()
                 if (outputFile != publicationFile) outputFile?.delete()
-                _downloadProgress.update { it - videoId }
             }
         }
+        synchronized(_downloadProgress) {
+            activeJobs[videoId] = job
+            pausedRequests[videoId] = PausedDownloadRequest(song, format, playlistTitle, replaceExisting)
+            job.invokeOnCompletion {
+                synchronized(_downloadProgress) {
+                    if (activeJobs.remove(videoId, job)) {
+                        pausedRequests.remove(videoId)
+                        _downloadProgress.update { it - videoId }
+                    }
+                }
+            }
+            job.start()
+        }
+    }
+
+    internal fun isNativeFlac(file: File): Boolean {
+        FfmpegRuntime.prepare()
+        val info = FFprobeKit.getMediaInformation(file.absolutePath).mediaInformation ?: return false
+        return info.format == "flac" && info.streams?.firstOrNull { it.type == "audio" }?.codec == "flac"
     }
 
     internal fun shouldSkipDownload(existingUri: String?, replaceExisting: Boolean): Boolean =
@@ -362,7 +393,8 @@ object SongDownloader {
         } catch (_: SecurityException) { false }
     }
 
-    private fun copyFromPlaybackCache(
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private suspend fun copyFromPlaybackCache(
         context: Context,
         videoId: String,
         stream: com.lumen.audio.data.innertube.StreamData,
@@ -390,6 +422,7 @@ object SongDownloader {
                 val buffer = ByteArray(128 * 1024)
                 target.outputStream().use { out ->
                     while (true) {
+                        currentCoroutineContext().ensureActive()
                         val n = dataSource.read(buffer, 0, buffer.size)
                         if (n == androidx.media3.common.C.RESULT_END_OF_INPUT || n <= 0) break
                         out.write(buffer, 0, n)
@@ -407,6 +440,8 @@ object SongDownloader {
                 target.delete()
                 false
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             target.delete()
             Log.d(TAG, "Playback cache copy skipped for $videoId: ${e.message}")

@@ -6,6 +6,7 @@ import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
 import kotlin.math.abs
+import com.lumen.audio.service.dsp.PcmSampleCodec
 
 /** Keeps channel layout unchanged, so bypass can change after a sink flush without a format change. */
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -26,7 +27,7 @@ internal class StereoBalanceProcessor(
     override fun isActive(): Boolean = super.isActive() && processingRequested
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT && inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT) {
+        if (PcmSampleCodec.bytesPerSample(inputAudioFormat.encoding) == 0) {
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
         }
         return inputAudioFormat
@@ -47,8 +48,8 @@ internal class StereoBalanceProcessor(
             if (output !== inputBuffer) output.put(inputBuffer)
         } else {
             val channels = inputAudioFormat.channelCount
-            val is16Bit = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT
-            val bytesPerSample = if (is16Bit) 2 else 4
+            val encoding = inputAudioFormat.encoding
+            val bytesPerSample = PcmSampleCodec.bytesPerSample(encoding)
             val frames = inputBuffer.remaining() / (channels * bytesPerSample)
             val increment = if (frames > 0) (balance - currentBalance) / frames else 0f
             repeat(frames) {
@@ -60,8 +61,14 @@ internal class StereoBalanceProcessor(
                         channel == 1 && currentBalance < 0 -> 1f + currentBalance
                         else -> 1f
                     }
-                    if (is16Bit) output.putShort((inputBuffer.short * gain).toInt().toShort())
-                    else output.putFloat(inputBuffer.float * gain)
+                    if (gain == 1f) repeat(bytesPerSample) { output.put(inputBuffer.get()) }
+                    else if (encoding == C.ENCODING_PCM_16BIT) output.putShort((inputBuffer.short * gain).toInt().toShort())
+                    else {
+                        val sample = PcmSampleCodec.read(inputBuffer, inputBuffer.position(), encoding)
+                        PcmSampleCodec.write(output, output.position(), encoding, sample * gain)
+                        inputBuffer.position(inputBuffer.position() + bytesPerSample)
+                        output.position(output.position() + bytesPerSample)
+                    }
                 }
             }
             currentBalance = balance
@@ -70,16 +77,16 @@ internal class StereoBalanceProcessor(
     }
 
     private fun analyzeHaptics(buffer: ByteBuffer) {
-        val is16Bit = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT
-        val bytesPerSample = if (is16Bit) 2 else 4
+        val encoding = inputAudioFormat.encoding
+        val bytesPerSample = PcmSampleCodec.bytesPerSample(encoding)
         val channels = inputAudioFormat.channelCount
         val bytesPerFrame = bytesPerSample * channels
         val frameCount = buffer.remaining() / bytesPerFrame
         var subBass = 0f; var bass = 0f; var mid = 0f; var high = 0f; var count = 0
         for (frame in 0 until frameCount step 8) {
             val offset = buffer.position() + frame * bytesPerFrame
-            val left = if (is16Bit) buffer.getShort(offset) / 32768f else buffer.getFloat(offset)
-            val right = if (channels < 2) left else if (is16Bit) buffer.getShort(offset + 2) / 32768f else buffer.getFloat(offset + 4)
+            val left = PcmSampleCodec.read(buffer, offset, encoding)
+            val right = if (channels < 2) left else PcmSampleCodec.read(buffer, offset + bytesPerSample, encoding)
             val sample = (left + right) / 2f
             subBassFilterState = 0.007f * sample + 0.993f * subBassFilterState
             bassFilterState = 0.028f * sample + 0.972f * bassFilterState

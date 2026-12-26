@@ -110,14 +110,18 @@ internal fun buildCodecBadgeLabel(route: AudioRouteState, dolbyEnabled: Boolean)
 
 internal fun buildCodecBitrateDetail(route: AudioRouteState): String {
     val shortCodec = route.shortCodecBadge.orEmpty().uppercase(Locale.ROOT)
-    val isLossless = shortCodec == "FLAC" || shortCodec == "ALAC" || shortCodec == "WAV" || shortCodec == "PCM"
+    if (shortCodec == "FLAC") {
+        val rate = route.bitrateKbps?.takeIf { it > 0 } ?: return ""
+        return "${java.text.NumberFormat.getIntegerInstance().format(rate)} kbps"
+    }
+    val isLossless = shortCodec == "ALAC" || shortCodec == "WAV" || shortCodec == "PCM"
     val measuredKbps = route.bitrateKbps?.takeIf { kbps ->
         kbps > 0 && kbps != 44 && kbps != 48 && kbps != 96 && (!isLossless || kbps >= 350)
     }
     val kbps = measuredKbps ?: when (shortCodec) {
         "OPUS", "OGG" -> 160
         "MP3" -> 320
-        "FLAC", "ALAC", "WAV", "PCM" -> 1411
+        "ALAC", "WAV", "PCM" -> 1411
         else -> 128
     }
     return "${java.text.NumberFormat.getIntegerInstance().format(kbps)} kbps"

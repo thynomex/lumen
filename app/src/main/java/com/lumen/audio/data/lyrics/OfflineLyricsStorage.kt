@@ -68,11 +68,19 @@ object OfflineLyricsStorage {
         val file = File(directory, filename(key))
         if (!file.isFile || file.length() > MAX_BYTES) null else {
             val snapshot = gson.fromJson(file.readText(), Snapshot::class.java)
-            snapshot?.takeIf { it.version == 1 }?.result?.takeIf { it.hasLyrics() }?.prepareParsedLines { _ ->
+            snapshot?.takeIf { it.version == 1 }?.result?.takeIf { it.hasLyrics() }?.prepareParsedLines { raw ->
+                // Older snapshots can include untimed head paragraphs or lack LRC speaker tags.
+                // Recover this information from the saved source before comparing the rows.
+                if (raw != null && !snapshot.result.isWordByWord && legacyMarkup.containsMatchIn(raw)) {
+                    val parsed = LrcParser.parseWithTiming(raw)
+                    if (parsed.isSynced && parsed.lines.isNotEmpty()) return@prepareParsedLines parsed
+                }
                 LrcParser.ParsedLyrics(decodeLines(snapshot.lines), snapshot.result.isSynced)
             }
         }
     } catch (_: Exception) { null }
+
+    private val legacyMarkup = Regex("""<(?:[\w.-]+:)?(?:head|metadata)\b|]\s*v[12]:|\[bg:""")
 
     private fun encodeLines(lines: List<LyricLine>): JsonArray = JsonArray().apply {
         lines.forEach { line -> add(JsonObject().apply {

@@ -35,7 +35,9 @@ data class RecapAggregates(
     val peakHour: Int? = null,
     val distinctTrackCount: Int = 0,
     val trackDurationMs: Map<String, Long> = emptyMap(),
-    val listeningStreakDays: Int = 0
+    val listeningStreakDays: Int = 0,
+    val topAlbums: List<com.lumen.audio.data.db.HistoryAlbumCount> = emptyList(),
+    val firstPlays: Int = 0
 )
 
 enum class ListeningPersonality(val title: String, val description: String) {
@@ -53,7 +55,7 @@ enum class RecapSlideKind { TOTALS, TOP_TRACK, COUNTDOWN, ARTISTS, RHYTHM, SUMMA
 data class RecapTrack(val id: String, val title: String, val artist: String, val artworkUrl: String?, val plays: Int, val minutes: Long)
 
 @Immutable
-data class RecapArtist(val name: String, val plays: Int, val artworkUrl: String?, val portraitUrl: String? = null)
+data class RecapArtist(val name: String, val plays: Int, val artworkUrl: String?, val portraitUrl: String? = null, val minutes: Long = 0L)
 
 @Immutable
 data class RecapStorySlide(
@@ -84,7 +86,7 @@ object RecapStoryModel {
                 aggregates.trackDurationMs[row.songId]?.coerceAtLeast(0)?.div(60_000) ?: 0)
         })
         val tracks = rankedTracks.subList(0, minOf(5, rankedTracks.size))
-        val artists = Collections.unmodifiableList(aggregates.topArtists.take(5).map { row -> RecapArtist(ArtistCredit.display(row.artist), row.count.coerceAtLeast(0), row.thumbnailUrl) })
+        val artists = Collections.unmodifiableList(aggregates.topArtists.take(5).map { row -> RecapArtist(ArtistCredit.display(row.artist), row.count.coerceAtLeast(0), row.thumbnailUrl, minutes = row.durationMs / 60_000L) })
         val personality = classify(plays, hour, diversity)
         val streak = aggregates.listeningStreakDays.coerceAtLeast(0)
         return Collections.unmodifiableList(RecapSlideKind.entries.map { kind ->
