@@ -5,6 +5,8 @@ import android.os.Environment
 import android.util.Log
 import com.codetrio.spatialflow.data.lyrics.LyricsResult
 import com.codetrio.spatialflow.data.lyrics.TrackMetadata
+import com.codetrio.spatialflow.util.DownloadFiles
+import com.codetrio.spatialflow.util.SongDownloader
 import java.io.File
 
 /**
@@ -114,7 +116,7 @@ class EmbeddedLyricsProvider : LyricsProvider {
     private fun resolveAudioFile(track: TrackMetadata): File? {
         if (track.filePath.isNotEmpty()) {
             val file = File(track.filePath)
-            if (file.exists()) return file
+            if (file.isFile && file.length() > 0) return file
         }
 
         val cleanTitleStr = track.cleanedTitle.ifBlank { track.rawTitle }
@@ -122,20 +124,11 @@ class EmbeddedLyricsProvider : LyricsProvider {
 
         if (cleanTitleStr.isBlank()) return null
 
-        val musicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "SpatialFlow")
-        val candidates = listOf(
-            "$cleanTitleStr - $cleanArtistStr.mp3",
-            "$cleanTitleStr - $cleanArtistStr.opus",
-            "$cleanTitleStr - $cleanArtistStr.m4a",
-            "$cleanTitleStr.mp3",
-            "$cleanTitleStr.opus"
+        val lookup = DownloadFiles.Track(
+            SongDownloader.cleanTitle(cleanTitleStr),
+            SongDownloader.cleanArtist(cleanArtistStr),
+            track.videoId
         )
-
-        for (name in candidates) {
-            val file = File(musicDir, name)
-            if (file.exists()) return file
-        }
-
-        return null
+        return DownloadFiles.find(Environment.getExternalStorageDirectory(), lookup)
     }
 }

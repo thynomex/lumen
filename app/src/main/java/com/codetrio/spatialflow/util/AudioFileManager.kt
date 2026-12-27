@@ -2,10 +2,8 @@
 
 package com.codetrio.spatialflow.util
 
-import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
-import android.database.Cursor
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -13,11 +11,8 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
 
 object AudioFileManager {
 
@@ -58,7 +53,7 @@ object AudioFileManager {
 
     @JvmStatic
     @JvmOverloads
-    fun createOutputFile(context: Context, fileName: String, subFolder: String = "SpatialFlow/Songs"): File {
+    fun createOutputFile(context: Context, fileName: String, subFolder: String = DownloadFiles.SONGS): File {
         var finalFileName = fileName
         if (!finalFileName.endsWith(".m4a", ignoreCase = true) &&
             !finalFileName.endsWith(".mp3", ignoreCase = true) &&
@@ -68,7 +63,7 @@ object AudioFileManager {
             finalFileName += ".m4a"
         }
 
-        val cleanName = finalFileName.replace(Regex("[^a-zA-Z0-9._\\s()\\[\\]-]"), "_")
+        val cleanName = DownloadFiles.storageName(finalFileName)
 
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             // Android 10+ - Create temp file in cache for FFmpeg processing
@@ -82,7 +77,7 @@ object AudioFileManager {
             // Android 9 and below - Direct file access to Downloads/subFolder
             val downloadsDir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                subFolder
+                DownloadFiles.outputFolder(subFolder)
             )
             if (!downloadsDir.exists()) downloadsDir.mkdirs()
 
@@ -94,10 +89,13 @@ object AudioFileManager {
 
     @JvmStatic
     @JvmOverloads
-    fun scanFile(context: Context, file: File, subFolder: String = "SpatialFlow/Songs") {
+    fun scanFile(context: Context, file: File, subFolder: String = DownloadFiles.SONGS): Uri {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // Copy to MediaStore Audio for Android 10+
-            copyToMediaStore(context, file, subFolder)
+            try {
+                return copyToMediaStore(context, file, DownloadFiles.outputFolder(subFolder))
+            } finally {
+                if (file.parentFile == File(context.cacheDir, "SpatialFlow_output")) file.delete()
+            }
         } else {
             // Trigger media scanner for older versions
             try {
@@ -111,6 +109,7 @@ object AudioFileManager {
             } catch (e: Exception) {
                 Log.e(TAG, "scanFile failed: ${e.message}")
             }
+            return Uri.fromFile(file)
         }
     }
 
@@ -128,32 +127,13 @@ object AudioFileManager {
         }
     }
 
-    private fun copyToMediaStore(context: Context, sourceFile: File, subFolder: String = "SpatialFlow/Songs") {
-        if (!sourceFile.exists()) {
-            Log.e(TAG, "Source file doesn't exist: ${sourceFile.absolutePath}")
-            return
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
+    private fun copyToMediaStore(context: Context, sourceFile: File, subFolder: String): Uri {
+        if (!sourceFile.isFile || sourceFile.length() == 0L || !DownloadFiles.isAudio(sourceFile.name)) {
+            throw IOException("Missing or empty downloaded audio")
         }
 
-        if (sourceFile.name.endsWith(".lrc", ignoreCase = true) ||
-            sourceFile.name.endsWith(".ttml", ignoreCase = true) ||
-            sourceFile.name.endsWith(".txt", ignoreCase = true)
-        ) {
-            Log.d(TAG, "Skipping MediaStore audio insertion for non-audio file: ${sourceFile.name}")
-            return
-        }
-
-        // Get clean metadata from filename
-        var nameWithoutExtension = sourceFile.name
-        if (nameWithoutExtension.endsWith(".mp3", ignoreCase = true)) {
-            nameWithoutExtension = nameWithoutExtension.substring(0, nameWithoutExtension.length - 4)
-        } else if (nameWithoutExtension.endsWith(".m4a", ignoreCase = true)) {
-            nameWithoutExtension = nameWithoutExtension.substring(0, nameWithoutExtension.length - 4)
-        } else if (nameWithoutExtension.endsWith(".opus", ignoreCase = true)) {
-            nameWithoutExtension = nameWithoutExtension.substring(0, nameWithoutExtension.length - 5)
-        } else if (nameWithoutExtension.endsWith(".flac", ignoreCase = true)) {
-            nameWithoutExtension = nameWithoutExtension.substring(0, nameWithoutExtension.length - 5)
-        }
-
+        val nameWithoutExtension = DownloadFiles.withoutSuffix(sourceFile.name)
         // Split by " - " to get Title and Artist
         var title = nameWithoutExtension
         var artist = "Unknown Artist"
@@ -176,70 +156,23 @@ object AudioFileManager {
             put(MediaStore.MediaColumns.ARTIST, artist)
             put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/$subFolder")
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/$subFolder/")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
 
         val resolver = context.contentResolver
-        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            MediaStore.Downloads.EXTERNAL_CONTENT_URI
-        } else {
-            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        }
-
-        val itemUri = try {
-            resolver.insert(collection, values)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to insert into MediaStore: ${e.message}", e)
-            null
-        }
-
-        if (itemUri == null) {
-            Log.e(TAG, "Failed to create MediaStore entry")
-            return
-        }
-
+        val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IOException("Couldn't create downloaded track")
         try {
-            FileInputStream(sourceFile).use { `in` ->
-                resolver.openOutputStream(itemUri).use { out ->
-                    if (out == null) {
-                        Log.e(TAG, "Failed to open output stream")
-                        return
-                    }
-
-                    val buffer = ByteArray(8192)
-                    var bytesRead: Int
-                    while (`in`.read(buffer).also { bytesRead = it } != -1) {
-                        out.write(buffer, 0, bytesRead)
-                    }
-                }
-            }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                values.clear()
-                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                resolver.update(itemUri, values, null, null)
-            }
-
-            val targetFile = File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                "$subFolder/${sourceFile.name}"
-            )
-            if (targetFile.exists()) {
-                android.media.MediaScannerConnection.scanFile(
-                    context,
-                    arrayOf(targetFile.absolutePath),
-                    arrayOf(mimeType),
-                    null
-                )
-            }
-
-            Log.d(TAG, "File copied to MediaStore successfully: Downloads/$subFolder/${sourceFile.name}")
-
-        } catch (e: IOException) {
-            Log.e(TAG, "Error copying to MediaStore: ${e.message}", e)
+            val stream = resolver.openOutputStream(itemUri) ?: throw IOException("Couldn't open downloaded track")
+            stream.use { out -> sourceFile.inputStream().use { it.copyTo(out) } }
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            if (resolver.update(itemUri, values, null, null) != 1) throw IOException("Couldn't publish downloaded track")
+            return itemUri
+        } catch (error: Exception) {
+            runCatching { resolver.delete(itemUri, null, null) }
+            throw error
         }
     }
 
@@ -264,5 +197,96 @@ object AudioFileManager {
         }
 
         return name ?: "audio.m4a"
+    }
+}
+
+/** Public storage layouts used by Lumen 1.x and SpatialFlow. Paths are relative to a volume root. */
+internal object DownloadFiles {
+    const val SONGS = "Lumen/Songs"
+    val folders = listOf("Download/Lumen", "Music/Lumen", "Download/SpatialFlow", "Music/SpatialFlow")
+    private val extensions = listOf("flac", "opus", "mp3", "m4a", "webm", "ogg", "aac")
+    private val unsafe = Regex("""[/\\:*?"<>|\p{Cntrl}]""")
+    private val legacyUnsafe = Regex("""[^a-zA-Z0-9._\s()\[\]-]""")
+    private val idPattern = Regex("[A-Za-z0-9_-]{1,128}")
+    private val idSuffix = Regex(""" \[([A-Za-z0-9_-]+)](?: \(\d+\))?$""")
+
+    fun outputFolder(requested: String?): String {
+        val playlist = requested?.substringAfter("/Playlists/", "")?.trim().orEmpty()
+        return if (validSegment(playlist)) "Lumen/Playlists/$playlist" else SONGS
+    }
+
+    private fun validSegment(name: String): Boolean =
+        name.isNotBlank() && name != "." && name != ".." && !unsafe.containsMatchIn(name)
+
+    fun isFolder(path: String): Boolean {
+        val directory = path.removeSuffix("/")
+        return folders.any { root ->
+            directory == root || directory == "$root/Songs" ||
+                (directory.startsWith("$root/Playlists/") && validSegment(directory.removePrefix("$root/Playlists/")))
+        }
+    }
+
+    fun isAudio(name: String): Boolean = validSegment(name) && name.substringAfterLast('.', "").lowercase() in extensions
+
+    fun videoId(name: String) = idSuffix.find(name.substringBeforeLast('.'))?.groupValues?.get(1)
+
+    fun withoutSuffix(name: String) = name.substringBeforeLast('.').replace(idSuffix, "")
+
+    fun storageName(fileName: String): String {
+        val safe = fileName.replace(unsafe, "_")
+        val bytes = safe.toByteArray()
+        if (bytes.size <= 255) return safe
+        val base = withoutSuffix(safe)
+        val suffix = safe.removePrefix(base)
+        require(suffix.toByteArray().size < 255)
+        var end = 255 - suffix.toByteArray().size
+        while (end > 0 && (bytes[end].toInt() and 0xc0) == 0x80) end--
+        return String(bytes, 0, end, Charsets.UTF_8) + suffix
+    }
+
+    class Track(title: String, artist: String, videoId: String?) {
+        val id = videoId?.takeIf { idPattern.matches(it) }
+        private val stem = "$title - $artist"
+        private val legacyStems = setOf(stem, stem.replace(legacyUnsafe, "_"), stem.replace(unsafe, "_"))
+        val legacyNames = legacyStems.flatMap { stem -> extensions.map { "$stem.$it" } }.filter(::isAudio)
+
+        fun filename(extension: String): String = storageName(if (id == null) "$stem.$extension" else "$stem [$id].$extension")
+
+        fun matches(name: String): Boolean {
+            if (!isAudio(name)) return false
+            val base = name.substringBeforeLast('.')
+            if (base in legacyStems) return true
+            return id != null && DownloadFiles.videoId(name) == id
+        }
+    }
+
+    fun managedFile(root: File, file: File): Boolean {
+        if (!isAudio(file.name)) return false
+        val parent = file.parentFile ?: return false
+        val relative = parent.relativeToOrNull(root)?.invariantSeparatorsPath ?: return false
+        return isFolder(relative) && runCatching { file.canonicalFile == File(root.canonicalFile, "$relative/${file.name}") }.getOrDefault(false)
+    }
+
+    fun find(root: File, track: Track): File? {
+        var legacy: File? = null
+        for (file in files(root, track)) {
+            if (track.id == null || videoId(file.name) == track.id) return file
+            if (legacy == null) legacy = file
+        }
+        return legacy
+    }
+
+    fun files(root: File, track: Track? = null): Sequence<File> = sequence {
+        for (folder in folders) {
+            val base = File(root, folder)
+            if (!base.isDirectory) continue
+            val playlists = File(base, "Playlists").listFiles()?.filter { it.isDirectory }.orEmpty()
+            for (dir in listOf(File(base, "Songs"), base) + playlists) {
+                val candidates = dir.listFiles { _, name -> track?.matches(name) ?: isAudio(name) } ?: continue
+                for (file in candidates) {
+                    if (managedFile(root, file) && file.isFile && file.length() > 0) yield(file)
+                }
+            }
+        }
     }
 }

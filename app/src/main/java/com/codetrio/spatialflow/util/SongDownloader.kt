@@ -46,6 +46,7 @@ internal fun resolveDownloadContainerFormat(
 
 object SongDownloader {
     private const val TAG = "SongDownloader"
+    private const val DOWNLOAD_PREFS = "downloaded_songs"
     private const val CHANNEL_ID = "spatialflow_downloads"
     private val scope = CoroutineScope(Dispatchers.IO)
 
@@ -443,8 +444,8 @@ object SongDownloader {
                     val isFlac = resolvedContainer == "flac"
                     val isMp3 = resolvedContainer == "mp3"
                     val ext = resolvedContainer
-                    val fileName = "$cleanTitleStr - $cleanArtistStr.$ext"
-                    val targetSubFolder = customSubFolder ?: "SpatialFlow/Songs"
+                    val fileName = DownloadFiles.Track(cleanTitleStr, cleanArtistStr, videoId).filename(ext)
+                    val targetSubFolder = DownloadFiles.outputFolder(customSubFolder)
                     val outputFile = AudioFileManager.createOutputFile(context, fileName, targetSubFolder)
                     val cleanAlbumStr = cleanAlbum(song.title)
 
@@ -593,8 +594,12 @@ object SongDownloader {
                         throw Exception("FFmpeg failed to remux audio stream")
                     }
 
-                    // Copy file to MediaStore and request a media scan
-                    AudioFileManager.scanFile(context, outputFile, targetSubFolder)
+                    // Save the exact published URI so legacy downloads and new files share the same index.
+                    val uri = AudioFileManager.scanFile(context, outputFile, targetSubFolder)
+                    if (!videoId.startsWith("__")) {
+                        context.getSharedPreferences(DOWNLOAD_PREFS, Context.MODE_PRIVATE)
+                            .edit().putString(videoId, uri.toString()).apply()
+                    }
 
                     // Show completion status
                     showFinishedNotification(context, cleanTitleStr, cleanArtistStr, notificationId)
@@ -774,280 +779,182 @@ object SongDownloader {
         manager.cancel(notificationId)
     }
 
-    fun isSongDownloaded(context: Context, song: SongItem): Boolean {
-        if (song.videoId.isNullOrEmpty()) return true // Local songs are always offline
-        
-        val cleanTitleStr = cleanTitle(song.title)
-        val cleanArtistStr = cleanArtist(song.artist)
-        
-        val fileNames = listOf(
-            "$cleanTitleStr - $cleanArtistStr.m4a",
-            "$cleanTitleStr - $cleanArtistStr.opus",
-            "$cleanTitleStr - $cleanArtistStr.mp3",
-            "$cleanTitleStr - $cleanArtistStr.flac"
-        )
-
-        for (fileName in fileNames) {
-            val cleanName = fileName.replace(Regex("[^a-zA-Z0-9._\\s()\\[\\]-]"), "_")
-
-            val songsDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SpatialFlow/Songs")
-            val downloadsDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SpatialFlow")
-            val musicSongsDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "SpatialFlow/Songs")
-            
-            if (File(songsDir, cleanName).exists() || File(downloadsDir, cleanName).exists() || File(musicSongsDir, cleanName).exists()) return true
-
-            val projection = arrayOf(MediaStore.Audio.Media._ID)
-            val selection = "${MediaStore.Audio.Media.DISPLAY_NAME} = ?"
-            val selectionArgs = arrayOf(cleanName)
-            
-            try {
-                context.contentResolver.query(
-                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                    projection,
-                    selection,
-                    selectionArgs,
-                    null
-                )?.use { cursor ->
-                    if (cursor.count > 0) return true
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error checking if song is downloaded", e)
-            }
-        }
-
-        return false
-    }
+    fun isSongDownloaded(context: Context, song: SongItem): Boolean =
+        song.videoId.isNullOrBlank() || getDownloadedSongUri(context, song) != null
 
     suspend fun filterMissingSongsAsync(context: Context, songs: List<SongItem>): List<SongItem> =
         withContext(Dispatchers.IO) {
             songs.filter { !isSongDownloaded(context, it) }
         }
 
-    fun getDownloadedSongUri(context: Context, song: SongItem): Uri? {
-        if (song.videoId.isNullOrEmpty()) return null
-        
-        val cleanTitleStr = cleanTitle(song.title)
-        val cleanArtistStr = cleanArtist(song.artist)
-        
-        val fileNames = listOf(
-            "$cleanTitleStr - $cleanArtistStr.m4a",
-            "$cleanTitleStr - $cleanArtistStr.opus",
-            "$cleanTitleStr - $cleanArtistStr.mp3",
-            "$cleanTitleStr - $cleanArtistStr.flac"
-        )
+    private data class Download(
+        val uri: Uri,
+        val path: String,
+        val size: Long,
+        val id: Long = path.hashCode().toLong(),
+        val title: String? = null,
+        val artist: String? = null,
+        val album: String? = null,
+        val albumId: Long = 0L,
+        val duration: Long = 0L,
+        val dateAdded: Long = 0L
+    ) {
+        fun asSong(): SongItem {
+            val stem = DownloadFiles.withoutSuffix(File(path).name)
+            return SongItem(
+                id = id,
+                rawTitle = title?.takeIf { it.isNotBlank() } ?: stem.substringBefore(" - "),
+                rawArtist = artist?.takeUnless { it.isBlank() || it == "<unknown>" } ?: stem.substringAfter(" - ", "Unknown Artist"),
+                albumId = albumId,
+                path = path,
+                duration = duration,
+                dateAdded = dateAdded
+            ).also {
+                it.contentUri = uri
+                it.videoId = if (uri.scheme == "file") "downloaded_local_$id" else "downloaded_$id"
+                it.thumbnailUrl = uri.toString()
+                it.albumName = album.orEmpty()
+            }
+        }
+    }
 
-        for (fileName in fileNames) {
-            val cleanName = fileName.replace(Regex("[^a-zA-Z0-9._\\s()\\[\\]-]"), "_")
-
-            // 1. Query MediaStore Audio first for content:// URI
-            val projection = arrayOf(MediaStore.Audio.Media._ID)
-            val selection = "${MediaStore.Audio.Media.DISPLAY_NAME} = ?"
-            val selectionArgs = arrayOf(cleanName)
-            
+    // Query only the app's music and download folders. MediaStore can index one file in both collections.
+    @Suppress("DEPRECATION")
+    private fun downloads(context: Context, track: DownloadFiles.Track? = null, selected: Uri? = null): List<Download> {
+        val root = Environment.getExternalStorageDirectory()
+        val indexed = linkedMapOf<String, Download>()
+        val modern = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        var queried = false
+        val audio = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val collections = if (modern) listOf(audio, MediaStore.Downloads.EXTERNAL_CONTENT_URI) else listOf(audio)
+        val pathColumn = if (modern) MediaStore.MediaColumns.RELATIVE_PATH else MediaStore.MediaColumns.DATA
+        val nameColumn = MediaStore.MediaColumns.DISPLAY_NAME
+        val args = DownloadFiles.folders.map { if (modern) "$it/%" else "${File(root, it).absolutePath}/%" }.toMutableList()
+        val selection = buildString {
+            append(args.joinToString(" OR ", "(", ")") { "$pathColumn LIKE ?" })
+            append(" AND ${MediaStore.MediaColumns.SIZE} > 0")
+            if (modern) append(" AND ${MediaStore.MediaColumns.IS_PENDING} = 0")
+            if (track != null) {
+                append(" AND ($nameColumn IN (${track.legacyNames.joinToString { "?" }})")
+                args.addAll(track.legacyNames)
+                if (track.id != null) {
+                    append(" OR $nameColumn LIKE ?")
+                    args.add("% [${track.id}]%")
+                }
+                append(")")
+            }
+        }
+        for (collection in collections) {
+            if (selected != null && !selected.toString().startsWith("$collection/")) continue
+            val projection = buildList {
+                add(MediaStore.MediaColumns._ID)
+                add(nameColumn)
+                add(MediaStore.MediaColumns.SIZE)
+                add(MediaStore.MediaColumns.DATA)
+                add(MediaStore.MediaColumns.DATE_ADDED)
+                if (modern) add(pathColumn)
+                if (collection == audio) {
+                    add(MediaStore.Audio.Media.TITLE)
+                    add(MediaStore.Audio.Media.ARTIST)
+                    add(MediaStore.Audio.Media.ALBUM)
+                    add(MediaStore.Audio.Media.ALBUM_ID)
+                    add(MediaStore.Audio.Media.DURATION)
+                }
+            }
             try {
                 context.contentResolver.query(
-                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                    projection,
-                    selection,
-                    selectionArgs,
-                    null
+                    selected ?: collection, projection.toTypedArray(), selection, args.toTypedArray(),
+                    "${MediaStore.MediaColumns.DATE_ADDED} DESC"
                 )?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val idIndex = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-                        val id = cursor.getLong(idIndex)
-                        return ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+                    fun text(column: String) = cursor.getColumnIndex(column).takeIf { it >= 0 }?.let(cursor::getString)
+                    fun number(column: String) = cursor.getColumnIndex(column).takeIf { it >= 0 }?.let(cursor::getLong) ?: 0L
+                    queried = true
+                    while (cursor.moveToNext()) {
+                        val name = text(nameColumn) ?: continue
+                        if (!DownloadFiles.isAudio(name) || track?.matches(name) == false) continue
+                        val relative = if (modern) text(pathColumn)?.takeIf(DownloadFiles::isFolder) ?: continue else null
+                        val path = text(MediaStore.MediaColumns.DATA)?.takeIf { it.isNotBlank() }
+                            ?: relative?.let { File(File(root, it), name).absolutePath } ?: continue
+                        if (!modern && !DownloadFiles.managedFile(root, File(path))) continue
+                        val id = number(MediaStore.MediaColumns._ID)
+                        val uri = ContentUris.withAppendedId(collection, id)
+                        if (selected != null && selected != uri) continue
+                        indexed.putIfAbsent(path, Download(
+                            uri, path, number(MediaStore.MediaColumns.SIZE), id,
+                            text(MediaStore.Audio.Media.TITLE), text(MediaStore.Audio.Media.ARTIST),
+                            text(MediaStore.Audio.Media.ALBUM), number(MediaStore.Audio.Media.ALBUM_ID),
+                            number(MediaStore.Audio.Media.DURATION), number(MediaStore.MediaColumns.DATE_ADDED) * 1000L
+                        ))
                     }
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error resolving downloaded song Audio URI", e)
+            } catch (error: Exception) {
+                Log.w(TAG, "Cannot query $collection for downloaded audio", error)
             }
+            if (selected != null) break
+            if (track?.id != null && indexed.values.any { DownloadFiles.videoId(File(it.path).name) == track.id }) break
+        }
+        if (selected == null && track == null) {
+            for (file in DownloadFiles.files(root)) {
+                indexed.putIfAbsent(file.absolutePath, file.asDownload())
+            }
+        } else if (selected == null && track != null && indexed.isEmpty()) {
+            // Avoid scanning every playlist during streaming. A successful MediaStore query covers
+            // scoped storage. On older devices the media scanner may not have indexed the file yet.
+            if (!modern || !queried) DownloadFiles.find(root, track)?.let { return listOf(it.asDownload()) }
+        }
+        return if (track?.id == null) indexed.values.toList() else indexed.values.sortedByDescending {
+            DownloadFiles.videoId(File(it.path).name) == track.id
+        }
+    }
 
-            // 2. Query MediaStore Downloads (Android 10+)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+    private fun File.asDownload() = Download(Uri.fromFile(this), absolutePath, length(), dateAdded = lastModified())
+
+    fun getDownloadedSongUri(context: Context, song: SongItem): Uri? {
+        val videoId = song.videoId?.takeIf { it.isNotBlank() } ?: return null
+        if (videoId == "downloaded_${song.id}" || videoId == "downloaded_local_${song.id}") {
+            // Only the selected file may be removed, even if another playlist has the same display name.
+            val uri = song.contentUri
+            return if (uri.scheme == "file") {
+                val file = File(uri.path ?: return null)
+                uri.takeIf { DownloadFiles.managedFile(Environment.getExternalStorageDirectory(), file) && file.isFile }
+            } else {
+                downloads(context, selected = uri).firstOrNull { it.path == song.path }?.uri
+            }
+        }
+        val track = DownloadFiles.Track(cleanTitle(song.title), cleanArtist(song.artist), videoId)
+        val saved = context.getSharedPreferences(DOWNLOAD_PREFS, Context.MODE_PRIVATE)
+        if (!videoId.startsWith("__")) {
+            val uri = saved.getString(videoId, null)?.let(Uri::parse)
+            if (uri != null && uri.scheme == "file") {
+                val file = uri.path?.let(::File)
+                if (file != null && track.matches(file.name) && file.isFile && file.length() > 0 &&
+                    DownloadFiles.managedFile(Environment.getExternalStorageDirectory(), file)
+                ) return uri
+            }
+            if (uri != null && uri.scheme == "content") {
                 try {
-                    context.contentResolver.query(
-                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                        projection,
-                        selection,
-                        selectionArgs,
-                        null
-                    )?.use { cursor ->
-                        if (cursor.moveToFirst()) {
-                            val idIndex = cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID)
-                            val id = cursor.getLong(idIndex)
-                            return ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
+                    if (android.provider.DocumentsContract.isDocumentUri(context, uri)) {
+                        val columns = arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE)
+                        context.contentResolver.query(uri, columns, null, null, null)?.use { cursor ->
+                            if (cursor.moveToFirst() && cursor.getLong(1) > 0 && track.matches(cursor.getString(0).orEmpty())) return uri
                         }
+                    } else {
+                        downloads(context, track, uri).firstOrNull()?.let { return it.uri }
                     }
-                } catch (e: Exception) {
-                    Log.e(TAG, "Error resolving downloaded song Downloads URI", e)
-                }
-            }
-
-            // 3. Fallback to file:// URI if physical file exists on disk
-            val songsDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SpatialFlow/Songs")
-            val downloadsDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SpatialFlow")
-            val musicSongsDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "SpatialFlow/Songs")
-            val fileInSongs = File(songsDir, cleanName)
-            val fileInDownloads = File(downloadsDir, cleanName)
-            val fileInMusicSongs = File(musicSongsDir, cleanName)
-
-            if (fileInSongs.exists()) return Uri.fromFile(fileInSongs)
-            if (fileInDownloads.exists()) return Uri.fromFile(fileInDownloads)
-            if (fileInMusicSongs.exists()) return Uri.fromFile(fileInMusicSongs)
-        }
-        return null
-    }
-
-    fun getDownloadedSongsCount(context: Context): Int {
-        return getAllDownloadedSongs(context).size
-    }
-
-    fun getDownloadedStorageBytes(context: Context): Long {
-        var total = 0L
-        val projection = arrayOf(MediaStore.Audio.Media.SIZE)
-        val selection = "(${MediaStore.Audio.Media.DATA} LIKE ? OR ${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ?) AND (${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ? OR ${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ? OR ${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ? OR ${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ?)"
-        val selectionArgs = arrayOf("%SpatialFlow%", "%SpatialFlow%", "%.m4a", "%.opus", "%.mp3", "%.flac")
-        try {
-            context.contentResolver.query(
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                projection,
-                selection,
-                selectionArgs,
-                null
-            )?.use { cursor ->
-                val sizeIdx = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
-                while (cursor.moveToNext()) {
-                    if (sizeIdx != -1) {
-                        total += cursor.getLong(sizeIdx)
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error calculating downloaded storage bytes", e)
-        }
-        return total
-    }
-
-    fun getAllDownloadedSongs(context: Context): List<SongItem> {
-        try {
-            context.contentResolver.delete(
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                "${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ? OR ${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ? OR ${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ?",
-                arrayOf("%.lrc", "%.ttml", "%.txt")
-            )
-        } catch (_: Exception) {}
-
-        val list = mutableListOf<SongItem>()
-        val seenPathsAndNames = mutableSetOf<String>()
-
-        val projection = arrayOf(
-            MediaStore.Audio.Media._ID,
-            MediaStore.Audio.Media.TITLE,
-            MediaStore.Audio.Media.ARTIST,
-            MediaStore.Audio.Media.ALBUM,
-            MediaStore.Audio.Media.ALBUM_ID,
-            MediaStore.Audio.Media.DURATION,
-            MediaStore.Audio.Media.DATA,
-            MediaStore.Audio.Media.DISPLAY_NAME
-        )
-        val selection = "(${MediaStore.Audio.Media.DATA} LIKE ? OR ${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ?) AND (${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ? OR ${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ? OR ${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ? OR ${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ?)"
-        val selectionArgs = arrayOf("%SpatialFlow%", "%SpatialFlow%", "%.m4a", "%.opus", "%.mp3", "%.flac")
-        try {
-            context.contentResolver.query(
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                projection,
-                selection,
-                selectionArgs,
-                "${MediaStore.Audio.Media.DATE_ADDED} DESC"
-            )?.use { cursor ->
-                val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-                val titleIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-                val artistIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
-                val albumIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
-                val albumIdIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
-                val durationIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-                val dataIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
-
-                while (cursor.moveToNext()) {
-                    val id = cursor.getLong(idIdx)
-                    val title = cursor.getString(titleIdx) ?: "Unknown Track"
-                    val artist = cursor.getString(artistIdx) ?: "<Unknown>"
-                    val album = cursor.getString(albumIdx) ?: ""
-                    val albumId = cursor.getLong(albumIdIdx)
-                    val duration = cursor.getLong(durationIdx)
-                    val dataPath = cursor.getString(dataIdx) ?: ""
-
-                    val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
-                    val songItem = SongItem(
-                        id = id,
-                        rawTitle = title,
-                        rawArtist = artist,
-                        albumId = albumId,
-                        path = dataPath,
-                        duration = duration,
-                        dateAdded = System.currentTimeMillis()
-                    ).apply {
-                        videoId = "downloaded_$id"
-                        contentUri = uri
-                        thumbnailUrl = uri.toString()
-                        albumName = album
-                    }
-                    seenPathsAndNames.add(dataPath)
-                    seenPathsAndNames.add(title)
-                    list.add(songItem)
-                }
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error querying downloaded songs", e)
-        }
-
-        // Also scan physical files in SpatialFlow folders to ensure any non-indexed song is shown!
-        val songsDirs = listOf(
-            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SpatialFlow/Songs"),
-            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SpatialFlow"),
-            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "SpatialFlow/Songs")
-        )
-
-        for (dir in songsDirs) {
-            if (dir.exists() && dir.isDirectory) {
-                dir.listFiles { _, name -> 
-                    name.endsWith(".m4a", ignoreCase = true) || 
-                    name.endsWith(".opus", ignoreCase = true) || 
-                    name.endsWith(".mp3", ignoreCase = true) ||
-                    name.endsWith(".flac", ignoreCase = true)
-                }?.forEach { file ->
-                    if (!seenPathsAndNames.contains(file.absolutePath)) {
-                        val nameWithoutExt = file.nameWithoutExtension
-                        var title = nameWithoutExt
-                        var artist = "Unknown Artist"
-                        if (nameWithoutExt.contains(" - ")) {
-                            val parts = nameWithoutExt.split(" - ".toRegex(), 2)
-                            title = parts[0].trim()
-                            artist = parts[1].trim()
-                        }
-                        val songId = file.absolutePath.hashCode().toLong()
-                        val songItem = SongItem(
-                            id = songId,
-                            rawTitle = title,
-                            rawArtist = artist,
-                            albumId = 0L,
-                            path = file.absolutePath,
-                            duration = 0L,
-                            dateAdded = file.lastModified()
-                        ).apply {
-                            videoId = "downloaded_local_$songId"
-                            contentUri = Uri.fromFile(file)
-                            thumbnailUrl = Uri.fromFile(file).toString()
-                        }
-                        seenPathsAndNames.add(file.absolutePath)
-                        list.add(songItem)
-                    }
+                } catch (error: Exception) {
+                    Log.d(TAG, "Saved download is no longer accessible", error)
                 }
             }
         }
-
-        return list
+        return downloads(context, track).firstOrNull()?.uri
     }
+
+    fun getDownloadedSongsCount(context: Context): Int = downloads(context).size
+
+    fun getDownloadedStorageBytes(context: Context): Long = downloads(context).sumOf { it.size }
+
+    fun getAllDownloadedSongs(context: Context): List<SongItem> =
+        downloads(context).sortedByDescending { it.dateAdded }.map { it.asSong() }
 
     fun deleteDownloadedSong(context: Context, song: SongItem): Boolean {
         return when (val res = deleteDownloadedSongWithResult(context, song)) {
@@ -1066,127 +973,45 @@ object SongDownloader {
     }
 
     fun deleteDownloadedSongWithResult(context: Context, song: SongItem): DeletionResult {
-        var deleted = false
-        val songUri = if (song.id > 0L) ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, song.id) else null
-        val targetUri = getDownloadedSongUri(context, song) ?: song.contentUri ?: songUri
-
-        // Strategy 1: Physical File + matching .lrc Deletion
-        if (!song.path.isNullOrEmpty()) {
-            try {
-                val file = File(song.path)
-                val lrc = File(file.parentFile, "${file.nameWithoutExtension}.lrc")
-                if (lrc.exists()) lrc.delete()
-                if (file.exists() && file.delete()) {
-                    deleted = true
-                }
-            } catch (e: Exception) {
-                Log.d(TAG, "Direct file delete skipped: ${e.message}")
-            }
-        }
-
-        val cleanTitleStr = cleanTitle(song.title)
-        val cleanArtistStr = cleanArtist(song.artist)
-        val fileNames = listOf(
-            "$cleanTitleStr - $cleanArtistStr.m4a",
-            "$cleanTitleStr - $cleanArtistStr.opus",
-            "$cleanTitleStr - $cleanArtistStr.mp3",
-            "$cleanTitleStr - $cleanArtistStr.flac"
-        )
-        val songsDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SpatialFlow/Songs")
-        val downloadsDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SpatialFlow")
-        val musicSongsDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "SpatialFlow/Songs")
-        for (fileName in fileNames) {
-            val cleanName = fileName.replace(Regex("[^a-zA-Z0-9._\\s()\\[\\]-]"), "_")
-            listOf(File(songsDir, cleanName), File(downloadsDir, cleanName), File(musicSongsDir, cleanName)).forEach { f ->
-                val lrc = File(f.parentFile, "${f.nameWithoutExtension}.lrc")
-                if (lrc.exists()) runCatching { lrc.delete() }
-                if (f.exists() && f.delete()) {
-                    deleted = true
-                }
-            }
-        }
-
-        // Strategy 2: MediaStore Deletion by Uri (only for content:// scheme)
-        if (targetUri != null) {
-            if (targetUri.scheme == "content") {
-                try {
-                    if (context.contentResolver.delete(targetUri, null, null) > 0) {
-                        deleted = true
-                    }
-                } catch (e: SecurityException) {
-                    if (!deleted) {
-                        Log.w(TAG, "SecurityException while deleting $targetUri, returning permission request", e)
-                        buildDeletionIntentSender(context, listOf(targetUri), e)?.let {
-                            return DeletionResult.NeedsPermission(it)
-                        }
+        val uri = getDownloadedSongUri(context, song) ?: return DeletionResult.Failed
+        try {
+            when (uri.scheme) {
+                "content" -> {
+                    if (android.provider.DocumentsContract.isDocumentUri(context, uri)) {
+                        if (!android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri)) return DeletionResult.Failed
+                    } else if (context.contentResolver.delete(uri, null, null) == 0) {
                         return DeletionResult.Failed
-                    } else {
-                        Log.d(TAG, "MediaProvider delete restricted, but physical file was already deleted: ${e.message}")
                     }
-                } catch (e: Exception) {
-                    Log.e(TAG, "ContentResolver delete failed for $targetUri", e)
                 }
-            } else if (targetUri.scheme == "file") {
-                try {
-                    val f = File(targetUri.path ?: "")
-                    if (f.exists() && f.delete()) {
-                        deleted = true
+                "file" -> {
+                    val file = File(uri.path ?: return DeletionResult.Failed)
+                    if (!DownloadFiles.managedFile(Environment.getExternalStorageDirectory(), file) || !file.delete()) {
+                        return DeletionResult.Failed
                     }
-                } catch (e: Exception) {
-                    Log.e(TAG, "Direct file delete failed for $targetUri", e)
+                    AudioFileManager.scanDeletedFile(context, file)
                 }
+                else -> return DeletionResult.Failed
             }
-        }
-
-        // Strategy 3: MediaStore Deletion by DISPLAY_NAME
-        for (fileName in fileNames) {
-            val cleanName = fileName.replace(Regex("[^a-zA-Z0-9._\\s()\\[\\]-]"), "_")
-            try {
-                val count = context.contentResolver.delete(
-                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                    "${MediaStore.Audio.Media.DISPLAY_NAME} = ?",
-                    arrayOf(cleanName)
-                )
-                if (count > 0) deleted = true
-            } catch (_: Exception) {}
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                try {
-                    val count = context.contentResolver.delete(
-                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                        "${MediaStore.Downloads.DISPLAY_NAME} = ?",
-                        arrayOf(cleanName)
-                    )
-                    if (count > 0) deleted = true
-                } catch (_: Exception) {}
-            }
-        }
-
-        if (!deleted && targetUri != null && targetUri.scheme == "content") {
-            buildDeletionIntentSender(context, listOf(targetUri))?.let {
-                return DeletionResult.NeedsPermission(it)
-            }
+        } catch (error: SecurityException) {
+            buildDeletionIntentSender(context, listOf(uri), error)?.let { return DeletionResult.NeedsPermission(it) }
+            return DeletionResult.Failed
+        } catch (error: Exception) {
+            Log.e(TAG, "Failed to delete downloaded track", error)
             return DeletionResult.Failed
         }
-
-        if (deleted) {
-            if (!song.path.isNullOrEmpty()) {
-                AudioFileManager.scanDeletedFile(context, File(song.path))
-            }
-            downloadEvents.tryEmit(DownloadEvent.Deleted(song))
-            com.codetrio.spatialflow.ui.SnackbarController.showMessage("Deleted: ${song.title}")
-            return DeletionResult.Deleted
+        val saved = context.getSharedPreferences(DOWNLOAD_PREFS, Context.MODE_PRIVATE)
+        song.videoId?.takeUnless { it.startsWith("__") }?.let { id ->
+            if (saved.getString(id, null) == uri.toString()) saved.edit().remove(id).apply()
         }
-        return DeletionResult.Failed
+        downloadEvents.tryEmit(DownloadEvent.Deleted(song))
+        com.codetrio.spatialflow.ui.SnackbarController.showMessage("Deleted: ${song.title}")
+        return DeletionResult.Deleted
     }
 
     fun createBatchDeleteIntentSender(context: Context, songs: List<SongItem>): android.content.IntentSender? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || songs.isEmpty()) return null
-        val uris = songs.mapNotNull {
-            getDownloadedSongUri(context, it)
-                ?: it.contentUri
-                ?: if (it.id > 0L) ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, it.id) else null
-        }.filter { it.scheme == "content" }.distinct()
+        val uris = songs.mapNotNull { getDownloadedSongUri(context, it) }
+            .filter { it.scheme == "content" && it.authority == MediaStore.AUTHORITY }.distinct()
         return buildDeletionIntentSender(context, uris)
     }
 
@@ -1301,7 +1126,7 @@ object SongDownloader {
             return
         }
         val cleanPlaylistName = playlistTitle.replace(Regex("[^a-zA-Z0-9._\\s-]"), "_").trim()
-        val subFolder = "SpatialFlow/Playlists/$cleanPlaylistName"
+        val subFolder = "Lumen/Playlists/$cleanPlaylistName"
         com.codetrio.spatialflow.ui.SnackbarController.showMessage("Starting batch download: ${songs.size} songs from '$playlistTitle' ($format)")
         
         scope.launch {
