@@ -113,15 +113,9 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
         com.codetrio.spatialflow.data.innertube.YtmRegionManager.init(this)
         com.codetrio.spatialflow.data.sourcepool.adaptive.AdaptiveEndpointRegistry.init(this)
         com.codetrio.spatialflow.data.sourcepool.SourcePoolAccountManager.init(this)
-        com.codetrio.spatialflow.data.muzo.MuzoAccountManager.init(this)
 
         // Offload blocking disk/dictionary/WorkManager startup tasks off the main thread
         applicationScope.launch {
-            runCatching {
-                com.codetrio.spatialflow.data.muzocloud.MuzoCloudClient.init(this@SpatialFlowApplication)
-                com.codetrio.spatialflow.data.muzocloud.MuzoChatNotificationManager.start(this@SpatialFlowApplication)
-                com.codetrio.spatialflow.data.muzocloud.MuzoRealtimeClient.connectIfAuthenticated()
-            }
             runCatching { com.codetrio.spatialflow.util.SongDownloader.cancelOrphanedNotifications(this@SpatialFlowApplication) }
             runCatching { CanvasArtworkPlaybackCache.init(this@SpatialFlowApplication) }
             runCatching { com.codetrio.spatialflow.data.lyrics.JapaneseLanguagePackManager.initialize(this@SpatialFlowApplication) }

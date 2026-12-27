@@ -78,7 +78,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -1714,18 +1713,6 @@ class PlayerSharedViewModel @Inject constructor(
         initFavorites(appContext)
         loadLastPlaybackState()
         appSettings.registerOnSharedPreferenceChangeListener(appSettingsPrefListener)
-        viewModelScope.launch(Dispatchers.Main) {
-            combine(
-                com.codetrio.spatialflow.data.muzo.MuzoAccountManager.canvasEnabled,
-                com.codetrio.spatialflow.data.muzo.MuzoAccountManager.apiKey
-            ) { enabled, key -> enabled to key }
-                .distinctUntilChanged()
-                .drop(1)
-                .collect {
-                    refreshCanvasArtwork()
-                }
-        }
-
         viewModelScope.launch(Dispatchers.IO) {
             currentSong
                 .distinctUntilChangedBy { it?.id }
@@ -3215,9 +3202,6 @@ class PlayerSharedViewModel @Inject constructor(
             newList.add(song)
             _songList.value = newList
             audioService?.refreshNativeQueue()
-            song.videoId?.takeIf { it.isNotBlank() }?.let {
-                com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.enqueueCatalogTracks(listOf(it))
-            }
         }
     }
 
@@ -3233,9 +3217,6 @@ class PlayerSharedViewModel @Inject constructor(
         _currentSongIndex.value = findSongIndexById(_currentSong.value?.id ?: -1)
         audioService?.setServicePlaylist(newList, _currentSongIndex.value, currentQueue)
         audioService?.refreshNativeQueue()
-        song.videoId?.takeIf { it.isNotBlank() }?.let {
-            com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.enqueueCatalogTracks(listOf(it))
-        }
     }
 
     fun addSongsToQueueEnd(songs: List<SongItem>) {
@@ -3248,10 +3229,6 @@ class PlayerSharedViewModel @Inject constructor(
         }
         _songList.value = newList
         audioService?.refreshNativeQueue()
-        val vids = songs.mapNotNull { it.videoId?.takeIf { id -> id.isNotBlank() } }
-        if (vids.isNotEmpty()) {
-            com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.enqueueCatalogTracks(vids)
-        }
     }
 
     fun addSongsToQueueNext(songs: List<SongItem>) {
@@ -3269,10 +3246,6 @@ class PlayerSharedViewModel @Inject constructor(
         _songList.value = newList
         _currentSongIndex.value = findSongIndexById(_currentSong.value?.id ?: -1)
         audioService?.setServicePlaylist(newList, _currentSongIndex.value, currentQueue)
-        val vids = songs.mapNotNull { it.videoId?.takeIf { id -> id.isNotBlank() } }
-        if (vids.isNotEmpty()) {
-            com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.enqueueCatalogTracks(vids)
-        }
         audioService?.refreshNativeQueue()
     }
 
@@ -3394,10 +3367,6 @@ class PlayerSharedViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val status = queue.getInitialStatus()
-                val queueVids = status.items.mapNotNull { it.videoId?.takeIf { id -> id.isNotBlank() } }
-                if (queueVids.isNotEmpty()) {
-                    com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.enqueueCatalogTracks(queueVids)
-                }
                 withContext(Dispatchers.Main) {
                     val prevPlayingId = _currentSong.value?.id
                     if (!_isAutoplayEnabled.value && queue is com.codetrio.spatialflow.player.queue.YouTubeQueue) {

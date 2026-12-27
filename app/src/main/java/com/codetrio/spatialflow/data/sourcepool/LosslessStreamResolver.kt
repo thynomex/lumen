@@ -44,7 +44,7 @@ data class LosslessStreamResult(
 
 /**
  * Multi-source resolver that acquires direct FLAC / Hi-Fi audio streams
- * across Muzo Data API, Monochrome, Qobuz Source Pool, Tidal, Deezer, and JioSaavn.
+ * across Monochrome, Qobuz Source Pool, Tidal, Deezer, and JioSaavn.
  *
  * Includes in-memory caching, metadata sanitization, duration validation,
  * and strict timeout boundaries to guarantee zero playback stalling.
@@ -182,9 +182,6 @@ object LosslessStreamResolver {
      * Prevents delaying standard YouTube/InnerTube playback by 3.5s when all pool accounts are 429'd or offline.
      */
     fun isLosslessPoolHealthy(context: android.content.Context?): Boolean {
-        // Muzo Data API operates under user-provided developer keys independent of leased accounts
-        if (com.codetrio.spatialflow.data.muzo.MuzoAccountManager.hasKey()) return true
-
         // Monochrome is a direct lossless resolver independent of leased accounts
         if (MonochromeStreamProvider.isConfigured(context)) return true
 
@@ -267,23 +264,21 @@ object LosslessStreamResolver {
     }
 
     private enum class ProbeResult { LIVE, DEAD, TIMEOUT }
-    private data class ProbeOutcome(val status: ProbeResult, val ttfbMs: Long = 0L)
 
     /**
      * Fast range probe (bytes=0-100) verifying the audio URL is alive and does not return HTTP 404, 403, 5xx or HTML error pages.
-     * Distinguishes definitive DEAD responses from transient TIMEOUTs and measures response TTFB for mirror selection.
+     * Distinguishes definitive DEAD responses from transient TIMEOUTs.
      */
-    private fun probeStreamUrlLiveWithTiming(url: String): ProbeOutcome {
-        if (failedUrls.contains(url)) return ProbeOutcome(ProbeResult.DEAD)
+    private fun probeStreamUrlLive(url: String): ProbeResult {
+        if (failedUrls.contains(url)) return ProbeResult.DEAD
         if (url.contains("range=")) {
             Log.w(TAG, "Liveness probe rejected preview range stream URL: ${sanitizeUrl(url)}")
-            return ProbeOutcome(ProbeResult.DEAD)
+            return ProbeResult.DEAD
         }
         // Fast-path: Custom pseudo-schemes handled by internal data sources
         if (url.startsWith("deezer://") || url.startsWith("tidal-dash://")) {
-            return ProbeOutcome(ProbeResult.LIVE, 0L)
+            return ProbeResult.LIVE
         }
-        val t0 = System.nanoTime()
         return try {
             val probeClient = httpClient.newBuilder()
                 .dns(com.codetrio.spatialflow.data.network.FastFallbackDns)
@@ -291,43 +286,30 @@ object LosslessStreamResolver {
                 .readTimeout(2000, TimeUnit.MILLISECONDS)
                 .callTimeout(2500, TimeUnit.MILLISECONDS)
                 .build()
-            val reqBuilder = Request.Builder()
+            val request = Request.Builder()
                 .url(url)
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
                 .header("Range", "bytes=0-100")
                 .get()
-
-            val isMuzoHost = com.codetrio.spatialflow.data.muzo.MuzoAccountManager.isMuzoMediaUrl(url)
-            if (isMuzoHost) {
-                val muzoKey = com.codetrio.spatialflow.data.muzo.MuzoAccountManager.getApiKey()
-                if (muzoKey.isNotBlank()) {
-                    reqBuilder.header("Authorization", "Bearer $muzoKey")
-                    reqBuilder.header("X-API-Key", muzoKey)
-                }
-            }
-            val request = reqBuilder.build()
+                .build()
 
             probeClient.newCall(request).execute().use { response ->
-                val ttfbMs = (System.nanoTime() - t0) / 1_000_000L
                 if (response.code in 200..299 || response.code in 300..399) {
                     val contentType = response.header("Content-Type")?.lowercase(Locale.ROOT).orEmpty()
                     if (contentType.contains("text/html") || contentType.contains("application/json") || contentType.contains("text/plain")) {
                         Log.w(TAG, "Liveness probe rejected non-audio Content-Type ($contentType) for ${sanitizeUrl(url)}")
-                        return@use ProbeOutcome(ProbeResult.DEAD, ttfbMs)
+                        return@use ProbeResult.DEAD
                     }
-                    return@use ProbeOutcome(ProbeResult.LIVE, ttfbMs)
+                    return@use ProbeResult.LIVE
                 }
                 Log.w(TAG, "Liveness probe failed with HTTP ${response.code} for ${sanitizeUrl(url)}")
-                ProbeOutcome(ProbeResult.DEAD, ttfbMs)
+                ProbeResult.DEAD
             }
         } catch (e: Exception) {
-            val ttfbMs = (System.nanoTime() - t0) / 1_000_000L
             Log.w(TAG, "Liveness probe timeout/error for ${sanitizeUrl(url)}: ${e.message}")
-            ProbeOutcome(ProbeResult.TIMEOUT, ttfbMs)
+            ProbeResult.TIMEOUT
         }
     }
-
-    private fun probeStreamUrlLive(url: String): ProbeResult = probeStreamUrlLiveWithTiming(url).status
 
     private fun verifyStreamUrlLive(url: String): Boolean = probeStreamUrlLive(url) == ProbeResult.LIVE
 
@@ -336,7 +318,7 @@ object LosslessStreamResolver {
 
     /**
      * Resolves a direct audio stream for the specified track across configured providers in priority order.
-     * Evaluates Muzo Data API, Monochrome, Deezer, Tidal, and Qobuz concurrently until a live stream is verified.
+     * Evaluates Monochrome, Deezer, Tidal, and Qobuz concurrently until a live stream is verified.
      */
     suspend fun resolveStream(
         videoId: String? = null,
@@ -380,8 +362,7 @@ object LosslessStreamResolver {
             orderedPipeline.filter { p ->
                 (p == LosslessProvider.DEEZER && hasDeezerPersonal) ||
                 (p == LosslessProvider.TIDAL && hasTidalPersonal) ||
-                p == LosslessProvider.MONOCHROME ||
-                p == LosslessProvider.MUZO
+                p == LosslessProvider.MONOCHROME
             }
         } else {
             orderedPipeline
@@ -424,11 +405,6 @@ object LosslessStreamResolver {
                         launch(Dispatchers.IO) {
                             try {
                                 val candidate = when (targetProvider) {
-                                    LosslessProvider.MUZO -> {
-                                        if (cleanVideoId.isNotBlank()) {
-                                            resolveMuzoDataStream(cleanVideoId)
-                                        } else null
-                                    }
                                     LosslessProvider.MONOCHROME -> {
                                         if (rawTitle.isNotBlank() && MonochromeStreamProvider.isConfigured(context)) {
                                             MonochromeStreamProvider.resolveStream(rawTitle, rawArtist, durationSeconds, preferHiRes, context)
@@ -578,111 +554,6 @@ object LosslessStreamResolver {
                 null
             }
         }
-    }
-
-    /**
-     * Resolves an authenticated 24-bit Lossless FLAC stream from the official Muzo Data API (https://data.kouzu.in).
-     * Bypasses community pool limits as Muzo streams operate under separate server quotas and are 100% unmetered on CDN.
-     */
-    private suspend fun resolveMuzoDataStream(videoId: String): LosslessStreamResult? {
-        val apiKey = com.codetrio.spatialflow.data.muzo.MuzoAccountManager.getApiKey()
-        if (apiKey.isBlank()) {
-            return null
-        }
-
-        val pref = com.codetrio.spatialflow.data.muzo.MuzoAccountManager.streamPref.value
-        val streamResponse = when (pref) {
-            com.codetrio.spatialflow.data.muzo.MuzoStreamPref.M4A_320K -> {
-                com.codetrio.spatialflow.data.muzo.MuzoApiClient.resolveAacStream(videoId, apiKey)
-            }
-            com.codetrio.spatialflow.data.muzo.MuzoStreamPref.LOSSLESS_FLAC -> {
-                com.codetrio.spatialflow.data.muzo.MuzoApiClient.resolveLosslessStream(videoId, apiKey)
-            }
-            com.codetrio.spatialflow.data.muzo.MuzoStreamPref.AUTO -> {
-                // Single combined call returns losslessUrl + m4aUrl + canvasUrl for 1 quota unit
-                com.codetrio.spatialflow.data.muzo.MuzoApiClient.resolveCombinedStream(videoId, apiKey)
-            }
-        }
-
-        if (streamResponse != null) {
-            val rawFlacCandidates = (streamResponse.losslessUrls + listOfNotNull(streamResponse.losslessUrl.takeIf { it.isNotBlank() }))
-                .distinct().filter { it.isNotBlank() && !isUrlBlacklisted(it) }
-            val rawM4aCandidates = (streamResponse.m4aUrls + listOfNotNull(streamResponse.m4aUrl.takeIf { it.isNotBlank() }))
-                .distinct().filter { it.isNotBlank() && !isUrlBlacklisted(it) }
-
-            val flacCandidates = sortCandidatesByHostHealth(rawFlacCandidates)
-            val m4aCandidates = sortCandidatesByHostHealth(rawM4aCandidates)
-
-            val wantM4aFirst = pref == com.codetrio.spatialflow.data.muzo.MuzoStreamPref.M4A_320K || flacCandidates.isEmpty()
-
-            // In AUTO mode, prefer healthy M4A_320K ahead of deprioritized (calm-bread) or throttled FLAC hosts.
-            val orderedAttempts: List<Pair<String, Boolean>> = when {
-                wantM4aFirst -> m4aCandidates.map { it to false }
-                pref == com.codetrio.spatialflow.data.muzo.MuzoStreamPref.AUTO -> {
-                    val healthyFlac = flacCandidates.filter { rankHostScore(it) == 0 }.map { it to true }
-                    val healthyM4a = m4aCandidates.filter { rankHostScore(it) == 0 }.map { it to false }
-                    val deprioritizedFlac = flacCandidates.filter { rankHostScore(it) == 1 }.map { it to true }
-                    val deprioritizedM4a = m4aCandidates.filter { rankHostScore(it) == 1 }.map { it to false }
-                    val throttledFlac = flacCandidates.filter { rankHostScore(it) >= 2 }.map { it to true }
-                    val throttledM4a = m4aCandidates.filter { rankHostScore(it) >= 2 }.map { it to false }
-                    healthyFlac + healthyM4a + deprioritizedFlac + deprioritizedM4a + throttledFlac + throttledM4a
-                }
-                else -> flacCandidates.map { it to true }
-            }
-
-            var bestSlowCandidate: Triple<String, Boolean, Long>? = null
-            for ((index, attempt) in orderedAttempts.withIndex()) {
-                val (url, isFlac) = attempt
-                val outcome = probeStreamUrlLiveWithTiming(url)
-                when (outcome.status) {
-                    ProbeResult.LIVE -> {
-                        val hasFasterTierPeer = index < orderedAttempts.lastIndex &&
-                            rankHostScore(orderedAttempts[index + 1].first) <= rankHostScore(url) &&
-                            orderedAttempts[index + 1].second == isFlac
-                        if (outcome.ttfbMs <= 1200L || !hasFasterTierPeer) {
-                            val chosen = if (bestSlowCandidate != null && bestSlowCandidate.third < outcome.ttfbMs && bestSlowCandidate.second == isFlac) {
-                                bestSlowCandidate.first to bestSlowCandidate.second
-                            } else {
-                                url to isFlac
-                            }
-                            val tag = if (chosen.second) "FLAC • Lossless" else "AAC • 320 kbps (Direct)"
-                            ConsoleLogger.stream("⚡ Muzo Data API stream acquired for $videoId via CDN [$tag]")
-                            return LosslessStreamResult(
-                                url = chosen.first,
-                                formatTag = tag,
-                                trackId = videoId,
-                                bitDepth = 16,
-                                sampleRateHz = 44100,
-                                providerName = "Muzo Data",
-                                isCommunityPool = false
-                            )
-                        } else if (bestSlowCandidate == null || outcome.ttfbMs < bestSlowCandidate.third) {
-                            bestSlowCandidate = Triple(url, isFlac, outcome.ttfbMs)
-                        }
-                    }
-                    ProbeResult.DEAD -> {
-                        markUrlFailed(url)
-                    }
-                    ProbeResult.TIMEOUT -> {
-                        // Do not blacklist transient timeouts; continue to next mirror
-                    }
-                }
-            }
-            if (bestSlowCandidate != null) {
-                val tag = if (bestSlowCandidate.second) "FLAC • Lossless" else "AAC • 320 kbps (Direct)"
-                ConsoleLogger.stream("⚡ Muzo Data API stream acquired for $videoId via CDN [$tag] (${bestSlowCandidate.third}ms TTFB)")
-                return LosslessStreamResult(
-                    url = bestSlowCandidate.first,
-                    formatTag = tag,
-                    trackId = videoId,
-                    bitDepth = 16,
-                    sampleRateHz = 44100,
-                    providerName = "Muzo Data",
-                    isCommunityPool = false
-                )
-            }
-        }
-        return null
     }
 
     private suspend fun resolveQobuzStream(
@@ -1287,13 +1158,6 @@ object LosslessStreamResolver {
     ): String {
         val identifier = if (videoId.isNotBlank()) "vid:$videoId" else "${normalize(artist)}:${normalize(title)}"
         return "$identifier:$pipelineKey:${if (preferHiRes) "hires" else "std"}"
-    }
-
-    /**
-     * Pre-warms the Muzo Data API catalog queue with YouTube video IDs.
-     */
-    fun enqueueCatalogTracks(videoIds: List<String>) {
-        com.codetrio.spatialflow.data.muzo.MuzoApiClient.addTracksToCatalog(videoIds)
     }
 
     fun clearCache() {

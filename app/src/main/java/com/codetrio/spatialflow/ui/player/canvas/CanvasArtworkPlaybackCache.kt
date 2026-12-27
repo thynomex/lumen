@@ -65,9 +65,6 @@ object CanvasArtworkPlaybackCache {
                 val reqBuilder = request.newBuilder()
                     .header("User-Agent", CANVAS_DOWNLOAD_UA)
                     .header("Connection", "keep-alive")
-                com.codetrio.spatialflow.data.muzo.MuzoAccountManager
-                    .resolveMediaRequestHeaders(request.url.toString())
-                    .forEach { (k, v) -> reqBuilder.header(k, v) }
                 chain.proceed(reqBuilder.build())
             }
             .build()

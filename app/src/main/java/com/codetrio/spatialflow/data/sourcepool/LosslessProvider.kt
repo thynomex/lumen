@@ -13,13 +13,6 @@ enum class LosslessProvider(
     val qualityTag: String,
     @DrawableRes val logoDrawableRes: Int
 ) {
-    MUZO(
-        id = "muzo",
-        displayName = "Muzo Data API",
-        description = "24-bit Studio FLAC & Canvas via official Muzo Data API",
-        qualityTag = "24-bit / 48kHz FLAC",
-        logoDrawableRes = R.drawable.ic_lossless
-    ),
     MONOCHROME(
         id = "monochrome",
         displayName = "Monochrome",
@@ -64,19 +57,25 @@ enum class LosslessProvider(
     );
 
     companion object {
-        fun fromId(id: String?): LosslessProvider {
-            return when (id?.trim()?.lowercase()) {
-                "muzo", "data.kouzu.in", "muzo_data" -> MUZO
+        private fun fromId(id: String): LosslessProvider? {
+            return when (id.trim().lowercase()) {
                 "monochrome", "mono", "monochrome.tf" -> MONOCHROME
                 "deezer" -> DEEZER
                 "tidal" -> TIDAL
                 "qobuz" -> QOBUZ
                 "saavn", "jiosaavn" -> SAAVN
                 "youtube", "ytm", "innertube" -> YOUTUBE
-                else -> MUZO
+                else -> null
             }
         }
 
-        val DEFAULT_PRIORITY_ORDER: List<LosslessProvider> = listOf(MUZO, MONOCHROME, QOBUZ, TIDAL, DEEZER, SAAVN)
+        val DEFAULT_PRIORITY_ORDER: List<LosslessProvider> =
+            listOf(MONOCHROME, QOBUZ, TIDAL, DEEZER, SAAVN)
+
+        // Older backups can contain providers that are no longer available.
+        internal fun priorityOrder(saved: String?, disabled: Set<String> = emptySet()): List<LosslessProvider> {
+            val known = saved.orEmpty().split(',').mapNotNull(::fromId)
+            return (known + DEFAULT_PRIORITY_ORDER).distinct().filterNot { it.id in disabled }
+        }
     }
 }

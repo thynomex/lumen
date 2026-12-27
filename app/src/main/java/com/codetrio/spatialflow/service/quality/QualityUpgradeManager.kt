@@ -17,7 +17,7 @@ import kotlin.math.abs
  *
  * Automatically conducts the "second look" for tracks that started on fast
  * lossy fallbacks (e.g. YouTube Opus/AAC 160kbps) while the listener is already
- * hearing audio. Searches for genuine Lossless FLAC / Hi-Res copies across Muzo Data API,
+ * hearing audio. Searches for genuine Lossless FLAC / Hi-Res copies across
  * Monochrome, Qobuz, Tidal, Deezer, and JioSaavn and prepares seamless hot-swapping into ExoPlayer.
  */
 object QualityUpgradeManager {

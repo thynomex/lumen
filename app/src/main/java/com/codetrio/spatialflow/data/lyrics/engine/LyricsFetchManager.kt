@@ -27,7 +27,6 @@ import com.codetrio.spatialflow.data.lyrics.providers.LrcRedProvider
 import com.codetrio.spatialflow.data.lyrics.providers.NetEaseProvider
 import com.codetrio.spatialflow.data.lyrics.providers.QQMusicProvider
 import com.codetrio.spatialflow.data.lyrics.providers.SimpMusicProvider
-import com.codetrio.spatialflow.data.lyrics.providers.KouzuLyricsProvider
 import com.codetrio.spatialflow.data.lyrics.providers.YouLyPlusProvider
 import com.codetrio.spatialflow.data.lyrics.providers.SyncLrcProvider
 import com.codetrio.spatialflow.data.lyrics.providers.YouTubeSubtitleProvider
@@ -597,8 +596,6 @@ class LyricsFetchManager private constructor(context: Context) {
             .create(BiniLyricsApi::class.java)
         providers.add(BiniLyricsProvider(biniLyricsApi))
 
-        // Kouzu MLC Lyrics (direct videoId & search word-by-word karaoke)
-        providers.add(KouzuLyricsProvider())
 
         // YouLyPlus (multi-mirror TTML / LRC Karaoke)
         providers.add(YouLyPlusProvider())

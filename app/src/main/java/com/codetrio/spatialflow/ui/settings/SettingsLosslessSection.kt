@@ -270,7 +270,6 @@ private fun LosslessProvidersSection(navController: NavController) {
             { LosslessAddonsRow(onClick = { navController.navigate(SettingsRoute.LosslessAddons.route) }) },
             { TidalAccountRow(onClick = { navController.navigate(SettingsRoute.TidalSettings.route) }) },
             { DeezerAccountRow(onClick = { navController.navigate(SettingsRoute.DeezerSettings.route) }) },
-            { MuzoAccountRow(onClick = { navController.navigate(SettingsRoute.MuzoSettings.route) }) },
             { TelegramLosslessRow(onClick = { navController.navigate(SettingsRoute.TelegramSettings.route) }) },
         ))
     }

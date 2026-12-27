@@ -27,7 +27,7 @@ import java.io.ByteArrayOutputStream
 
 /**
  * Fetches official looping Spotify Canvas MP4 videos using Spotify Canvaz service
- * (Protobuf-encoded EntityCanvazRequest) and the Kouzu MLC Canvas Mirror API.
+ * (Protobuf-encoded EntityCanvazRequest).
  */
 internal object SpotifyCanvasProvider {
 

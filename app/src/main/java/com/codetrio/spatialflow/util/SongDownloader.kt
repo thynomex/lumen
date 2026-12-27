@@ -334,15 +334,6 @@ object SongDownloader {
                         connectTimeout = 15000
                         readTimeout = 30000
                     }
-                    val urlHost = url.host ?: ""
-                    val urlPath = url.path ?: ""
-                    val isMuzoHost = com.codetrio.spatialflow.data.muzo.MuzoAccountManager.isMuzoMediaHost(urlHost, urlPath)
-                    if (isMuzoHost) {
-                        val key = com.codetrio.spatialflow.data.muzo.MuzoAccountManager.getApiKey()
-                        if (key.isNotBlank()) {
-                            connection.setRequestProperty("Authorization", "Bearer $key")
-                        }
-                    }
                     task.connection = connection
 
                     if (downloadedBytes > 0L) {

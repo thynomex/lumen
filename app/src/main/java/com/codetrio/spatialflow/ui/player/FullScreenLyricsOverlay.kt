@@ -687,8 +687,6 @@ private fun ProvidersListTab(
             "Musixmatch",
             "Unison",
             "BiniLyrics",
-            "Muzo",
-            "Kouzu",
             "YouLyPlus",
             "SyncLRC",
             "Paxsenix: Apple Music",
@@ -744,7 +742,6 @@ private fun ProvidersListTab(
                     provider == "EmbeddedID3" -> "Embedded ID3"
                     provider == "Unison" -> "Unison (Community)"
                     provider == "BiniLyrics" -> "BiniLyrics (TTML)"
-                    provider == "Kouzu" || provider == "Muzo" -> "Muzo (Karaoke)"
                     provider == "Better Lyrics Portato" -> "Portato (QQ)"
                     provider == "Musixmatch" -> "Musixmatch"
                     provider == "BetterLyrics" -> "Unified Lyrics"

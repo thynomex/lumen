@@ -208,9 +208,6 @@ object PlayerColorExtractor {
                     tempFile = java.io.File.createTempFile("canvas_probe_", ".mp4", context.cacheDir)
                     val conn = java.net.URL(videoUrl).openConnection() as java.net.HttpURLConnection
                     conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
-                    com.codetrio.spatialflow.data.muzo.MuzoAccountManager
-                        .resolveMediaRequestHeaders(videoUrl)
-                        .forEach { (k, v) -> conn.setRequestProperty(k, v) }
                     conn.connectTimeout = 8_000
                     conn.readTimeout = 8_000
                     if (conn.responseCode !in 200..299) {

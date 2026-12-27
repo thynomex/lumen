@@ -20,7 +20,6 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PersonOutline
 import androidx.compose.material3.*
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.codetrio.spatialflow.data.muzocloud.MuzoCloudClient
 import com.codetrio.spatialflow.ui.SettingsViewModel
 import androidx.compose.material.icons.filled.SwitchAccount
 import com.codetrio.spatialflow.ui.animation.LocalNavController
@@ -29,7 +28,6 @@ import com.codetrio.spatialflow.ui.components.LiquidGlassActionPill
 import com.codetrio.spatialflow.ui.components.LiquidGlassPillIconButton
 import com.codetrio.spatialflow.ui.components.rememberThrottledBackdrop
 import com.codetrio.spatialflow.ui.components.throttledLayerBackdrop
-import com.codetrio.spatialflow.ui.muzocloud.MuzoCloudViewModel
 import com.codetrio.spatialflow.ui.settings.AccountContentRegionRow
 import com.codetrio.spatialflow.ui.settings.AccountDiagnosticsDialog
 import com.codetrio.spatialflow.ui.settings.AccountSyncAndPrivacyGroup
@@ -153,10 +151,6 @@ fun AccountSettingsSection(
     val isYtLoggedIn = remember(userProfile) { AccountManager.isLoggedIn(context) }
     val ytAccountName = userProfile?.name ?: AccountManager.getAccountName(context)
 
-    LaunchedEffect(Unit) {
-        MuzoCloudClient.ensureInitialized(context)
-    }
-
     // Spotify State
     val spotifyAuthState by (spotifyViewModel?.authState?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(SpotifyAuthState.NOT_CONNECTED) })
     val spotifyAccountNameState by (spotifyViewModel?.accountName?.collectAsStateWithLifecycle() ?: remember { mutableStateOf("") })
@@ -176,7 +170,6 @@ fun AccountSettingsSection(
     }
     val lastFmViewModel: LastFmViewModel? = hostActivity?.let { viewModel(viewModelStoreOwner = it) }
     val settingsViewModel: SettingsViewModel? = hostActivity?.let { viewModel(viewModelStoreOwner = it) }
-    val muzoCloudViewModel: MuzoCloudViewModel? = hostActivity?.let { viewModel(viewModelStoreOwner = it) }
 
     val ytCookies by (settingsViewModel?.ytCookies?.collectAsStateWithLifecycle() ?: remember { mutableStateOf<String?>(null) })
     val dataSaver by (settingsViewModel?.dataSaver?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(false) })
@@ -340,7 +333,7 @@ fun AccountSettingsSection(
             }
         }
 
-        // Connected Accounts Section (shared across Settings, Muzo Cloud & Explore Account)
+        // Connected Accounts Section (shared across Settings & Explore Account)
         item(key = "connected-accounts", contentType = "connected_accounts") {
             Column {
                 Text(
@@ -470,7 +463,6 @@ fun AccountSettingsSection(
                     pauseHistory = pauseHistory,
                     onPauseHistoryToggle = { settingsViewModel?.setPauseHistory(it) },
                     accountViewModel = viewModel,
-                    muzoCloudViewModel = muzoCloudViewModel,
                     onOpenLiveStatus = { showLiveBottomSheet = true },
                     onOpenDiagnostics = { showDiagnosticsDialog = true }
                 )

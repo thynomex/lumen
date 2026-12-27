@@ -120,38 +120,7 @@ object ProviderHealthChecker {
             )
         }
 
-        // 2. Muzo Group
-        list.add(
-            ProviderEndpoint(
-                id = "muzo_data",
-                providerId = "muzo",
-                groupName = "Muzo",
-                displayName = "Muzo Data API",
-                qualityLabel = "Studio FLAC & Canvas Metadata",
-                rawUrl = BuildConfig.MUZO_DATA_API_URL.trim(),
-                iconRes = R.drawable.ic_muzo,
-                isChild = false
-            )
-        )
-
-        // Muzo CDN Workers from local.properties
-        val muzoCdns = AdaptiveEndpointRegistry.parseCandidateUrls(BuildConfig.MUZO_CDN_URLS)
-        muzoCdns.forEachIndexed { index, cdnUrl ->
-            list.add(
-                ProviderEndpoint(
-                    id = "muzo_cdn_${index + 1}",
-                    providerId = "muzo",
-                    groupName = "Muzo",
-                    displayName = "Muzo Audio CDN #${index + 1}",
-                    qualityLabel = "High-Speed Stream Node",
-                    rawUrl = cdnUrl,
-                    iconRes = R.drawable.ic_muzo,
-                    isChild = true
-                )
-            )
-        }
-
-        // 3. Deezer Group
+        // 2. Deezer Group
         list.add(
             ProviderEndpoint(
                 id = "deezer_gateway",
@@ -191,7 +160,7 @@ object ProviderHealthChecker {
             )
         }
 
-        // 4. Tidal & Qobuz Group
+        // 3. Tidal & Qobuz Group
         list.add(
             ProviderEndpoint(
                 id = "tidal_api",
@@ -215,7 +184,7 @@ object ProviderHealthChecker {
             )
         )
 
-        // 5. JioSaavn Group
+        // 4. JioSaavn Group
         list.add(
             ProviderEndpoint(
                 id = "jiosaavn",
@@ -228,7 +197,7 @@ object ProviderHealthChecker {
             )
         )
 
-        // 6. Platform & Metadata Services Group
+        // 5. Platform & Metadata Services Group
         list.add(
             ProviderEndpoint(
                 id = "community_gateway",
@@ -267,7 +236,7 @@ object ProviderHealthChecker {
             )
         )
 
-        // 7. Installed Extensions Group (if any)
+        // 6. Installed Extensions Group (if any)
         try {
             val addons = SpatialAddonRepository.installedAddons.value
             addons.filter { it.isEnabled && it.baseUrl.isNotBlank() }.forEach { addon ->
@@ -304,7 +273,6 @@ object ProviderHealthChecker {
 
         val targetUrl = when {
             endpoint.providerId == "tidal" && endpoint.rawUrl.endsWith("/v1") -> "${endpoint.rawUrl.trimEnd('/')}/ping"
-            endpoint.id == "muzo_data" -> "${endpoint.rawUrl.trimEnd('/')}/api/v1/health"
             endpoint.providerId == "gateway" -> "${endpoint.rawUrl.trimEnd('/')}/api/status"
             else -> endpoint.rawUrl
         }

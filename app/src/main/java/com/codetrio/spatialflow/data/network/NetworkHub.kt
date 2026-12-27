@@ -198,7 +198,6 @@ object NetworkHub {
 
         warmUpScope.launch {
             val configuredUrls = buildList {
-                add(BuildConfig.MUZO_DATA_API_URL)
                 add(BuildConfig.COMMUNITY_GATEWAY_URL)
                 add(BuildConfig.SOURCE_PROVIDER_URL)
                 add(BuildConfig.LIVE_API_URL)

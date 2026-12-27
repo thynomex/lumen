@@ -418,22 +418,6 @@ internal object CanvasPlayerResources {
             .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
-            .addInterceptor { chain ->
-                val request = chain.request()
-                val muzoHeaders = com.codetrio.spatialflow.data.muzo.MuzoAccountManager
-                    .resolveMediaRequestHeaders(request.url.toString())
-                if (muzoHeaders.isEmpty()) {
-                    chain.proceed(request)
-                } else {
-                    val reqBuilder = request.newBuilder()
-                    muzoHeaders.forEach { (k, v) ->
-                        if (request.header(k) == null) {
-                            reqBuilder.header(k, v)
-                        }
-                    }
-                    chain.proceed(reqBuilder.build())
-                }
-            }
             .build()
     }
 

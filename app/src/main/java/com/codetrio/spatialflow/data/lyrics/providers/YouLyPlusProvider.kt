@@ -25,15 +25,13 @@ class YouLyPlusProvider : LyricsProvider {
     companion object {
         private const val TAG = "YouLyPlusProvider"
 
-        private val BASE_URLS: List<String>
-            get() = listOfNotNull(
-                com.codetrio.spatialflow.BuildConfig.MUZO_API_URL.trim().trimEnd('/').takeIf { it.isNotBlank() }?.let { "$it/" },
-                "https://lyricsplus.binimum.org/",
-                "https://lyricsplus.prjktla.my.id/",
-                "https://lyricsplus.prjktla.workers.dev/",
-                "https://lyricsplus.atomix.one/",
-                "https://lyricsplus-seven.vercel.app/"
-            )
+        private val BASE_URLS = listOf(
+            "https://lyricsplus.binimum.org/",
+            "https://lyricsplus.prjktla.my.id/",
+            "https://lyricsplus.prjktla.workers.dev/",
+            "https://lyricsplus.atomix.one/",
+            "https://lyricsplus-seven.vercel.app/"
+        )
 
         private val client = com.codetrio.spatialflow.data.network.NetworkHub.newApiBuilder()
             .connectTimeout(8, TimeUnit.SECONDS)

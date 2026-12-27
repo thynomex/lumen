@@ -63,19 +63,7 @@ object MediaModule {
             .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val request = chain.request()
-                val host = request.url.host
-                val path = request.url.encodedPath
                 val reqBuilder = request.newBuilder()
-
-                if (com.codetrio.spatialflow.data.muzo.MuzoAccountManager.isMuzoMediaHost(host, path)) {
-                    com.codetrio.spatialflow.data.muzo.MuzoAccountManager
-                        .resolveMediaRequestHeaders(request.url.toString())
-                        .forEach { (headerName, headerValue) ->
-                            if (request.header(headerName) == null) {
-                                reqBuilder.header(headerName, headerValue)
-                            }
-                        }
-                }
 
                 val reqUrl = request.url.toString()
                 val itxHeaders = com.codetrio.spatialflow.data.innertube.InnerTubeXResolver.headersFor(reqUrl)

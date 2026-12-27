@@ -26,7 +26,7 @@ internal suspend fun resolveCanvasArtworkForPlayback(
     storefront: String = "us",
     requireVertical: Boolean = false,
     allowNetwork: Boolean = true,
-    youtubeVideoId: String? = mediaId.takeIf { SongCanvasProvider.isValidMuzoVideoId(it) },
+    youtubeVideoId: String? = mediaId.takeIf { SongCanvasProvider.isOnlineVideoId(it) },
 ): Result<CanvasArtwork, DataError> {
     // 1. Cache hit
     val cached = withContext(Dispatchers.IO) {

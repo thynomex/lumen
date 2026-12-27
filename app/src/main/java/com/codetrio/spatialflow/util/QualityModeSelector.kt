@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import androidx.core.content.edit
+import com.codetrio.spatialflow.data.sourcepool.LosslessProvider
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,7 +26,6 @@ object QualityModeSelector {
     private const val KEY_AUDIO_QUALITY = "audio_quality"
     private const val KEY_DATA_SAVER = "data_saver"
     const val KEY_LOSSLESS_SOURCE_POOL = "source_pool_lossless_streaming"
-    const val KEY_LOSSLESS_PROVIDER = "lossless_provider"
     const val KEY_LOSSLESS_PRIORITY_ORDER = "lossless_priority_order"
     const val KEY_LOSSLESS_DISABLED_PROVIDERS = "lossless_disabled_providers"
     const val KEY_MONOCHROME_CUSTOM_INSTANCE = "monochrome_custom_instance"
@@ -80,19 +80,13 @@ object QualityModeSelector {
         return prefs.getBoolean(KEY_LOSSLESS_SOURCE_POOL, true)
     }
 
-    fun getLosslessPriorityOrder(context: Context): List<com.codetrio.spatialflow.data.sourcepool.LosslessProvider> {
+    fun getLosslessPriorityOrder(context: Context): List<LosslessProvider> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val raw = prefs.getString(KEY_LOSSLESS_PRIORITY_ORDER, null)
-        if (raw.isNullOrBlank()) {
-            return com.codetrio.spatialflow.data.sourcepool.LosslessProvider.DEFAULT_PRIORITY_ORDER
-        }
-        val ids = raw.split(",").map { it.trim() }.filter { it.isNotBlank() }
-        val parsed = ids.map { com.codetrio.spatialflow.data.sourcepool.LosslessProvider.fromId(it) }.distinct()
-        val missing = com.codetrio.spatialflow.data.sourcepool.LosslessProvider.DEFAULT_PRIORITY_ORDER.filter { !parsed.contains(it) }
-        return parsed + missing
+        return LosslessProvider.priorityOrder(raw)
     }
 
-    fun setLosslessPriorityOrder(context: Context, order: List<com.codetrio.spatialflow.data.sourcepool.LosslessProvider>) {
+    fun setLosslessPriorityOrder(context: Context, order: List<LosslessProvider>) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val serialized = order.joinToString(",") { it.id }
         prefs.edit().putString(KEY_LOSSLESS_PRIORITY_ORDER, serialized).apply()
@@ -108,20 +102,12 @@ object QualityModeSelector {
         prefs.edit().putStringSet(KEY_LOSSLESS_DISABLED_PROVIDERS, disabled).apply()
     }
 
-    fun getActiveLosslessPriorityPipeline(context: Context): List<com.codetrio.spatialflow.data.sourcepool.LosslessProvider> {
-        val order = getLosslessPriorityOrder(context)
-        val disabled = getDisabledLosslessProviders(context)
-        val active = order.filter { !disabled.contains(it.id) }
-        return if (active.isNotEmpty()) active else listOf(com.codetrio.spatialflow.data.sourcepool.LosslessProvider.MUZO)
-    }
-
-    fun getLosslessProvider(context: Context): com.codetrio.spatialflow.data.sourcepool.LosslessProvider {
-        return getActiveLosslessPriorityPipeline(context).firstOrNull() ?: com.codetrio.spatialflow.data.sourcepool.LosslessProvider.MUZO
-    }
-
-    fun setLosslessProvider(context: Context, provider: com.codetrio.spatialflow.data.sourcepool.LosslessProvider) {
+    fun getActiveLosslessPriorityPipeline(context: Context): List<LosslessProvider> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString(KEY_LOSSLESS_PROVIDER, provider.id).apply()
+        return LosslessProvider.priorityOrder(
+            prefs.getString(KEY_LOSSLESS_PRIORITY_ORDER, null),
+            getDisabledLosslessProviders(context)
+        )
     }
 
     fun getMonochromeCustomInstance(context: Context): String? {
