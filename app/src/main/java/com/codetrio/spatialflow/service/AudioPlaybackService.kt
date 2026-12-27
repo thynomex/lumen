@@ -195,7 +195,7 @@ class AudioPlaybackService : MediaSessionService() {
                 val runtime = com.codetrio.spatialflow.service.dac.UsbDacManager.runtimeState.value
                 val result = runtime.bitPerfectResult
                 val dacState = com.codetrio.spatialflow.service.dac.UsbDacManager.liveDacStats.value
-                appendLine("========== SpatialFlow Bit-Perfect Diagnostics ==========")
+                appendLine("========== Lumen Bit-Perfect Diagnostics ==========")
                 appendLine("Active Track: Service not active / No track playing")
                 appendLine("Source Format:")
                 appendLine("  sampleRate: ${src.sampleRateHz}")
@@ -431,7 +431,7 @@ class AudioPlaybackService : MediaSessionService() {
     private var isNextSongPreCached = false
     var currentSong: SongItem? = null
         private set
-    private var currentSongName = "SpatialFlow"
+    private var currentSongName = "Lumen"
     private var currentArtist = "Unknown Artist"
     private var currentAlbumArt: Bitmap? = null
     private var notificationAlbumArt: Bitmap? = null
@@ -448,7 +448,6 @@ class AudioPlaybackService : MediaSessionService() {
     private lateinit var telemetryManager: com.codetrio.spatialflow.data.innertube.YouTubeTelemetryManager
 
     private var audioFocusEnabled = true
-    @Volatile internal var hapticPauseInBackground = true
     private var autoplayEnabled = true
     private var disconnectAction = "pause"
     private var resumeOnConnect = false
@@ -464,7 +463,7 @@ class AudioPlaybackService : MediaSessionService() {
         try {
             if (resolveWakeLock == null) {
                 val pm = getSystemService(POWER_SERVICE) as? PowerManager
-                resolveWakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SpatialFlow:ResolveWakeLock")?.apply {
+                resolveWakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Lumen:ResolveWakeLock")?.apply {
                     setReferenceCounted(false)
                 }
             }
@@ -1390,8 +1389,10 @@ class AudioPlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        currentInstance = this
         handler = Handler(Looper.getMainLooper())
+        // Register the process lifecycle observer on the main thread before publishing this service.
+        hapticManager.onHapticsEnabledChangedListener = { syncVisualizerTap() }
+        currentInstance = this
         audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
 
         telemetryManager = com.codetrio.spatialflow.data.innertube.YouTubeTelemetryManager(
@@ -1445,9 +1446,6 @@ class AudioPlaybackService : MediaSessionService() {
         setupMediaSession()
         loadAudioPreferences()
         setupPreferenceListener()
-        hapticManager.onHapticsEnabledChangedListener = {
-            syncVisualizerTap()
-        }
         registerAudioDeviceReceiver()
         setupProgressTracking()
         cleanCache()
@@ -2138,7 +2136,7 @@ class AudioPlaybackService : MediaSessionService() {
         val trackArtist = currentSong?.artist ?: "Unknown Artist"
 
         val diag = buildString {
-            appendLine("========== SpatialFlow Bit-Perfect Diagnostics ==========")
+            appendLine("========== Lumen Bit-Perfect Diagnostics ==========")
             appendLine("Active Track: $trackTitle ($trackArtist)")
             appendLine("Source Format:")
             appendLine("  sampleRate: ${src.sampleRateHz}")
@@ -2303,8 +2301,8 @@ class AudioPlaybackService : MediaSessionService() {
         val shouldCapture = playing &&
             !isCastSessionActive &&
             !isBitPerfectNow() &&
-            hapticManager.isHapticsEnabled &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1
+            hapticManager.musicAllowed
+        hapticManager.setPlaybackSession(if (shouldCapture) sessionId else null)
         visualizerTap.sync(audioSessionId = sessionId, shouldCapture = shouldCapture)
     }
 
@@ -2808,15 +2806,8 @@ class AudioPlaybackService : MediaSessionService() {
                 val reqBuilder = okhttp3.Request.Builder()
                     .url(urlStr)
                     .header("Range", "bytes=0-0")
-                    .header("User-Agent", "SpatialFlow/${BuildConfig.VERSION_NAME} (Android)")
+                    .header("User-Agent", "Lumen/${BuildConfig.VERSION_NAME} (Android)")
                     .get()
-                if (com.codetrio.spatialflow.data.muzo.MuzoAccountManager.isMuzoMediaUrl(urlStr)) {
-                    com.codetrio.spatialflow.data.muzo.MuzoAccountManager
-                        .resolveMediaRequestHeaders(urlStr)
-                        .forEach { (headerName, headerValue) ->
-                            reqBuilder.header(headerName, headerValue)
-                        }
-                }
                 val req = reqBuilder.build()
 
                 probeOkHttpClient.newCall(req).execute().use { resp ->
@@ -4227,23 +4218,20 @@ class AudioPlaybackService : MediaSessionService() {
      */
     @JvmOverloads
     fun setSongMetadata(songName: String?, albumArt: Bitmap?, artistName: String? = null) {
-        this.currentSongName = songName ?: "SpatialFlow"
+        this.currentSongName = songName ?: "Lumen"
         if (!artistName.isNullOrBlank()) {
             this.currentArtist = artistName
         }
 
+        // A track without a cover also invalidates an older in-flight encode.
+        val requestToken = ++artworkPrepareToken
         if (albumArt == null) {
+            invalidateArtworkBytes()
             this.currentAlbumArt = null
             this.notificationAlbumArt = null
             applySongMetadataToPlayer(null)
             return
         }
-
-        // Stale-guard for the async prepare below. This is deliberately a separate counter from
-        // artworkRequestToken, which guards Glide's in-flight loads — bumping that one here would
-        // cancel the very callback delivering this bitmap.
-        artworkPrepareToken++
-        val requestToken = artworkPrepareToken
 
         serviceScope.launch {
             val prepared = withContext(Dispatchers.IO) {
@@ -4324,10 +4312,24 @@ class AudioPlaybackService : MediaSessionService() {
         updateMediaSessionCustomLayout()
     }
 
+    // Share a generation across local lookups and Coil requests. A late result must
+    // never publish metadata to a player that has advanced to a different track.
+    private fun beginArtworkRequest(): Long {
+        ++artworkRequestToken
+        ++artworkPrepareToken
+        activeArtworkDisposable?.dispose()
+        activeArtworkDisposable = null
+        activeArtworkUrl = null
+        currentArtworkIdentity = null
+        invalidateArtworkBytes()
+        return artworkRequestToken
+    }
+
     fun setSongMetadataForLocalSong(song: com.codetrio.spatialflow.model.SongItem) {
         if (!song.artist.isNullOrBlank()) {
             this.currentArtist = song.artist
         }
+        val requestToken = beginArtworkRequest()
         serviceScope.launch(Dispatchers.IO) {
             val albumArt = com.codetrio.spatialflow.util.AudioArtworkFetcher.extractArtworkBitmap(
                 applicationContext,
@@ -4336,7 +4338,7 @@ class AudioPlaybackService : MediaSessionService() {
                 targetHeight = 1024
             )
             withContext(Dispatchers.Main) {
-                setSongMetadata(song.title, albumArt, song.artist)
+                if (requestToken == artworkRequestToken) setSongMetadata(song.title, albumArt, song.artist)
             }
         }
     }
@@ -4346,6 +4348,7 @@ class AudioPlaybackService : MediaSessionService() {
         if (!artistName.isNullOrBlank()) {
             this.currentArtist = artistName
         }
+        val requestToken = beginArtworkRequest()
         serviceScope.launch(Dispatchers.IO) {
             var albumArt: Bitmap? = null
             if (albumId > 0) {
@@ -4364,7 +4367,7 @@ class AudioPlaybackService : MediaSessionService() {
                 } catch (_: Exception) {}
             }
             withContext(Dispatchers.Main) {
-                setSongMetadata(songName, albumArt, artistName)
+                if (requestToken == artworkRequestToken) setSongMetadata(songName, albumArt, artistName)
             }
         }
     }
@@ -4379,12 +4382,8 @@ class AudioPlaybackService : MediaSessionService() {
         if (!artistName.isNullOrBlank()) {
             this.currentArtist = artistName
         }
+        val requestToken = beginArtworkRequest()
         if (url.isNullOrEmpty()) {
-            activeArtworkDisposable?.dispose()
-            activeArtworkDisposable = null
-            activeArtworkUrl = null
-            currentArtworkIdentity = null
-            invalidateArtworkBytes()
             setSongMetadata(songName, null, artistName)
             return
         }
@@ -4395,20 +4394,8 @@ class AudioPlaybackService : MediaSessionService() {
             url
         }
 
-        // 1. Monotonic Token & Request Identity Creation
-        artworkRequestToken++
-        val requestToken = artworkRequestToken
         currentArtworkIdentity = "$songId|$highResUrl"
-
-        // 2. Cancel Previous Active Artwork Request (Prevent Bitmap Accumulation)
-        activeArtworkDisposable?.dispose()
-        activeArtworkDisposable = null
         activeArtworkUrl = highResUrl
-
-        // 3. Invalidate Stale Compressed Artwork Bytes
-        invalidateArtworkBytes()
-
-        // 4. Enqueue Coil Request with Request Token Verification (hardware=false for MediaSession/Notification Bitmap)
         val request = coil.request.ImageRequest.Builder(applicationContext)
             .data(highResUrl)
             .size(1024, 1024)
@@ -5584,7 +5571,6 @@ class AudioPlaybackService : MediaSessionService() {
 
         audioFocusEnabled = prefs.getBoolean(KEY_AUDIO_FOCUS, true)
         autoplayEnabled = prefs.getBoolean("autoplay_enabled", true)
-        hapticPauseInBackground = prefs.getBoolean("haptic_pause_background", true)
         disconnectAction = prefs.getString(KEY_DISCONNECT_ACTION, "pause") ?: "pause"
         resumeOnConnect = prefs.getBoolean(KEY_RESUME_ON_CONNECT, false)
         Log.d(TAG, "loadAudioPreferences: audioFocusEnabled=$audioFocusEnabled, crossfadeDurationMs=$crossfadeDurationMs, crossmixMode=$crossmixMode, autoplayEnabled=$autoplayEnabled, disconnectAction=$disconnectAction, resumeOnConnect=$resumeOnConnect, isBitPerfect=$isBitPerfect")
@@ -5624,9 +5610,6 @@ class AudioPlaybackService : MediaSessionService() {
             }
             if (KEY_CROSSFADE_DURATION == key || KEY_CROSSFADE_ENABLED == key || "crossfade_mode" == key || KEY_AUDIO_FOCUS == key || "autoplay_enabled" == key || KEY_DISCONNECT_ACTION == key || KEY_RESUME_ON_CONNECT == key || KEY_AUTOMIX_ENABLED == key || "crossmix_mode" == key || "crossmix_style" == key || "crossmix_length" == key || "crossmix_tempo_match" == key || "crossmix_always_mix" == key || "crossmix_stunts" == key || "crossfade_gapless" == key || "transport_effect" == key || "transport_fade_length" == key) {
                 loadAudioPreferences()
-            }
-            if ("haptic_pause_background" == key) {
-                hapticPauseInBackground = prefs.getBoolean("haptic_pause_background", true)
             }
             if (com.codetrio.spatialflow.ui.SettingsViewModel.KEY_VOLUME_NORMALIZATION_ENABLED == key || 
                 com.codetrio.spatialflow.ui.SettingsViewModel.KEY_TARGET_LUFS == key) {
@@ -5839,6 +5822,9 @@ class AudioPlaybackService : MediaSessionService() {
             return
         }
 
+        // Ignore invalid loudness cached by older builds and reset the previous track's gain.
+        if (song.lufs?.isFinite() == false) song.lufs = null
+        if (::playerManager.isInitialized) playerManager.setTrackGainDb(0f)
         val targetLufs = prefs.getFloat(com.codetrio.spatialflow.ui.SettingsViewModel.KEY_TARGET_LUFS, -11f)
 
         // Read ReplayGain / R128 tags off-main for local files when ReplayGain is enabled
@@ -5906,6 +5892,7 @@ class AudioPlaybackService : MediaSessionService() {
                     val db = com.codetrio.spatialflow.data.db.MusicDatabase.getDatabase(applicationContext)
                     db.playlistDao().updateSongLufs(song.id.toString(), measured)
                     withContext(Dispatchers.Main) {
+                        if ((currentSong ?: viewModel?.currentSong?.value)?.id != song.id) return@withContext
                         com.codetrio.spatialflow.audio.dsp.EffectsLiveMeters.detectedReplayGainDb = (targetLufs - measured)
                         com.codetrio.spatialflow.audio.dsp.EffectsLiveMeters.detectedReplaySource = "LUFS Measured"
                         applyLufsGain(measured, targetLufs, 0f, true)

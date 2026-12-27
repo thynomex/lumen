@@ -80,7 +80,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -224,21 +223,13 @@ private fun HapticsDeviceCapabilitiesSection(
                     add {
                         CapabilityInfoRow(
                             title = "Haptic Actuator",
-                            description = if (caps.isLraActuator) {
-                                if (!caps.resonantFrequencyHz.isNaN() && caps.resonantFrequencyHz > 0f) {
-                                    "Linear Resonant Actuator (LRA) — Tuned at ${caps.resonantFrequencyHz.toInt()} Hz"
-                                } else {
-                                    "Linear Resonant Actuator (LRA) — Crisp native tactile motor"
-                                }
+                            description = if (caps.resonantFrequencyHz > 0f) {
+                                "Resonant frequency of ${caps.resonantFrequencyHz.toInt()} Hz"
                             } else {
-                                "Eccentric Rotating Mass (ERM) — Standard rotational motor"
+                                "Android does not report a resonant frequency for this motor"
                             },
-                            badgeText = if (caps.isLraActuator) {
-                                if (!caps.resonantFrequencyHz.isNaN() && caps.resonantFrequencyHz > 0f) {
-                                    "${caps.resonantFrequencyHz.toInt()} Hz LRA"
-                                } else "LRA"
-                            } else "ERM",
-                            isSuccess = caps.isLraActuator,
+                            badgeText = "Detected",
+                            isSuccess = caps.hasVibrator,
                             icon = Icons.Rounded.Vibration
                         )
                     }
@@ -246,18 +237,18 @@ private fun HapticsDeviceCapabilitiesSection(
                         CapabilityInfoRow(
                             title = "Native Output Pipeline",
                             description = buildString {
-                                append(if (caps.hasAmplitudeControl) "256-level amplitude" else "Fixed pulse")
+                                append(if (caps.hasAmplitudeControl) "Variable amplitude" else "Fixed pulse")
                                 append(" • ")
                                 append(
                                     when {
-                                        caps.supportsCompositionPrimitives -> "Primitives (${caps.supportedPrimitivesList.joinToString(", ")})"
-                                        caps.supportsWaveforms -> "Dynamic waveforms"
+                                        caps.supportedPrimitivesList.isNotEmpty() -> "Primitives (${caps.supportedPrimitivesList.joinToString(", ")})"
+                                        caps.hasAmplitudeControl -> "Dynamic waveforms"
                                         else -> "Timed pulses"
                                     }
                                 )
                             },
-                            badgeText = if (caps.supportsCompositionPrimitives) "Primitives" else if (caps.hasAmplitudeControl) "Waveforms" else "Legacy",
-                            isSuccess = caps.hasAmplitudeControl || caps.supportsCompositionPrimitives,
+                            badgeText = if (caps.supportedPrimitivesList.isNotEmpty()) "Primitives" else if (caps.hasAmplitudeControl) "Waveforms" else "Legacy",
+                            isSuccess = caps.hasAmplitudeControl || caps.supportedPrimitivesList.isNotEmpty(),
                             icon = Icons.Rounded.Sensors
                         )
                     }
@@ -265,11 +256,11 @@ private fun HapticsDeviceCapabilitiesSection(
                         CapabilityInfoRow(
                             title = "Audio Session Tap (Post-EQ)",
                             description = if (hasRecordAudioPermission) {
-                                "Active — captures post-EQ & BassBoost audio directly from the mixer"
+                                "Permission granted. Haptics use decoded audio if the mixer is unavailable."
                             } else {
                                 "Tap to grant permission for stronger post-EQ & BassBoost kick sensing"
                             },
-                            badgeText = if (hasRecordAudioPermission) "Active" else "Grant",
+                            badgeText = if (hasRecordAudioPermission) "Granted" else "Grant",
                             isSuccess = hasRecordAudioPermission,
                             icon = Icons.Rounded.Mic,
                             modifier = if (!hasRecordAudioPermission) {
@@ -328,7 +319,7 @@ private fun ScopedMusicHapticsEngineSection(viewModel: SettingsViewModel) {
             {
                 HapticToggleRow(
                     title = "Kick Punch Boost",
-                    subtitle = "Drives kick transients with heavy LRA thuds instead of subtle scaling",
+                    subtitle = "Increase the pulse strength of kick drums on supported motors",
                     checked = hapticPunchBoost,
                     onToggle = { viewModel.setHapticPunchBoost(it) },
                     enabled = hasHaptics && hapticsEnabled,
@@ -513,7 +504,6 @@ fun CapabilityInfoRow(
 @Composable
 fun HapticTestBenchRow(isBlockedByBatterySaver: Boolean = false) {
     val context = LocalContext.current
-    val view = LocalView.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -527,7 +517,7 @@ fun HapticTestBenchRow(isBlockedByBatterySaver: Boolean = false) {
             text = if (isBlockedByBatterySaver) {
                 "Paused while Android Battery Saver is active — disable Battery Saver Integration below to preview"
             } else {
-                "Previews drive your device's OEM haptic motor and waveform engine at current strength & punch settings"
+                "Try the current vibration strength and kick boost settings"
             },
             style = MaterialTheme.typography.bodyMedium,
             color = if (isBlockedByBatterySaver) {
@@ -547,7 +537,7 @@ fun HapticTestBenchRow(isBlockedByBatterySaver: Boolean = false) {
                 }
             }
             FilledTonalButton(
-                onClick = { reportFailure(PlayerHapticManager.triggerTestKick(context, view)) },
+                onClick = { reportFailure(PlayerHapticManager.triggerTestKick(context)) },
                 enabled = !isBlockedByBatterySaver,
                 modifier = Modifier
                     .weight(1f)
@@ -564,7 +554,7 @@ fun HapticTestBenchRow(isBlockedByBatterySaver: Boolean = false) {
                 Text("Kick", style = MaterialTheme.typography.labelSmall, maxLines = 1)
             }
             FilledTonalButton(
-                onClick = { reportFailure(PlayerHapticManager.triggerTestBeatPattern(context, view)) },
+                onClick = { reportFailure(PlayerHapticManager.triggerTestBeatPattern(context)) },
                 enabled = !isBlockedByBatterySaver,
                 modifier = Modifier
                     .weight(1f)
@@ -581,7 +571,7 @@ fun HapticTestBenchRow(isBlockedByBatterySaver: Boolean = false) {
                 Text("Beat Groove", style = MaterialTheme.typography.labelSmall, maxLines = 1)
             }
             FilledTonalButton(
-                onClick = { reportFailure(PlayerHapticManager.triggerTestSliderTick(context, view)) },
+                onClick = { reportFailure(PlayerHapticManager.triggerTestSliderTick(context)) },
                 enabled = !isBlockedByBatterySaver,
                 modifier = Modifier
                     .weight(1f)

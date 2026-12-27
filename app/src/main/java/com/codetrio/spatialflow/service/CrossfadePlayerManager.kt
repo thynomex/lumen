@@ -50,7 +50,7 @@ class CrossfadePlayerManager(
         private set
     var mainEightDProcessor: EightDAudioProcessor = EightDAudioProcessor()
         private set
-    var mainTelemetryProcessor: com.codetrio.spatialflow.service.dac.AudioTelemetryProcessor = com.codetrio.spatialflow.service.dac.AudioTelemetryProcessor()
+    @Volatile var mainTelemetryProcessor: com.codetrio.spatialflow.service.dac.AudioTelemetryProcessor = com.codetrio.spatialflow.service.dac.AudioTelemetryProcessor()
         private set
     var mainTransitionFilter: com.codetrio.spatialflow.crossmix.audio.CrossmixTransitionAudioProcessor = com.codetrio.spatialflow.crossmix.audio.CrossmixTransitionAudioProcessor()
         private set

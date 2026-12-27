@@ -41,9 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import com.codetrio.spatialflow.util.PlayerHapticManager
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -90,7 +88,6 @@ fun AppleMusicSlider(
     mixing: Boolean = false
 ) {
     val context = LocalContext.current
-    val hapticFeedback = LocalHapticFeedback.current
     val isDragged by interactionSource.collectIsDraggedAsState()
     val isPressed by interactionSource.collectIsPressedAsState()
 
@@ -152,14 +149,13 @@ fun AppleMusicSlider(
                 val currentStep = (newNorm * 14f).roundToInt()
                 if (currentStep != lastHapticStep.intValue) {
                     PlayerHapticManager.triggerSliderTick(context)
-                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     lastHapticStep.intValue = currentStep
                 }
                 onValueChange(newValue)
             },
             onValueChangeFinished = {
                 if (lastHapticStep.intValue >= 0) {
-                    PlayerHapticManager.triggerInteractionHaptic(context, "haptic_play_pause")
+                    PlayerHapticManager.triggerSliderTick(context)
                 }
                 lastHapticStep.intValue = -1
                 onValueChangeFinished?.invoke()

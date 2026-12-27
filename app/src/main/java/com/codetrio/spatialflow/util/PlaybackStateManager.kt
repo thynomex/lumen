@@ -3,111 +3,55 @@ package com.codetrio.spatialflow.util
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
-import androidx.core.content.edit
 import com.codetrio.spatialflow.model.SongItem
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
+import java.io.File
 
-/**
- * Persistence utility responsible for saving and restoring application playback state 
- * (current song, full queue history, and exact playback head position).
- */
+/** All serialization, migration and writes share one background writer per application. */
 object PlaybackStateManager {
-    
-    private const val TAG = "PlaybackStateManager"
-    private const val PREF_NAME = "playback_state"
-    
-    private const val KEY_CURRENT_SONG = "current_song_json"
-    private const val KEY_CURRENT_INDEX = "current_index"
-    private const val KEY_PLAYBACK_POS = "playback_position_ms"
-    private const val KEY_QUEUE = "playback_queue_json"
+    internal const val POSITION_PREFS = "playback_position"
+    internal const val LEGACY_PREFS = "playback_state"
+    private val stores = mutableMapOf<String, PlaybackStateStorage>()
 
-    private val gson = Gson()
-
-    private fun getPrefs(context: Context): SharedPreferences {
-        return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-    }
-
-    /**
-     * Save complete playback context snapshots to disk.
-     */
-    @JvmStatic
-    fun saveState(
-        context: Context, 
-        currentSong: SongItem?, 
-        positionMs: Long,
-        queue: List<SongItem>?,
-        currentIndex: Int
-    ) {
-        try {
-            getPrefs(context).edit {
-
-                if (currentSong != null) {
-                    putString(KEY_CURRENT_SONG, gson.toJson(currentSong))
-                } else {
-                    remove(KEY_CURRENT_SONG)
-                }
-
-                putLong(KEY_PLAYBACK_POS, positionMs)
-                putInt(KEY_CURRENT_INDEX, currentIndex)
-
-                if (!queue.isNullOrEmpty()) {
-                    // Serialize queue to disk safely
-                    putString(KEY_QUEUE, gson.toJson(queue))
-                } else {
-                    remove(KEY_QUEUE)
-                }
-
-            }
-            Log.d(TAG, "Saved state: pos=$positionMs ms, queueSize=${queue?.size ?: 0}")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to save playback state: ${e.message}")
+    private class Preferences(private val load: () -> SharedPreferences) : PlaybackPreferences {
+        override fun string(key: String): String? = load().getString(key, null)
+        override fun putString(key: String, value: String): Boolean { load().edit().putString(key, value).apply(); return true }
+        override fun number(key: String, default: Long): Long = try { load().getLong(key, default) }
+            catch (_: ClassCastException) { load().getInt(key, default.toInt()).toLong() }
+        override fun contains(key: String): Boolean = load().contains(key)
+        override fun putLong(key: String, value: Long): Boolean { load().edit().putLong(key, value).apply(); return true }
+        override fun remove(vararg keys: String) {
+            val prefs = load()
+            if (keys.none(prefs::contains)) return
+            val editor = prefs.edit()
+            keys.forEach(editor::remove)
+            editor.apply()
         }
-    }
-    
-    /**
-     * Quick-save ONLY the head position to prevent heavy serialize passes on fast head-updates.
-     */
-    @JvmStatic
-    fun savePosition(context: Context, positionMs: Long) {
-        getPrefs(context).edit { putLong(KEY_PLAYBACK_POS, positionMs) }
+        override fun clear() { load().edit().clear().apply() }
     }
 
-    @JvmStatic
-    fun getLastSong(context: Context): SongItem? {
-        val json = getPrefs(context).getString(KEY_CURRENT_SONG, null) ?: return null
-        return try {
-            gson.fromJson(json, SongItem::class.java)
-        } catch (e: Exception) {
-            Log.e(TAG, "Error decoding song: ${e.message}")
-            null
+    @Synchronized
+    private fun store(context: Context): PlaybackStateStorage {
+        val app = context.applicationContext
+        val file = File(app.filesDir, "playback_queue.json")
+        return stores.getOrPut(file.absolutePath) {
+            PlaybackStateStorage(file,
+                Preferences { app.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE) },
+                Preferences { app.getSharedPreferences(POSITION_PREFS, Context.MODE_PRIVATE) },
+                onError = { Log.e("PlaybackStateManager", "Playback persistence failed", it) })
         }
     }
 
     @JvmStatic
-    fun getLastPosition(context: Context): Long {
-        return getPrefs(context).getLong(KEY_PLAYBACK_POS, 0L)
+    fun saveState(context: Context, currentSong: SongItem?, positionMs: Long, queue: List<SongItem>?, currentIndex: Int) {
+        store(context).save(currentSong, positionMs, queue, currentIndex)
     }
 
-    @JvmStatic
-    fun getLastQueue(context: Context): List<SongItem> {
-        val json = getPrefs(context).getString(KEY_QUEUE, null) ?: return emptyList()
-        return try {
-            val type = object : TypeToken<List<SongItem>>() {}.type
-            gson.fromJson(json, type) ?: emptyList()
-        } catch (e: Exception) {
-            Log.e(TAG, "Error decoding queue: ${e.message}")
-            emptyList()
-        }
-    }
-
-    @JvmStatic
-    fun getLastIndex(context: Context): Int {
-        return getPrefs(context).getInt(KEY_CURRENT_INDEX, 0)
-    }
-    
-    @JvmStatic
-    fun clear(context: Context) {
-        getPrefs(context).edit { clear() }
-    }
+    @JvmStatic fun savePosition(context: Context, positionMs: Long) = store(context).savePosition(positionMs)
+    internal fun getLastSelection(context: Context): PlaybackStateStorage.Snapshot? = store(context).read()
+    @JvmStatic fun getLastSong(context: Context): SongItem? = store(context).read()?.song
+    @JvmStatic fun getLastQueue(context: Context): List<SongItem> = store(context).read()?.queue ?: emptyList()
+    @JvmStatic fun getLastIndex(context: Context): Int = store(context).read()?.index ?: 0
+    @JvmStatic fun getLastPosition(context: Context): Long = store(context).readPosition()
+    internal fun flush(context: Context) = store(context).awaitWrites()
+    @JvmStatic fun clear(context: Context) = store(context).clear()
 }

@@ -2118,15 +2118,8 @@ class PlayerSharedViewModel @Inject constructor(
         val idx = _currentSongIndex.value
         val pos = _currentPosition.value
 
-        viewModelScope.launch(Dispatchers.IO) {
-            PlaybackStateManager.saveState(
-                appContext,
-                song,
-                pos.toLong(),
-                queue,
-                idx
-            )
-        }
+        // Capture in selection order. PlaybackStateManager serializes on its own writer.
+        PlaybackStateManager.saveState(appContext, song, pos.toLong(), queue, idx)
     }
 
     // ========== SERVICE & MANAGERS ==========

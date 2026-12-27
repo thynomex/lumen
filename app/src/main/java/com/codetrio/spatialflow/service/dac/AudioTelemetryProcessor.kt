@@ -1,6 +1,5 @@
 package com.codetrio.spatialflow.service.dac
 
-import android.os.Build
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
@@ -10,7 +9,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 /**
  * Audio processor that copies buffer to output, capturing live decoded PCM formats
@@ -44,14 +42,8 @@ class AudioTelemetryProcessor(
     private var currentEncoding: Int = C.ENCODING_PCM_16BIT
     private var currentEncodingName: String = "16-bit PCM"
 
-    // Pre-allocated mono PCM staging buffer reused across audio buffers (grows only if needed)
-    private var monoScratch: FloatArray = FloatArray(2048)
-
-    // Cached PowerManager & SharedPreferences state to avoid Binder IPC on every PCM audio buffer
-    @Volatile private var cachedPowerManager: android.os.PowerManager? = null
-    @Volatile private var lastPowerStateCheckMs: Long = 0L
-    @Volatile private var cachedIsInteractive: Boolean = true
-    @Volatile private var cachedIsPowerSaveMode: Boolean = false
+    // Analyze at most one recent window per callback, including large high-resolution buffers.
+    private val monoScratch = FloatArray(2048)
 
     private fun downsampleStep(sampleRate: Int): Int = when {
         sampleRate > 96000 -> 8
@@ -78,8 +70,6 @@ class AudioTelemetryProcessor(
             C.ENCODING_PCM_16BIT -> "16-bit Integer PCM"
             else -> "PCM (Format ${inputAudioFormat.encoding})"
         }
-
-        // Pipeline audio stats updated; PlayerHapticManager handles MIR DSP & sample-rate tracking.
 
         updateState()
         UsbDacManager.onDecoderFormatChanged(
@@ -112,50 +102,31 @@ class AudioTelemetryProcessor(
 
         // Read-only PCM analysis for Apple Music-style music haptics (bypassed in bit-perfect or observe-only mode)
         if (!isDspBypassed && !observeOnly) {
-            // Do NOT mutate buffer order; analyzePcmForHaptics reads in native order
-            try {
-                analyzePcmForHaptics(buffer, remaining, currentEncoding, currentChannels)
-            } catch (_: Throwable) {
-                // Ignore in headless / test environments
+            val service = com.codetrio.spatialflow.service.AudioPlaybackService.currentInstance ?: return
+            val haptic = service.hapticManager
+            // Ignore muted standby and preview players. The active processor changes on promotion.
+            val source = haptic.decodedSource() ?: return
+            if (service.telemetryProcessor === this) {
+                analyzePcmForHaptics(buffer, remaining, currentEncoding, currentChannels, haptic, source)
             }
         }
     }
 
-    private fun analyzePcmForHaptics(buffer: ByteBuffer, length: Int, encoding: Int, channels: Int) {
-        val service = com.codetrio.spatialflow.service.AudioPlaybackService.currentInstance
-        val haptic = service?.hapticManager ?: service?.viewModel?.hapticManager
-        if (haptic == null || !haptic.isHapticsEnabled) return
-
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (now - lastPowerStateCheckMs >= 1000L) {
-            lastPowerStateCheckMs = now
-            val pm = cachedPowerManager ?: (service?.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager)?.also {
-                cachedPowerManager = it
-            }
-            if (pm != null) {
-                cachedIsInteractive = pm.isInteractive
-                cachedIsPowerSaveMode = pm.isPowerSaveMode
-            }
-        }
-
-        val pauseInBg = haptic.pauseInBackgroundEnabled || (service?.hapticPauseInBackground == true)
-        val blocked = com.codetrio.spatialflow.util.PlayerHapticManager.shouldBlockForPower(
-            pauseInBackground = pauseInBg,
-            batterySaver = haptic.batterySaverEnabled,
-            isInteractive = cachedIsInteractive,
-            isPowerSaveMode = cachedIsPowerSaveMode
-        )
-        if (blocked) {
-            haptic.stopAllHaptics()
-            return
-        }
-
+    private fun analyzePcmForHaptics(
+        buffer: ByteBuffer,
+        length: Int,
+        encoding: Int,
+        channels: Int,
+        haptic: com.codetrio.spatialflow.util.PlayerHapticManager,
+        source: com.codetrio.spatialflow.util.haptics.HapticPlayout,
+    ) {
         val ch = channels.coerceAtLeast(1)
         val isStereo = ch >= 2
         val bytesPerSample = when (encoding) {
             C.ENCODING_PCM_24BIT -> 3
             C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 4
-            else -> 2
+            C.ENCODING_PCM_16BIT -> 2
+            else -> return
         }
         val bytesPerFrame = bytesPerSample * ch
         val frameCount = length / bytesPerFrame
@@ -163,15 +134,10 @@ class AudioTelemetryProcessor(
 
         val step = downsampleStep(currentSampleRate)
         val effectiveFs = (currentSampleRate / step).coerceAtLeast(8000)
-        val needed = (frameCount + step - 1) / step
-        if (needed > monoScratch.size) {
-            monoScratch = FloatArray(needed)
-        }
-
         var count = 0
         val startPos = buffer.position()
         val limit = buffer.limit()
-        var frameIdx = 0
+        var frameIdx = maxOf(0, frameCount - monoScratch.size * step)
         while (frameIdx < frameCount) {
             val bytePos = startPos + frameIdx * bytesPerFrame
             if (bytePos + bytesPerFrame > limit) break
@@ -182,8 +148,8 @@ class AudioTelemetryProcessor(
             frameIdx += step
         }
 
-        if (count > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            haptic.ingestPcmBlock(monoScratch, count, effectiveFs)
+        if (count > 0) {
+            haptic.ingestPcmBlock(monoScratch, count, effectiveFs, source)
         }
     }
 

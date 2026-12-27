@@ -119,7 +119,8 @@ object LoudnessAnalyzer {
             // Rough approximation to BS.1770
             val estimatedLufs = rmsDb + 3.0
             
-            return estimatedLufs.toFloat()
+            // Silence has no measurable loudness. Never persist -Infinity in a queue.
+            return estimatedLufs.toFloat().takeIf { it.isFinite() }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to analyze LUFS", e)
             extractor.release()
