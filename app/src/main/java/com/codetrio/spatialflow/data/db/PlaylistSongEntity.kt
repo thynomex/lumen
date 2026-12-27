@@ -1,13 +1,15 @@
 package com.codetrio.spatialflow.data.db
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 @Entity(
     tableName = "playlist_songs",
     indices = [
-        androidx.room.Index(value = ["playlistId"]),
-        androidx.room.Index(value = ["songId"])
+        Index(value = ["playlistId", "position", "addedAt"]),
+        Index(value = ["songId"]),
+        Index(value = ["playlistId", "songId"])
     ]
 )
 data class PlaylistSongEntity(

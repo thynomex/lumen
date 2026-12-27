@@ -42,24 +42,23 @@ android {
     project.ext.set("android.injected.testOnly", "false")
 
     defaultConfig {
-        applicationId "com.codetrio.spatialflow"
+        applicationId "com.lumen.audio"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         minSdk 25
-        targetSdk 36
-        versionCode 13
-        versionName "1.8.4"
+        targetSdk 37
+        versionCode 16
+        versionName "2.0.0-alpha01"
 
         def gatewayUrl = (localProps.getProperty('COMMUNITY_GATEWAY_URL') ?: System.getenv("COMMUNITY_GATEWAY_URL") ?: "").trim()
         def handshakeSalt = (localProps.getProperty('APP_HANDSHAKE_SALT') ?: System.getenv("APP_HANDSHAKE_SALT") ?: "").trim()
         def sourcePoolKey = (localProps.getProperty('SOURCE_POOL_KEY') ?: System.getenv("SOURCE_POOL_KEY") ?: "").trim()
         def shareApiUrl = (localProps.getProperty('SHARE_API_URL') ?: System.getenv("SHARE_API_URL") ?: "").trim()
         def sourceProviderUrl = (localProps.getProperty('SOURCE_PROVIDER_URL') ?: System.getenv("SOURCE_PROVIDER_URL") ?: "").trim()
-        def muzoApiUrl = (localProps.getProperty('MUZO_API_URL') ?: System.getenv("MUZO_API_URL") ?: "").trim()
         buildConfigField "String", "COMMUNITY_GATEWAY_URL", "\"${gatewayUrl}\""
         buildConfigField "String", "APP_HANDSHAKE_SALT", "\"${handshakeSalt}\""
         buildConfigField "String", "SOURCE_POOL_KEY", "\"${sourcePoolKey}\""
         buildConfigField "String", "SHARE_API_URL", "\"${shareApiUrl}\""
         buildConfigField "String", "SOURCE_PROVIDER_URL", "\"${sourceProviderUrl}\""
-        buildConfigField "String", "MUZO_API_URL", "\"${muzoApiUrl}\""
 
         // Zero-exposure provider URLs - configured solely from local.properties (gitignored) or System.getenv (GitHub Secrets)
         def monochromeApiUrl = (localProps.getProperty('MONOCHROME_API_URL') ?: System.getenv("MONOCHROME_API_URL") ?: "").trim()
@@ -67,11 +66,6 @@ android {
         buildConfigField "String", "MONOCHROME_API_URL", "\"${monochromeApiUrl}\""
         buildConfigField "String", "MONOCHROME_MIRRORS", "\"${monochromeMirrors}\""
 
-        // Muzo Data API & CDNs
-        def muzoDataApiUrl = (localProps.getProperty('MUZO_DATA_API_URL') ?: System.getenv("MUZO_DATA_API_URL") ?: "").trim()
-        def muzoCdnUrls = (localProps.getProperty('MUZO_CDN_URLS') ?: System.getenv("MUZO_CDN_URLS") ?: "").trim()
-        buildConfigField "String", "MUZO_DATA_API_URL", "\"${muzoDataApiUrl}\""
-        buildConfigField "String", "MUZO_CDN_URLS", "\"${muzoCdnUrls}\""
 
         // Live Listening API
         def liveApiUrl = (localProps.getProperty('LIVE_API_URL') ?: System.getenv("LIVE_API_URL") ?: "").trim()
@@ -207,10 +201,16 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
 
+        // Keep test installs isolated from both stable Lumen and SpatialFlow.
+        perf {
+            initWith release
+            applicationIdSuffix '.perf'
+            matchingFallbacks = ['release']
+            signingConfig signingConfigs.debug
+        }
+
         debug {
-            if (isReleaseSigningReady) {
-                signingConfig signingConfigs.release
-            }
+            applicationIdSuffix '.debug'
             debuggable true
         }
     }
@@ -302,6 +302,7 @@ dependencies {
     implementation libs.compose.material3.adaptive.navigation.suite
     implementation libs.activity.compose
     implementation libs.lifecycle.viewmodel.compose
+    implementation 'androidx.lifecycle:lifecycle-process:2.11.0'
     implementation libs.coil.compose
     implementation libs.coil.gif
     implementation libs.material.icons.extended
@@ -383,7 +384,6 @@ dependencies {
     // AndroidX WebKit (WebView security, origin allowlist, and secure user-agent handling)
     implementation libs.androidx.webkit
 
-    // AndroidX Browser (Custom Tabs for OAuth / Connect to Muzo Data)
     implementation libs.androidx.browser
 
     // Kuromoji Japanese Morphological Analyzer for accurate Kanji -> Romaji

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources> <!-- App name -->
-    <string name="app_name">SpatialFlow</string> <!-- Bottom tabs -->
+    <string name="app_name">Lumen</string> <!-- Bottom tabs -->
     <string name="tab_library">Library</string>
     <string name="tab_explore">Explore</string>
     <string name="tab_effects">Effects</string>
@@ -57,23 +57,9 @@
     <string name="whats_new_title">What\'s New in Version %1$s</string>
     <string name="whats_new_positive_button">Got It</string>
     <string name="whats_new_content_template"><![CDATA[
-        <big><b>What\'s New in 1.8</b></big><br><br>
-
-        <b>YouTube Music Streaming</b><br>
-        <b>Karaoke Lyrics</b><br>
-        <b>Global Lyrics Support</b><br>
-        <b>Personal Library</b><br>
-        <b>Listening Recap</b><br>
-        <b>Music Haptics</b><br>
-        <b>Material 3 Expressive UI</b><br>
-        <b>One-Click Downloads</b><br>
-        <b>Enhanced Audio Effects</b><br><br>
-
-        + Many improvements and fixes<br><br>
-
-        <a href="https://github.com/MythicalSHUB/SpatialFlow/releases"><b>View Full Changelog</b></a><br><br>
-
-        <i>SpatialFlow 1.8 is no longer just an offline music player.</i>
+        <big><b>Lumen 2.0 preview</b></big><br><br>
+        Explore the updated player, synchronized lyrics, and audio controls.<br><br>
+        <a href="https://github.com/thynomex/lumen/releases"><b>Release notes</b></a>
         ]]></string> <!-- Widget Descriptions -->
     <string name="widget_small_desc">Expressive Aura - Compact 2x2 player with a pulsing artistic
         background.</string>

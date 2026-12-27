@@ -50,5 +50,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "SpatialFlow"
+rootProject.name = "Lumen"
 include ':app'

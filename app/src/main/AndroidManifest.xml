@@ -14,7 +14,7 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />    
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- Required for background activity launches on Android 10+ -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -152,31 +152,16 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="spatialflow" android:host="song" />
+                <data android:scheme="lumen" android:host="song" />
             </intent-filter>
 
-            <!-- Muzo Data Connect OAuth2 PKCE Callback -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="spatialflow" android:host="muzo-connect" />
-            </intent-filter>
-
-            <!-- SpatialFlow Custom Scheme Deep Links -->
+            <!-- Accept existing shared links. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="spatialflow" />
-            </intent-filter>
-
-            <!-- Supporter Web Return Deep Links -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="supportspatialflow.vercel.app" android:pathPrefix="/reward" />
-                <data android:scheme="http" android:host="supportspatialflow.vercel.app" android:pathPrefix="/reward" />
+                <data android:scheme="lumen" />
             </intent-filter>
         </activity>
 
@@ -283,7 +268,7 @@
             android:screenOrientation="fullUser"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|density"
             android:theme="@style/Theme.SpatialFlow.Translucent">
-            
+
             <!-- Support for opening external audio files (Open With dialog) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -301,7 +286,6 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
-
 
 
         <provider
@@ -323,7 +307,6 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
-
 
         <receiver
             android:name=".update.UpdateReceiver"
