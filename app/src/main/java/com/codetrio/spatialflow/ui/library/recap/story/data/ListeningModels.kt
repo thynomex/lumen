@@ -67,7 +67,7 @@ data class RecapGenre(
 @Immutable
 data class ListeningRecapData(
     val year: Int,
-    val appName: String = "SPATIALFLOW",
+    val appName: String = "LUMEN",
     val userHandle: String,
     val totalMinutes: Long,
     val totalPlays: Int,

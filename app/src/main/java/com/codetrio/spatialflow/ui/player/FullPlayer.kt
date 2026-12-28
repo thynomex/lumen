@@ -158,7 +158,6 @@ fun FullPlayerScreen(
     modifier: Modifier = Modifier
 ) {
     val view = LocalView.current
-    val hapticManager = viewModel.hapticManager
     val isLyricsModeEnabled by viewModel.isLyricsModeEnabled.collectAsStateWithLifecycle()
     val syncedLyrics by viewModel.syncedLyrics.collectAsStateWithLifecycle()
     val plainLyrics by viewModel.plainLyrics.collectAsStateWithLifecycle()
@@ -190,14 +189,6 @@ fun FullPlayerScreen(
         onDispose {
             insetsController?.isAppearanceLightStatusBars = !isDarkTheme
             insetsController?.show(WindowInsetsCompat.Type.statusBars())
-        }
-    }
-
-    // Dynamically register the active Compose view hosting FullPlayer inside PlayerHapticManager.
-    DisposableEffect(view, hapticManager) {
-        hapticManager?.attachView(view)
-        onDispose {
-            hapticManager?.detachView()
         }
     }
 

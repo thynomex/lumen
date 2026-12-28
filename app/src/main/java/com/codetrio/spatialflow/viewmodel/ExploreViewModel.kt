@@ -61,7 +61,6 @@ import java.util.concurrent.ConcurrentHashMap
 import com.codetrio.spatialflow.ui.explore.GenreUiModel
 import com.codetrio.spatialflow.ui.explore.getMoodVisuals
 import com.codetrio.spatialflow.ui.explore.createBrightGradientFromBase
-import kotlin.time.Duration.Companion.milliseconds
 
 enum class DetailType {
     ALBUM, PLAYLIST, ARTIST, SECTION, GENRES, MOOD
@@ -87,7 +86,7 @@ data class SearchUiState(
     val searchQuery: String = "",
     val searchResults: List<SearchItem> = emptyList(),
     val suggestions: List<String> = emptyList(),
-    val isSearching: Boolean = false,
+    val searchStatus: ExploreSearchStatus = ExploreSearchStatus.IDLE,
     val isLoadingSuggestions: Boolean = false,
     val searchHistory: List<String> = emptyList(),
     val searchFilter: SearchFilter? = null
@@ -146,7 +145,17 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
 
     // Granular 4-way UI state flows for UI performance optimization
     val searchState: StateFlow<SearchUiState> = _uiState
-        .map { SearchUiState(it.searchQuery, it.searchResults, it.suggestions, it.isSearching, it.isLoadingSuggestions, it.searchHistory, it.searchFilter) }
+        .map {
+            SearchUiState(
+                searchQuery = it.searchQuery,
+                searchResults = it.searchResults,
+                suggestions = it.suggestions,
+                searchStatus = it.searchStatus,
+                isLoadingSuggestions = it.isLoadingSuggestions,
+                searchHistory = it.searchHistory,
+                searchFilter = it.searchFilter
+            )
+        }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, SearchUiState())
 
@@ -185,10 +194,6 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
         .map { it.currentOnlineIndex }
         .stateIn(viewModelScope, SharingStarted.Eagerly, -1)
 
-    val searchFilter: StateFlow<SearchFilter?> = uiState
-        .map { it.searchFilter }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
-
     val isLoadingMoreHome: StateFlow<Boolean> = uiState
         .map { it.isLoadingMoreHome }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
@@ -205,9 +210,21 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
         .map { it.isLoadingStream }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-
-
-    private var searchContinuation: String? = null
+    private val searchController = ExploreSearchController(
+        scope = viewModelScope,
+        state = _uiState,
+        fetchSearch = YouTubeMusic::search,
+        fetchPage = YouTubeMusic::searchContinuation,
+        fetchSuggestions = YouTubeMusic::searchSuggestions,
+        sessionGeneration = { InnerTubeBase.sessionGeneration.value },
+        recordHistory = ::addToSearchHistory,
+        prefetch = { items, isPage ->
+            prefetchThumbnails(items.take(if (isPage) 8 else 12))
+            if (!isPage) {
+                YouTubeMusic.prefetchStreams(items.filterIsInstance<SearchItem.Song>().take(3).map { it.song.videoId })
+            }
+        },
+    )
     private var homeContinuationToken: String? = null
     private var homeLoaded = false
     private val homeLoadMutex = kotlinx.coroutines.sync.Mutex()
@@ -257,6 +274,10 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             }
+        }
+
+        viewModelScope.launch {
+            InnerTubeBase.sessionGeneration.collect { searchController.checkSession() }
         }
 
         // Automatically reload Explore feed whenever the YouTube Music content region changes
@@ -351,33 +372,6 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
         return scrollPositions[key]
     }
 
-    private var cachedSearchSongs: List<OnlineSong> = emptyList()
-    private var cachedSearchSongIndexMap: Map<String, Int> = emptyMap()
-
-    private fun updateCachedSearchSongs(items: List<SearchItem>) {
-        val songs = ArrayList<OnlineSong>()
-        val map = HashMap<String, Int>()
-        for (item in items) {
-            when (item) {
-                is SearchItem.Song -> {
-                    if (!map.containsKey(item.song.videoId)) {
-                        map[item.song.videoId] = songs.size
-                        songs.add(item.song)
-                    }
-                }
-                is SearchItem.TopResult -> {
-                    if (item.song != null && !map.containsKey(item.song.videoId)) {
-                        map[item.song.videoId] = songs.size
-                        songs.add(item.song)
-                    }
-                }
-                else -> {}
-            }
-        }
-        cachedSearchSongs = songs
-        cachedSearchSongIndexMap = map
-    }
-
     fun playSearchSong(song: OnlineSong) {
         // 1. Play the selected song instantly for zero latency
         playOnlineSong(song)
@@ -454,9 +448,6 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private var searchJob: Job? = null
-    private var loadMoreSearchJob: Job? = null
-    private var suggestJob: Job? = null
     private var loadMoreHomeJob: Job? = null
 
     private fun handleDeepLink(urlString: String) {
@@ -536,202 +527,15 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // In-memory bounded LRU cache for instant repeat search results (max 32 queries)
-    private val searchResultsCache = android.util.LruCache<String, Pair<List<SearchItem>, String?>>(32)
-    private var lastSearchedKey: String? = null
+    fun setSearchQuery(query: String) = searchController.setQuery(query)
 
-    fun setSearchQuery(query: String) {
-        _uiState.update { it.copy(searchQuery = query) }
-        if (query.length >= 2) {
-            fetchSuggestions(query)
-        } else {
-            _uiState.update { it.copy(suggestions = emptyList(), isLoadingSuggestions = false) }
-        }
-    }
+    fun setSearchFilter(filter: SearchFilter?) = searchController.setFilter(filter)
 
-    fun setSearchFilter(filter: SearchFilter?) {
-        if (_uiState.value.searchFilter == filter) return
-        _uiState.update { it.copy(searchFilter = filter) }
-        // Re-search with filter if we have a query
-        val query = _uiState.value.searchQuery
-        if (query.isNotBlank()) {
-            search(query)
-        }
-    }
+    fun search(query: String) = searchController.search(query)
 
-    fun search(query: String) {
-        val trimmedQuery = query.trim()
-        if (trimmedQuery.isEmpty()) {
-            clearSearch()
-            return
-        }
+    fun loadMoreResults() = searchController.loadMore()
 
-        val filter = _uiState.value.searchFilter
-        val cacheKey = "$trimmedQuery|${filter?.name ?: "ALL"}"
-
-        // Instant return from LRU cache if identical query was previously fetched
-        searchResultsCache.get(cacheKey)?.let { (cachedItems, cachedContinuation) ->
-            searchJob?.cancel()
-            updateCachedSearchSongs(cachedItems)
-            searchContinuation = cachedContinuation
-            lastSearchedKey = cacheKey
-            _uiState.update {
-                it.copy(
-                    searchQuery = query,
-                    isSearching = false,
-                    suggestions = emptyList(),
-                    searchResults = cachedItems
-                )
-            }
-            return
-        }
-
-        searchJob?.cancel()
-        _uiState.update { 
-            it.copy(
-                searchQuery = query,
-                isSearching = true,
-                suggestions = emptyList(),
-                searchResults = emptyList()
-            )
-        }
-
-        searchJob = viewModelScope.launch(Dispatchers.IO) {
-            try {
-                if (trimmedQuery.isNotEmpty()) {
-                    addToSearchHistory(trimmedQuery)
-                }
-                val result = YouTubeMusic.search(trimmedQuery, filter)
-                result.onSuccess { searchResult ->
-                    // Filter duplicates to prevent duplicate keys in lazy lists
-                    val seenIds = mutableSetOf<String>()
-                    val uniqueItems = searchResult.items.filter { item ->
-                        val id = when (item) {
-                            is SearchItem.TopResult -> "topresult-${item.title}"
-                            is SearchItem.Header -> "header-${item.title}"
-                            is SearchItem.Song -> "song-${item.song.videoId}"
-                            is SearchItem.Album -> "album-${item.album.browseId}"
-                            is SearchItem.Artist -> "artist-${item.artist.browseId}"
-                            is SearchItem.Playlist -> "playlist-${item.playlist.playlistId}"
-                        }
-                        val isNotInterested = item is SearchItem.Song && _uiState.value.notInterestedIds.contains(item.song.videoId)
-                        !isNotInterested && seenIds.add(id)
-                    }
-                    updateCachedSearchSongs(uniqueItems)
-                    searchContinuation = searchResult.continuation
-                    lastSearchedKey = cacheKey
-                    searchResultsCache.put(cacheKey, uniqueItems to searchResult.continuation)
-
-                    _uiState.update { it.copy(searchResults = uniqueItems) }
-                    prefetchThumbnails(uniqueItems.take(12))
-                    
-                    // Pre-resolve stream URLs for top 3 song results for instant playback
-                    uniqueItems
-                        .filterIsInstance<SearchItem.Song>()
-                        .take(3)
-                        .forEach { songItem ->
-                            YouTubeMusic.prefetchStream(songItem.song.videoId)
-                        }
-                }
-                result.onFailure { e ->
-                    Log.e(TAG, "Search failed", e)
-                    _uiState.update { it.copy(error = "Search failed: ${e.message}") }
-                }
-            } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                Log.e(TAG, "Search error", e)
-                _uiState.update { it.copy(error = e.message) }
-            } finally {
-                _uiState.update { it.copy(isSearching = false) }
-            }
-        }
-    }
-
-    fun loadMoreResults() {
-        val cont = searchContinuation ?: return
-        if (_uiState.value.isSearching) return
-        
-        _uiState.update { it.copy(isSearching = true) }
-
-        loadMoreSearchJob = viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val result = YouTubeMusic.searchContinuation(cont)
-                result.onSuccess { searchResult ->
-                    var newItemsToPrefetch = emptyList<SearchItem>()
-                    _uiState.update { state ->
-                        val currentList = state.searchResults
-                        val seenIds = currentList.map { item ->
-                            when (item) {
-                                is SearchItem.TopResult -> "topresult-${item.title}"
-                                is SearchItem.Header -> "header-${item.title}"
-                                is SearchItem.Song -> "song-${item.song.videoId}"
-                                is SearchItem.Album -> "album-${item.album.browseId}"
-                                is SearchItem.Artist -> "artist-${item.artist.browseId}"
-                                is SearchItem.Playlist -> "playlist-${item.playlist.playlistId}"
-                            }
-                        }.toMutableSet()
-
-                        val uniqueNewItems = searchResult.items.filter { item ->
-                            val id = when (item) {
-                                is SearchItem.TopResult -> "topresult-${item.title}"
-                                is SearchItem.Header -> "header-${item.title}"
-                                is SearchItem.Song -> "song-${item.song.videoId}"
-                                is SearchItem.Album -> "album-${item.album.browseId}"
-                                is SearchItem.Artist -> "artist-${item.artist.browseId}"
-                                is SearchItem.Playlist -> "playlist-${item.playlist.playlistId}"
-                            }
-                            val isNotInterested = item is SearchItem.Song && _uiState.value.notInterestedIds.contains(item.song.videoId)
-                            !isNotInterested && seenIds.add(id)
-                        }
-
-                        searchContinuation = searchResult.continuation
-                        newItemsToPrefetch = uniqueNewItems
-                        val updatedList = currentList + uniqueNewItems
-                        updateCachedSearchSongs(updatedList)
-                        state.copy(searchResults = updatedList)
-                    }
-                    prefetchThumbnails(newItemsToPrefetch.take(8))
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Load more failed", e)
-            } finally {
-                _uiState.update { it.copy(isSearching = false) }
-            }
-        }
-    }
-
-    private fun fetchSuggestions(query: String) {
-        suggestJob?.cancel()
-        suggestJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(150.milliseconds) // Reduced debounce for instant feel
-            _uiState.update { it.copy(isLoadingSuggestions = true) }
-            try {
-                val result = YouTubeMusic.searchSuggestions(query)
-                result.onSuccess { suggestions ->
-                    _uiState.update { it.copy(suggestions = suggestions.take(8), isLoadingSuggestions = false) }
-                }
-                result.onFailure {
-                    _uiState.update { it.copy(isLoadingSuggestions = false) }
-                }
-            } catch (_: Exception) {
-                // Silently ignore suggestion errors
-                _uiState.update { it.copy(isLoadingSuggestions = false) }
-            }
-        }
-    }
-
-    fun clearSearch() {
-        _uiState.update { 
-            it.copy(
-                searchQuery = "",
-                searchResults = emptyList(),
-                suggestions = emptyList(),
-                searchFilter = null,
-                isLoadingSuggestions = false
-            )
-        }
-        searchContinuation = null
-    }
+    fun clearSearch() = searchController.clear()
 
     // ========== Home Feed ==========
 
@@ -1726,8 +1530,7 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
             job.cancel()
             inFlightRequests.remove(key)
         }
-        searchJob?.cancel()
-        loadMoreSearchJob?.cancel()
+        clearSearch()
 
         _uiState.update { state ->
             state.copy(
@@ -1738,11 +1541,7 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
                 moodDetail = null,
                 genresSections = emptyList(),
                 genresUiModels = emptyList(),
-                detailStack = emptyList(),
-                searchQuery = "",
-                searchResults = emptyList(),
-                isSearching = false,
-                isLoadingSuggestions = false
+                detailStack = emptyList()
             )
         }
         cameFromLibrary = false
@@ -2210,10 +2009,6 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update { it.copy(homeSections = mergedSections) }
         }
 
-        val filteredSearchResults = _uiState.value.searchResults.filterNot { item ->
-            item is SearchItem.Song && item.song.videoId == song.videoId
-        }
-        
         val updatedAlbumDetail = _uiState.value.albumDetail?.let { album ->
             album.copy(songs = album.songs.filterNot { it.videoId == song.videoId })
         }
@@ -2223,7 +2018,7 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
 
         _uiState.update { state ->
             state.copy(
-                searchResults = filteredSearchResults,
+                searchResults = state.searchResults.filterNot { it.searchSongId == song.videoId },
                 albumDetail = updatedAlbumDetail,
                 playlistDetail = updatedPlaylistDetail
             )
@@ -2270,7 +2065,7 @@ data class ExploreUiState(
     val searchQuery: String = "",
     val searchResults: List<SearchItem> = emptyList(),
     val suggestions: List<String> = emptyList(),
-    val isSearching: Boolean = false,
+    val searchStatus: ExploreSearchStatus = ExploreSearchStatus.IDLE,
     val isLoadingSuggestions: Boolean = false,
     val homeSections: List<HomeSection> = emptyList(),
     val isLoadingHome: Boolean = false,

@@ -172,7 +172,6 @@ import kotlinx.coroutines.launch
         var notifGranted by remember { mutableStateOf(notifPermission?.let { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED } ?: true) }
         var micGranted by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, micPermission) == PackageManager.PERMISSION_GRANTED) }
         
-        val allPermissionsGranted = audioGranted && notifGranted
     
         val permissionLauncher = rememberLauncherForActivityResult(
             contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -192,12 +191,10 @@ import kotlinx.coroutines.launch
     
         Scaffold(
             bottomBar = {
-                val isNextEnabled = if (pagerState.currentPage == 4) allPermissionsGranted else true
                 SetupBottomBar(
                     pagerState = pagerState,
-                    isNextEnabled = isNextEnabled,
                     onNextClicked = {
-                        if (isNextEnabled && pagerState.currentPage < pagerState.pageCount - 1) {
+                        if (pagerState.currentPage < pagerState.pageCount - 1) {
                             scope.launch {
                                 pagerState.animateScrollToPage(
                                     page = pagerState.currentPage + 1,
@@ -454,7 +451,7 @@ import kotlinx.coroutines.launch
             iconTint = MaterialTheme.colorScheme.onSurface
         ) {
             Text(
-                text = "Welcome\nto SpatialFlow.",
+                text = "Welcome\nto Lumen.",
                 style = MaterialTheme.typography.displayMedium,
                 fontWeight = FontWeight.Black,
                 fontSize = 42.sp,
@@ -469,7 +466,7 @@ import kotlinx.coroutines.launch
             )
             Spacer(modifier = Modifier.height(16.dp))
             Text(
-                text = "Lets setup the everything for you",
+                text = "Let's set up your player.",
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Normal,
                 fontSize = 18.sp,
@@ -1001,7 +998,7 @@ import kotlinx.coroutines.launch
             iconTint = MaterialTheme.colorScheme.onSurface
         ) {
             Text(
-                text = "Enable\nPermissions.",
+                text = "Optional\npermissions.",
                 style = MaterialTheme.typography.displayMedium,
                 fontWeight = FontWeight.Black,
                 fontSize = 42.sp,
@@ -1213,7 +1210,7 @@ import kotlinx.coroutines.launch
                 if (isLoggedIn || isSpotifyLoggedIn) {
                     Spacer(modifier = Modifier.height(20.dp))
                     Text(
-                        text = if (isLoggedIn) "Welcome,\n$userName" else "Welcome to\nSpatialFlow",
+                        text = if (isLoggedIn) "Welcome,\n$userName" else "Welcome to\nLumen",
                         style = MaterialTheme.typography.displayMedium,
                         fontWeight = FontWeight.Black,
                         fontSize = 42.sp,
@@ -1582,51 +1579,26 @@ import kotlinx.coroutines.launch
             listOf(
                 ExpressiveSocialItem(
                     title = "GitHub",
-                    description = "Star SpatialFlow repo and follow releases.",
+                    description = "Source and releases",
                     iconRes = R.drawable.ic_github,
-                    url = "https://github.com/MythicalSHUB/SpatialFlow",
+                    url = "https://github.com/thynomex/lumen",
                     brandColor = Color(0xFFA855F7),
                     containerColor = Color(0xFFA855F7).copy(alpha = 0.12f)
                 ),
                 ExpressiveSocialItem(
-                    title = "Telegram",
-                    description = "Join our Telegram channel and community.",
-                    iconRes = R.drawable.ic_telegram,
-                    url = "https://t.me/SpatialFlow",
+                    title = "Feedback",
+                    description = "Report a bug or suggest a feature.",
+                    iconRes = R.drawable.ic_github,
+                    url = "https://github.com/thynomex/lumen/issues",
                     brandColor = Color(0xFF24A1DE),
                     containerColor = Color(0xFF24A1DE).copy(alpha = 0.12f)
                 ),
-                ExpressiveSocialItem(
-                    title = "Ko-Fi",
-                    description = "Support SpatialFlow development on Ko-Fi.",
-                    iconRes = R.drawable.ic_kofi,
-                    url = "https://ko-fi.com/mythicalshub",
-                    brandColor = Color(0xFFFF5E5B),
-                    containerColor = Color(0xFFFF5E5B).copy(alpha = 0.12f)
-                ),
-                ExpressiveSocialItem(
-                    title = "Instagram",
-                    description = "Follow development & updates on Instagram.",
-                    iconRes = R.drawable.ic_instagram,
-                    url = "https://instagram.com/mythicalshub",
-                    brandColor = Color(0xFFE4405F),
-                    containerColor = Color(0xFFE4405F).copy(alpha = 0.12f)
-                ),
-                ExpressiveSocialItem(
-                    title = "YouTube",
-                    description = "Watch updates and spatial audio demos.",
-                    iconRes = R.drawable.ic_youtube,
-                    url = "https://youtube.com/@8dmusic_s",
-                    brandColor = Color(0xFFFF0000),
-                    containerColor = Color(0xFFFF0000).copy(alpha = 0.12f)
-                )
             )
         }
 
         ImmersivePageLayout(
             pageOffsetProvider = pageOffsetProvider,
-            drawableRes = null,
-            imageUrl = "https://github.com/MythicalSHUB.png"
+            drawableRes = R.drawable.ic_applogo
         ) {
             Column(
                 modifier = Modifier
@@ -1654,7 +1626,7 @@ import kotlinx.coroutines.launch
                 Spacer(modifier = Modifier.height(8.dp))
 
                 Text(
-                    text = "Follow development, report issues, or support SpatialFlow.",
+                    text = "Help shape the next version of Lumen.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 22.sp
@@ -1677,7 +1649,9 @@ import kotlinx.coroutines.launch
                         Surface(
                             onClick = {
                                 val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(item.url))
-                                context.startActivity(intent)
+                                runCatching { context.startActivity(intent) }.onFailure {
+                                    android.widget.Toast.makeText(context, "No browser available", android.widget.Toast.LENGTH_SHORT).show()
+                                }
                             },
                             shape = itemShape,
                             color = item.containerColor,
@@ -1749,7 +1723,6 @@ import kotlinx.coroutines.launch
     fun SetupBottomBar(
         modifier: Modifier = Modifier,
         pagerState: PagerState,
-        isNextEnabled: Boolean = true,
         onNextClicked: () -> Unit,
         onBackClicked: () -> Unit,
         onFinishClicked: () -> Unit
@@ -1851,7 +1824,6 @@ import kotlinx.coroutines.launch
                     }
     
                     val isLastPage = pagerState.currentPage == pagerState.pageCount - 1
-                    val fabAlpha by animateFloatAsState(if (isNextEnabled || isLastPage) 1f else 0.4f, label = "fab_alpha")
                     val fabEffectsSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
 
                     AnimatedContent(
@@ -1873,7 +1845,7 @@ import kotlinx.coroutines.launch
                             )
                         } else {
                             FloatingActionButton(
-                                onClick = { if (isNextEnabled) onNextClicked() },
+                                onClick = onNextClicked,
                                 shape = RoundedCornerShape(
                                     topStartPercent = animatedTopStart.toInt(),
                                     topEndPercent = animatedTopEnd.toInt(),
@@ -1885,7 +1857,6 @@ import kotlinx.coroutines.launch
                                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier
                                     .graphicsLayer {
-                                        alpha = fabAlpha
                                         rotationZ = animatedRotation
                                     }
                             ) {

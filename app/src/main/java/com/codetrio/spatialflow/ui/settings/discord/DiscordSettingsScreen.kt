@@ -506,10 +506,10 @@ fun DiscordSettingsScreen(
                                             Icon(Icons.Rounded.SmartButton, contentDescription = null)
                                         },
                                         headlineContent = {
-                                            Text("SpatialFlow Project Button")
+                                            Text("Lumen Project Button")
                                         },
                                         supportingContent = {
-                                            Text("Add a clickable 'SpatialFlow' button pointing to GitHub repository")
+                                            Text("Add a clickable 'Lumen' button pointing to GitHub repository")
                                         },
                                         trailingContent = {
                                             Switch(

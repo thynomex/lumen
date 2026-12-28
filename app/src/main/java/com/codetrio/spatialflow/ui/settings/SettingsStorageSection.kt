@@ -291,7 +291,7 @@ fun BackupRestoreScreen(
                             content = {
                                 Column {
                                     Text("Create Local Backup", style = MaterialTheme.typography.bodyLarge)
-                                    Text("Save JSON backup directly to Downloads/SpatialFlow/Backups/", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("Save JSON backup directly to Downloads/Lumen/Backups/", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             },
                             leadingContent = {
@@ -446,7 +446,7 @@ fun ExportOptionsBottomSheet(
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "Select elements to include in JSON backup (saved directly to Downloads/SpatialFlow/Backups):",
+                text = "Select elements to include in JSON backup (saved directly to Downloads/Lumen/Backups):",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -702,7 +702,7 @@ fun AutoBackupSettingsBottomSheet(
         ) {
             Text("Auto-Backup Schedule", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Text(
-                "Automatically generate local backups saved into SpatialFlow/Backups/",
+                "Automatically generate local backups saved into Lumen/Backups/",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

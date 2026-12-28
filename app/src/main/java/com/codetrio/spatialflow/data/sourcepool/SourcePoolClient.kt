@@ -75,7 +75,7 @@ object SourcePoolClient {
     }
 
     private val userAgent: String
-        get() = "SpatialFlow/${BuildConfig.VERSION_NAME} (Android)"
+        get() = "Lumen/${BuildConfig.VERSION_NAME} (Android)"
 
     private fun Request.Builder.applyPoolHeaders(
         context: Context?,

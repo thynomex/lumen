@@ -59,7 +59,7 @@ class AutoBackupWorker(
         fun resolveBackupsDir(context: Context): File {
             val publicDir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                "SpatialFlow/Backups"
+                "Lumen/Backups"
             )
             return try {
                 if (publicDir.exists() || publicDir.mkdirs()) {
@@ -89,7 +89,7 @@ class AutoBackupWorker(
         ): File = withContext(Dispatchers.IO) {
             val dir = resolveBackupsDir(context)
             val timeName = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
-            val destFile = File(dir, "spatialflow_backup_$timeName.json")
+            val destFile = File(dir, "lumen_backup_$timeName.json")
 
             val db = MusicDatabase.getDatabase(context)
             val playlistDao = db.playlistDao()

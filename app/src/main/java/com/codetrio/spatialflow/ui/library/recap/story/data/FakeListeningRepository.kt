@@ -120,7 +120,6 @@ class FakeListeningRepository : ListeningRepository {
 
             return ListeningRecapData(
                 year = year,
-                appName = "SPATIALFLOW",
                 userHandle = "LISTENER",
                 totalMinutes = 4_820L,
                 totalPlays = 1_412,

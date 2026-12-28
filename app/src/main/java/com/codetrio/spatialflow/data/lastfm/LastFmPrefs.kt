@@ -6,7 +6,7 @@ import androidx.core.content.edit
 
 /**
  * SharedPreferences persistence manager for all Last.fm integration data and settings.
- * Uses the primary "AppSettings" preferences file for consistency across SpatialFlow.
+ * Uses the primary "AppSettings" preferences file for consistency across Lumen.
  */
 object LastFmPrefs {
 

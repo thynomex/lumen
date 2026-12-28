@@ -1329,7 +1329,7 @@ fun StorageSmartTrimmingsCard(
                         fontWeight = FontWeight.Medium
                     )
                     Text(
-                        text = "Clean up temporary buffers every time SpatialFlow launches",
+                        text = "Clean up temporary buffers every time Lumen launches",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

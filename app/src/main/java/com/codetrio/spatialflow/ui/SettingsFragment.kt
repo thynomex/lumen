@@ -143,9 +143,6 @@ import com.codetrio.spatialflow.composableWithBlur
 import com.codetrio.spatialflow.domain.model.CacheBreakdown
 import com.codetrio.spatialflow.domain.model.CacheCategory
 import com.codetrio.spatialflow.domain.repository.LocalCacheDataSource
-import com.codetrio.spatialflow.ui.SettingsViewModel.Companion.KEY_AWAITING_SUPPORTER_REWARD
-import com.codetrio.spatialflow.ui.SettingsViewModel.Companion.KEY_IS_SUPPORTER
-import com.codetrio.spatialflow.ui.SettingsViewModel.Companion.KEY_SUPPORTER_REWARD_LAUNCH_TIME
 import com.codetrio.spatialflow.ui.SettingsViewModel.Companion.PREFS_NAME
 import com.codetrio.spatialflow.ui.animation.aospSharedAxisEnter
 import com.codetrio.spatialflow.ui.animation.aospSharedAxisExit
@@ -208,15 +205,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     )
     val darkMode: StateFlow<Boolean> = _darkMode.asStateFlow()
 
-    // ── Supporter State ───────────────────────────────────────────────────────
-    private val _isSupporter = MutableStateFlow(prefs.getBoolean(KEY_IS_SUPPORTER, false))
-    val isSupporter: StateFlow<Boolean> = _isSupporter.asStateFlow()
-
-    fun markSupporterUnlocked() {
-        _isSupporter.value = true
-        prefs.edit { putBoolean(KEY_IS_SUPPORTER, true) }
-    }
-
     fun setDarkMode(enabled: Boolean) {
         _darkMode.value = enabled
         prefs.edit {
@@ -276,9 +264,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setVibrationStrength(strength: Float) {
         _vibrationStrength.value = strength
         prefs.edit { putFloat(KEY_VIBRATION_STRENGTH, strength) }
-        if (strength > 0 && hasHaptics) {
-            com.codetrio.spatialflow.util.PlayerHapticManager.triggerSliderTick(context)
-        }
     }
 
     fun setHapticAudioMode(mode: String) {
@@ -500,8 +485,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             _seekBarStyle.value = sharedPreferences.getString(KEY_SEEKBAR_STYLE, "apple") ?: "apple"
         } else if (key == KEY_ARTWORK_DISPLAY_STYLE) {
             _artworkDisplayStyle.value = sharedPreferences.getString(KEY_ARTWORK_DISPLAY_STYLE, "always_immersive") ?: "always_immersive"
-        } else if (key == KEY_IS_SUPPORTER) {
-            _isSupporter.value = sharedPreferences.getBoolean(KEY_IS_SUPPORTER, false)
         } else if (key == KEY_AUTOMIX_ENABLED) {
             val enabled = sharedPreferences.getBoolean(KEY_AUTOMIX_ENABLED, false)
             _autoMixEnabled.value = enabled
@@ -1371,7 +1354,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun getBackupsDir(): File {
-        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SpatialFlow/Backups")
+        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Lumen/Backups")
         if (!dir.exists()) dir.mkdirs()
         return dir
     }
@@ -1379,9 +1362,13 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun scanLocalBackups(context: Context) {
         viewModelScope.launch(Dispatchers.IO) {
             val candidateDirs = listOf(
+                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Lumen/Backups"),
                 File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SpatialFlow/Backups"),
+                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Lumen"),
                 File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SpatialFlow"),
+                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "Lumen/Backups"),
                 File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "SpatialFlow/Backups"),
+                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "Lumen"),
                 File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "SpatialFlow"),
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
@@ -1395,7 +1382,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                             val lower = name.lowercase()
                             lower.endsWith(".json") && (
                                 lower == "backup.json" ||
-                                lower.contains("spatialflow") ||
+                                lower.contains("lumen") || lower.contains("spatialflow") ||
                                 lower.contains("backup")
                             )
                         } ?: emptyArray()
@@ -1490,7 +1477,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 scanLocalBackups(context)
 
                 withContext(Dispatchers.Main) {
-                    onResult(true, "Saved to SpatialFlow/Backups/${destFile.name}", Uri.fromFile(destFile))
+                    onResult(true, "Saved to Lumen/Backups/${destFile.name}", Uri.fromFile(destFile))
                 }
             } catch (e: Exception) {
                 android.util.Log.e("SettingsViewModel", "Failed to export backup to default folder", e)
@@ -1896,9 +1883,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     companion object {
         const val PREFS_NAME = "AppSettings"
-        const val KEY_IS_SUPPORTER = "is_supporter"
-        const val KEY_AWAITING_SUPPORTER_REWARD = "awaiting_supporter_reward"
-        const val KEY_SUPPORTER_REWARD_LAUNCH_TIME = "supporter_reward_launch_time"
         const val KEY_DARK_MODE = "dark_mode"
         const val KEY_NAVIGATION_BLUR = "navigation_blur"
         const val KEY_TAB_SWITCH_BLUR = "tab_switch_blur"
@@ -2494,60 +2478,6 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
     }
 
     composableWithBlur(
-        route = SettingsRoute.MuzoSettings.route,
-        enterTransition = enterAnim,
-        exitTransition = exitAnim,
-        popEnterTransition = popEnterAnim,
-        popExitTransition = popExitAnim,
-        enableBlur = false
-    ) {
-        com.codetrio.spatialflow.ui.settings.muzo.MuzoSettingsScreen(
-            navController = navController
-        )
-    }
-
-    composableWithBlur(
-        route = SettingsRoute.MuzoCloudAccount.route,
-        enterTransition = enterAnim,
-        exitTransition = exitAnim,
-        popEnterTransition = popEnterAnim,
-        popExitTransition = popExitAnim,
-        enableBlur = false
-    ) {
-        com.codetrio.spatialflow.ui.muzocloud.MuzoCloudAccountScreen(
-            onNavigateBack = { navController.navigateUp() },
-            onOpenSocial = { navController.navigate(SettingsRoute.MuzoSocial.route) }
-        )
-    }
-
-    composableWithBlur(
-        route = SettingsRoute.MuzoSignIn.route,
-        enterTransition = enterAnim,
-        exitTransition = exitAnim,
-        popEnterTransition = popEnterAnim,
-        popExitTransition = popExitAnim,
-        enableBlur = false
-    ) {
-        com.codetrio.spatialflow.ui.muzocloud.MuzoSignInScreen(
-            onSignInSuccess = { navController.navigateUp() },
-            onNavigateUp = { navController.navigateUp() }
-        )
-    }
-
-    composableWithBlur(
-        route = SettingsRoute.MuzoSocial.route,
-        enterTransition = enterAnim,
-        exitTransition = exitAnim,
-        popEnterTransition = popEnterAnim,
-        popExitTransition = popExitAnim,
-        enableBlur = false
-    ) {
-        com.codetrio.spatialflow.ui.muzocloud.MuzoSocialScreen(
-            onNavigateBack = { navController.navigateUp() }
-        )
-    }
-
-    composableWithBlur(
         route = SettingsRoute.TelegramSettings.route,
         enterTransition = enterAnim,
         exitTransition = exitAnim,
@@ -2675,10 +2605,6 @@ sealed class SettingsRoute(val route: String) {
     object DeezerSignIn : SettingsRoute("deezer_signin")
     object TidalSettings : SettingsRoute("tidal_settings")
     object TidalSignIn : SettingsRoute("tidal_signin")
-    object MuzoSettings : SettingsRoute("muzo_settings")
-    object MuzoCloudAccount : SettingsRoute("muzocloud_account")
-    object MuzoSignIn : SettingsRoute("muzo_signin")
-    object MuzoSocial : SettingsRoute("muzocloud_social")
     object TelegramSettings : SettingsRoute("telegram_settings")
     object TelegramLogin : SettingsRoute("telegram_login")
     object TelegramBrowse : SettingsRoute("telegram_browse")
@@ -2783,10 +2709,6 @@ private fun SettingsMainScreen(navController: androidx.navigation.NavController)
     val context = LocalContext.current
     val mainActivity = context as? MainActivity
 
-    LaunchedEffect(context) {
-        com.codetrio.spatialflow.data.muzocloud.MuzoCloudClient.ensureInitialized(context)
-    }
-
     val nestedScrollConnection = remember(isLandscape, mainActivity) {
         object : NestedScrollConnection {
             override fun onPostScroll(
@@ -2842,24 +2764,6 @@ private fun SettingsMainScreen(navController: androidx.navigation.NavController)
             )
         }
 
-        item(key = "supporter_banner", contentType = "supporter_banner") {
-            SupporterBannerSection()
-            Spacer(modifier = Modifier.height(12.dp))
-        }
-
-        item(key = "muzo_profile_hero", contentType = "profile_hero") {
-            MuzoProfileHeroSection(
-                onOpenProfile = {
-                    val loggedIn = com.codetrio.spatialflow.data.muzocloud.MuzoCloudClient.isLoggedIn.value
-                    navController.navigate(
-                        if (loggedIn) SettingsRoute.MuzoCloudAccount.route else SettingsRoute.MuzoSignIn.route
-                    )
-                },
-                onOpenFriends = { navController.navigate(SettingsRoute.MuzoSocial.route) }
-            )
-            Spacer(modifier = Modifier.height(20.dp))
-        }
-
         itemsIndexed(
             items = SETTINGS_MAIN_CATEGORIES,
             key = { _, category -> category.key },
@@ -2913,67 +2817,6 @@ private fun SettingsMainScreen(navController: androidx.navigation.NavController)
 }
 
 @Composable
-private fun SupporterBannerSection() {
-    val context = LocalContext.current
-    val prefs = remember(context) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    }
-    val isSupporter by prefs.observeKey(KEY_IS_SUPPORTER, false)
-    var showSupportBottomSheet by remember { mutableStateOf(false) }
-
-    SupporterBannerCard(
-        isSupporter = isSupporter,
-        onOpenSupportSheet = { showSupportBottomSheet = true }
-    )
-
-    if (showSupportBottomSheet) {
-        com.codetrio.spatialflow.ui.settings.SupportBottomSheet(
-            isSupporter = isSupporter,
-            onDismissRequest = { showSupportBottomSheet = false },
-            onOpenSupportSite = {
-                try {
-                    prefs.edit {
-                        putBoolean(KEY_AWAITING_SUPPORTER_REWARD, true)
-                        putLong(KEY_SUPPORTER_REWARD_LAUNCH_TIME, System.currentTimeMillis())
-                    }
-                    val intent = Intent(Intent.ACTION_VIEW, "https://supportspatialflow.vercel.app/".toUri())
-                    context.startActivity(intent)
-                } catch (_: Exception) {
-                    android.widget.Toast.makeText(context, "Could not open browser", android.widget.Toast.LENGTH_SHORT).show()
-                }
-            }
-        )
-    }
-}
-
-@Composable
-private fun MuzoProfileHeroSection(
-    onOpenProfile: () -> Unit,
-    onOpenFriends: () -> Unit
-) {
-    val isMuzoLoggedIn by com.codetrio.spatialflow.data.muzocloud.MuzoCloudClient.isLoggedIn.collectAsStateWithLifecycle()
-    val muzoUser by com.codetrio.spatialflow.data.muzocloud.MuzoCloudClient.currentUser.collectAsStateWithLifecycle()
-
-    MuzoProfileHeroCard(
-        isLoggedIn = isMuzoLoggedIn,
-        user = muzoUser,
-        onOpenProfile = onOpenProfile,
-        onOpenFriends = onOpenFriends
-    )
-}
-
-@Composable
-private fun MuzoFriendsUnreadBadge() {
-    val unreadCounts by com.codetrio.spatialflow.data.muzocloud.MuzoRealtimeClient.unreadCounts.collectAsStateWithLifecycle()
-    val unreadCount = remember(unreadCounts) { unreadCounts.values.sum() }
-    if (unreadCount > 0) {
-        Badge {
-            Text(if (unreadCount > 99) "99+" else "$unreadCount")
-        }
-    }
-}
-
-@Composable
 private fun SettingsCategoryItem(
     title: String,
     subtitle: String,
@@ -3011,238 +2854,6 @@ private fun SettingsCategoryItem(
         modifier = Modifier.clickable { onClick() }
     )
 }
-
-@Composable
-private fun MuzoProfileHeroCard(
-    isLoggedIn: Boolean,
-    user: com.codetrio.spatialflow.data.muzocloud.MuzoCloudUser?,
-    unreadCount: Int? = null,
-    onOpenProfile: () -> Unit,
-    onOpenFriends: () -> Unit
-) {
-    val haptic = LocalHapticFeedback.current
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = SpatialShapes.Large,
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-        ),
-        onClick = {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            onOpenProfile()
-        }
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            val avatarUrl = user?.bestAvatar
-            if (isLoggedIn && !avatarUrl.isNullOrBlank()) {
-                com.codetrio.spatialflow.ui.explore.SpatialImage(
-                    model = avatarUrl,
-                    contentDescription = user.displayTitle,
-                    size = com.codetrio.spatialflow.ui.explore.ImageSemanticSize.AvatarSmall,
-                    shape = CircleShape,
-                    innerBorder = null,
-                    showShimmer = false,
-                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                    modifier = Modifier.size(52.dp)
-                )
-            } else {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.size(52.dp)
-                ) {
-                    if (isLoggedIn) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                            Text(
-                                text = (user?.displayTitle?.firstOrNull() ?: 'M').uppercase(),
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
-                    } else {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                            Icon(
-                                imageVector = Icons.Rounded.AccountCircle,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (isLoggedIn) (user?.displayTitle ?: "Muzo Listener") else "Sign in with Muzo",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = if (isLoggedIn) {
-                        val handle = user?.username?.takeIf { it.isNotBlank() }?.let { "@$it" }
-                        handle ?: user?.email.orEmpty().ifBlank { "Profile & Connectors" }
-                    } else {
-                        "Profile, Friends, Chats & Connectors"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            if (isLoggedIn) {
-                FilledTonalButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onOpenFriends()
-                    },
-                    shape = SpatialShapes.Pill,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    BadgedBox(
-                        badge = {
-                            if (unreadCount != null) {
-                                if (unreadCount > 0) {
-                                    Badge {
-                                        Text(if (unreadCount > 99) "99+" else "$unreadCount")
-                                    }
-                                }
-                            } else {
-                                MuzoFriendsUnreadBadge()
-                            }
-                        }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Group,
-                            contentDescription = "Friends",
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Friends",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            } else {
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SupporterBannerCard(
-    isSupporter: Boolean,
-    onOpenSupportSheet: () -> Unit
-) {
-    val haptic = LocalHapticFeedback.current
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = SpatialShapes.Large,
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer
-        ),
-        onClick = {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            onOpenSupportSheet()
-        }
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Surface(
-                shape = SpatialShapes.Medium,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.size(36.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                    Icon(
-                        imageVector = if (isSupporter) Icons.Rounded.Verified else Icons.Rounded.Favorite,
-                        contentDescription = if (isSupporter) "Supporter" else "Support",
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = if (isSupporter) "SpatialFlow Supporter" else "Support SpatialFlow",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (isSupporter) {
-                        Surface(
-                            shape = SpatialShapes.Pill,
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        ) {
-                            Text(
-                                text = "ACTIVE",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 0.5.sp
-                                ),
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                }
-                Text(
-                    text = if (isSupporter) "Thank you for supporting!" else "Star, offer, or direct tip",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-
-
-
-
-
 
 @Composable
 private fun NavigationBlurRow(checked: Boolean, onToggle: (Boolean) -> Unit) {
@@ -3538,72 +3149,11 @@ private fun FeedbackScreen(navController: androidx.navigation.NavController) {
                                     "UTF-8"
                                 )
                                 val url =
-                                    "https://github.com/MythicalSHUB/SpatialFlow/issues/new?title=$title&body=$body"
+                                    "https://github.com/thynomex/lumen/issues/new?title=$title&body=$body"
                                 runCatching {
                                     context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
                                 }.onFailure {
                                     SnackbarController.showMessage("No browser app found to open link")
-                                }
-                            }
-                        )
-                    },
-                    {
-                        ListItem(
-                            headlineContent = {
-                                Text(
-                                    "Report Bug via Telegram",
-                                    style = MaterialTheme.typography.bodyLarge
-                                )
-                            },
-                            supportingContent = {
-                                Text(
-                                    "Share pre-filled device and app details directly to Telegram",
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                            },
-                            leadingContent = {
-                                Icon(
-                                    painter = painterResource(id = R.drawable.ic_telegram),
-                                    null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            modifier = Modifier.clickable {
-                                val telegramMsg =
-                                    "SPATIALFLOW BUG REPORT\n\n$debugInfo\n\nDescribe the bug/issue below:\n"
-                                val url = "https://t.me/share/url?url=&text=${
-                                    URLEncoder.encode(
-                                        telegramMsg,
-                                        "UTF-8"
-                                    )
-                                }"
-                                try {
-                                    context.startActivity(
-                                        Intent(
-                                            Intent.ACTION_VIEW,
-                                            Uri.parse(url)
-                                        )
-                                    )
-                                } catch (e: Exception) {
-                                    val clipboardManager =
-                                        context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    val clip = ClipData.newPlainText("Bug Report", telegramMsg)
-                                    clipboardManager.setPrimaryClip(clip)
-                                    android.widget.Toast.makeText(
-                                        context,
-                                        "Report template copied. Paste in Telegram.",
-                                        android.widget.Toast.LENGTH_LONG
-                                    ).show()
-                                    runCatching {
-                                        context.startActivity(
-                                            Intent(
-                                                Intent.ACTION_VIEW,
-                                                Uri.parse("https://t.me/SpatialFlow")
-                                            )
-                                        )
-                                    }
                                 }
                             }
                         )
@@ -3618,7 +3168,7 @@ private fun FeedbackScreen(navController: androidx.navigation.NavController) {
                             },
                             supportingContent = {
                                 Text(
-                                    "Suggest a new feature for SpatialFlow",
+                                    "Suggest a new feature for Lumen",
                                     style = MaterialTheme.typography.bodyMedium
                                 )
                             },
@@ -3637,7 +3187,7 @@ private fun FeedbackScreen(navController: androidx.navigation.NavController) {
                                     "UTF-8"
                                 )
                                 val url =
-                                    "https://github.com/MythicalSHUB/SpatialFlow/issues/new?title=$title&body=$body"
+                                    "https://github.com/thynomex/lumen/issues/new?title=$title&body=$body"
                                 runCatching {
                                     context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
                                 }.onFailure {
@@ -3646,49 +3196,6 @@ private fun FeedbackScreen(navController: androidx.navigation.NavController) {
                             }
                         )
                     },
-                    {
-                        ListItem(
-                            headlineContent = {
-                                Text(
-                                    "Join Telegram Community",
-                                    style = MaterialTheme.typography.bodyLarge
-                                )
-                            },
-                            supportingContent = {
-                                Text(
-                                    "Chat with the community and developer",
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                            },
-                            leadingContent = {
-                                Icon(
-                                    painter = painterResource(id = R.drawable.ic_telegram),
-                                    null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            modifier = Modifier.clickable {
-                                try {
-                                    runCatching {
-                                        context.startActivity(
-                                            Intent(
-                                                Intent.ACTION_VIEW,
-                                                Uri.parse("https://t.me/SpatialFlow")
-                                            )
-                                        )
-                                    }
-                                } catch (e: Exception) {
-                                    android.widget.Toast.makeText(
-                                        context,
-                                        "Could not open Telegram link",
-                                        android.widget.Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            }
-                        )
-                    }
                 )
             )
 

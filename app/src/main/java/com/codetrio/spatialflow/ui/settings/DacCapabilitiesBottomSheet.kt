@@ -740,7 +740,7 @@ private fun DacDiagnosticsPage(
             onClick = {
                 val fullReport = AudioPlaybackService.dumpBitPerfectDiagnostics()
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                clipboard?.setPrimaryClip(ClipData.newPlainText("SpatialFlow Bit-Perfect Diagnostics", fullReport))
+                clipboard?.setPrimaryClip(ClipData.newPlainText("Lumen Bit-Perfect Diagnostics", fullReport))
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 SnackbarController.showMessage("Full diagnostics log copied to clipboard")
             },

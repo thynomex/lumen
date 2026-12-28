@@ -43,7 +43,7 @@ internal object DirectLyricsHelper {
         params.forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
         val request = Request.Builder()
             .url(urlBuilder.build())
-            .header("User-Agent", "SpatialFlow/1.8 (Android)")
+            .header("User-Agent", "Lumen/1.8 (Android)")
             .get()
             .build()
         return client.newCall(request).execute().use { resp ->
@@ -59,7 +59,7 @@ internal object DirectLyricsHelper {
     ): String? {
         val builder = Request.Builder()
             .url(url)
-            .header("User-Agent", "SpatialFlow/1.8 (Android)")
+            .header("User-Agent", "Lumen/1.8 (Android)")
             .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
         if (!bearerToken.isNullOrBlank()) {
             builder.header("Authorization", "Bearer $bearerToken")

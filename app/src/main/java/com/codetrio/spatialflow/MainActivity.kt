@@ -125,7 +125,6 @@ import com.codetrio.spatialflow.ui.animation.mainRootEnterTransition
 import com.codetrio.spatialflow.ui.animation.mainRootExitTransition
 import com.codetrio.spatialflow.ui.components.CrashReportBottomSheet
 import com.codetrio.spatialflow.ui.components.SpatialSplashScreen
-import com.codetrio.spatialflow.ui.components.TelegramJoinDialog
 import com.codetrio.spatialflow.ui.components.YoutubeConnectionBanner
 import com.codetrio.spatialflow.ui.components.LiquidGlassShaderStyle
 import com.codetrio.spatialflow.ui.components.rememberLiquidGlassSettings
@@ -211,13 +210,11 @@ class MainActivity : AppCompatActivity() {
             isServiceBound = true
             audioService?.let {
                 playerViewModel.audioService = it
-                it.hapticManager.attachView(window.decorView)
             }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             Log.d(TAG, "Service disconnected")
-            audioService?.hapticManager?.detachView()
             isServiceBound = false
             audioService = null
         }
@@ -318,55 +315,6 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            var showTelegramDialog by remember { mutableStateOf(false) }
-            var showSupportBottomSheet by remember { mutableStateOf(false) }
-            val isSupporter by prefs.observeKey("is_supporter", false)
-            val supportDateFormat = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US) }
-
-            LaunchedEffect(hasSeenOnboarding) {
-                if (hasSeenOnboarding) {
-                    val promptToday = withContext(Dispatchers.IO) {
-                        val tgPrefs = getSharedPreferences("telegram_prefs", MODE_PRIVATE)
-                        val hasShownDialog = tgPrefs.getBoolean("has_shown_join_dialog", false)
-                        if (!hasShownDialog) {
-                            "telegram"
-                        } else {
-                            // At most 2x per day at random times (with >= 4h gap between prompts)
-                            val todayStr = supportDateFormat.format(java.util.Date())
-                            val lastPromptDate = prefs.getString("last_support_sheet_date", "")
-                            val countToday = if (lastPromptDate == todayStr) {
-                                prefs.getInt("support_sheet_count_today", 1)
-                            } else {
-                                0
-                            }
-                            val lastShownMs = prefs.getLong("last_support_sheet_time_ms", 0L)
-                            val minGapMs = 4 * 60 * 60 * 1000L
-                            val canShowAgainToday = lastPromptDate != todayStr ||
-                                (System.currentTimeMillis() - lastShownMs >= minGapMs)
-                            if (countToday < 2 && canShowAgainToday && kotlin.random.Random.nextFloat() < 0.35f) {
-                                "$todayStr:${countToday + 1}"
-                            } else {
-                                null
-                            }
-                        }
-                    }
-                    if (promptToday == "telegram") {
-                        showTelegramDialog = true
-                    } else if (promptToday != null) {
-                        kotlinx.coroutines.delay(2500)
-                        val parts = promptToday.split(":")
-                        val dateStr = parts.getOrNull(0).orEmpty()
-                        val newCount = parts.getOrNull(1)?.toIntOrNull() ?: 1
-                        prefs.edit {
-                            putString("last_support_sheet_date", dateStr)
-                            putInt("support_sheet_count_today", newCount)
-                            putLong("last_support_sheet_time_ms", System.currentTimeMillis())
-                        }
-                        showSupportBottomSheet = true
-                    }
-                }
-            }
-
             val forceHighRefreshRate by prefs.observeKey("force_high_refresh_rate", true)
             val supportedHighestFps = com.codetrio.spatialflow.util.rememberSupportedHighestFps()
             val isHighRefreshRateSupported = supportedHighestFps > 60.5f
@@ -383,44 +331,6 @@ class MainActivity : AppCompatActivity() {
                 windowSizeClass = windowSizeClass
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    if (showTelegramDialog) {
-                    TelegramJoinDialog(
-                        onDismiss = {
-                            val tgPrefs = getSharedPreferences("telegram_prefs", MODE_PRIVATE)
-                            tgPrefs.edit().putBoolean("has_shown_join_dialog", true).apply()
-                            showTelegramDialog = false
-                        },
-                        onJoin = {
-                            val tgPrefs = getSharedPreferences("telegram_prefs", MODE_PRIVATE)
-                            tgPrefs.edit().putBoolean("has_shown_join_dialog", true).apply()
-                            showTelegramDialog = false
-                            try {
-                                com.codetrio.spatialflow.util.TelegramHelper.openTelegram(this@MainActivity, domain = "SpatialFlow")
-                            } catch (e: Exception) {
-                                com.codetrio.spatialflow.ui.SnackbarController.showMessage("Could not open Telegram")
-                            }
-                        }
-                    )
-                }
-
-                if (showSupportBottomSheet) {
-                    com.codetrio.spatialflow.ui.settings.SupportBottomSheet(
-                        isSupporter = isSupporter,
-                        onDismissRequest = { showSupportBottomSheet = false },
-                        onOpenSupportSite = {
-                            try {
-                                prefs.edit()
-                                    .putBoolean("awaiting_supporter_reward", true)
-                                    .putLong("supporter_reward_launch_time", System.currentTimeMillis())
-                                    .apply()
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://supportspatialflow.vercel.app/"))
-                                this@MainActivity.startActivity(intent)
-                            } catch (_: Exception) {
-                                com.codetrio.spatialflow.ui.SnackbarController.showMessage("Could not open browser")
-                            }
-                        }
-                    )
-                }
                 crashLog?.let { log ->
                     CrashReportBottomSheet(
                         crashLog = log,
@@ -457,15 +367,6 @@ class MainActivity : AppCompatActivity() {
                     LocalAppHazeState provides appHazeState,
                     LocalAppBackdrop provides backdropNavGlass
                 ) {
-                    val composeView = androidx.compose.ui.platform.LocalView.current
-                    val serviceState by playerViewModel.audioServiceState.collectAsStateWithLifecycle()
-                    DisposableEffect(composeView, serviceState) {
-                        val haptic = serviceState?.hapticManager ?: playerViewModel.hapticManager
-                        haptic?.attachView(composeView)
-                        onDispose {
-                            haptic?.detachView()
-                        }
-                    }
                     val currentNavController = rememberNavController()
                 LaunchedEffect(currentNavController) {
                     navController = currentNavController
@@ -1143,7 +1044,7 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
 
-                            if (currentRoute != "onboarding" && currentRoute != "google_signin" && currentRoute != "spotify_signin" && currentRoute != "lastfm_signin" && currentRoute != "muzo_signin") {
+                            if (currentRoute != "onboarding" && currentRoute != "google_signin" && currentRoute != "spotify_signin" && currentRoute != "lastfm_signin") {
                                 PlayerBottomSheetCompose(
                                     activity = this@MainActivity,
                                     viewModel = playerViewModel
@@ -1169,7 +1070,7 @@ class MainActivity : AppCompatActivity() {
     }
 
         updateManager = UpdateManager(this)
-        if (!handleIntent(intent)) {
+        if (!handleIntent(intent) && BuildConfig.BUILD_TYPE == "release") {
             checkForUpdateOnLaunch()
         }
     }
@@ -1298,7 +1199,7 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                val client = GitHubReleaseClient("MythicalSHUB", "SpatialFlow")
+                val client = GitHubReleaseClient("thynomex", "lumen")
                 val release = client.latestRelease ?: return@launch
                 getSharedPreferences(UpdateManager.PREFS_NAME, MODE_PRIVATE)
                     .edit { putLong("last_update_check", System.currentTimeMillis()) }
@@ -1401,7 +1302,6 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         setupSystemBars()
-        checkAwaitingSupporterStatus()
         AudioPlaybackService.currentInstance?.syncVisualizerTap()
     }
 
@@ -1470,36 +1370,7 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val prefs = getSharedPreferences("AppSettings", MODE_PRIVATE)
-        if (prefs.getBoolean("awaiting_supporter_reward", false)) {
-            unlockSupporterStatus()
-        }
         handleIntent(intent)
-    }
-
-    private fun checkAwaitingSupporterStatus() {
-        val prefs = getSharedPreferences("AppSettings", MODE_PRIVATE)
-        val isAwaiting = prefs.getBoolean("awaiting_supporter_reward", false)
-        if (isAwaiting) {
-            val launchTime = prefs.getLong("supporter_reward_launch_time", 0L)
-            val elapsed = System.currentTimeMillis() - launchTime
-            // If at least 8 seconds have elapsed since opening the supporter website (covers navigating site + ad countdown)
-            if (elapsed >= 8_000L) {
-                unlockSupporterStatus()
-            }
-        }
-    }
-
-    private fun unlockSupporterStatus() {
-        val prefs = getSharedPreferences("AppSettings", MODE_PRIVATE)
-        val alreadySupporter = prefs.getBoolean("is_supporter", false)
-        prefs.edit()
-            .putBoolean("is_supporter", true)
-            .putBoolean("awaiting_supporter_reward", false)
-            .apply()
-        if (!alreadySupporter) {
-            com.codetrio.spatialflow.ui.SnackbarController.showMessage("Thank you for supporting SpatialFlow! Supporter badge unlocked.")
-        }
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
@@ -1552,7 +1423,7 @@ class MainActivity : AppCompatActivity() {
                         return true
                     }
 
-                    if (url.contains("youtube.com") || url.contains("youtu.be") || url.startsWith("spatialflow://")) {
+                    if (url.contains("youtube.com") || url.contains("youtu.be") || url.startsWith("lumen://") || url.startsWith("spatialflow://")) {
                         exploreViewModel.onAction(com.codetrio.spatialflow.viewmodel.ExploreAction.OnHandleDeepLink(url))
                         try {
                             if (navController?.currentDestination?.route != "explore") {
@@ -1572,28 +1443,10 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            val prefs = getSharedPreferences("AppSettings", MODE_PRIVATE)
-            val isSupporterReward = intent.getBooleanExtra("supporter_reward", false) ||
-                intent.getStringExtra("browser_fallback_url")?.contains("supportspatialflow") == true ||
-                intent.dataString?.contains("supportspatialflow") == true ||
-                intent.dataString?.contains("reward") == true ||
-                (intent.action == Intent.ACTION_MAIN && prefs.getBoolean("awaiting_supporter_reward", false))
-            if (isSupporterReward) {
-                unlockSupporterStatus()
-            }
-
             if (Intent.ACTION_VIEW == intent.action || "android.intent.action.MUSIC_PLAYER" == intent.action) {
                 intent.data?.let { uri ->
                     val scheme = uri.scheme?.lowercase()
                     val host = uri.host?.lowercase()
-                    if (scheme == "spatialflow" && (host == "supporter" || host == "reward")) {
-                        unlockSupporterStatus()
-                        return true
-                    }
-                    if (host == "supportspatialflow.vercel.app" && uri.path?.contains("reward") == true) {
-                        unlockSupporterStatus()
-                        return true
-                    }
                     if (scheme == "spotify") {
                         val playlistId = extractSpotifyPlaylistId(uri.toString())
                         if (!playlistId.isNullOrBlank()) {
@@ -1605,35 +1458,8 @@ class MainActivity : AppCompatActivity() {
                             return true
                         }
                     }
-                    if (scheme == "spatialflow") {
-                        if (host == "muzo-connect") {
-                            val authError = uri.getQueryParameter("error")
-                            if (!authError.isNullOrBlank()) {
-                                com.codetrio.spatialflow.data.muzo.MuzoAccountManager.clearPendingConnect(applicationContext)
-                                com.codetrio.spatialflow.ui.SnackbarController.showMessage("Muzo Data sign-in cancelled")
-                                return true
-                            }
-                            val code = uri.getQueryParameter("code").orEmpty()
-                            val state = uri.getQueryParameter("state").orEmpty()
-                            if (code.isNotBlank() && state.isNotBlank()) {
-                                lifecycleScope.launch {
-                                    com.codetrio.spatialflow.data.muzo.MuzoAccountManager
-                                        .completeConnectFlow(applicationContext, code, state)
-                                        .onSuccess { label ->
-                                            com.codetrio.spatialflow.ui.SnackbarController.showMessage("Connected to Muzo Data ($label)")
-                                        }
-                                        .onFailure { err ->
-                                            val msg = if (err is SecurityException) {
-                                                "Muzo Data authorization expired. Please try again."
-                                            } else {
-                                                err.message ?: "Muzo Data connection failed"
-                                            }
-                                            com.codetrio.spatialflow.ui.SnackbarController.showMessage(msg)
-                                        }
-                                }
-                                return true
-                            }
-                        } else if (uri.host == "lastfm-auth") {
+                    if (scheme == "lumen" || scheme == "spatialflow") {
+                        if (uri.host == "lastfm-auth") {
                             val token = uri.getQueryParameter("token")
                             if (!token.isNullOrBlank()) {
                                 lastFmViewModel.loginWithToken(token) { success, error ->

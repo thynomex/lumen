@@ -22,7 +22,7 @@ enum class LiquidGlassShaderStyle(val key: String, val label: String) {
 }
 
 enum class LiquidGlassPreset(val id: String, val title: String, val subtitle: String) {
-    SPATIAL_DEFAULT("spatial_default", "SpatialFlow Classic", "Original vibrancy, 1.65x saturation & 100% crispness"),
+    SPATIAL_DEFAULT("spatial_default", "Lumen Classic", "Original vibrancy, 1.65x saturation & 100% crispness"),
     IOS27_CRYSTAL("ios27_crystal", "iOS 27 Crystal", "Paraxial prism, meniscus edge & rim light"),
     FROSTED_VELVET("frosted_velvet", "Frosted Velvet", "Softer blur & subtle dispersion"),
     PERFORMANCE("performance", "Performance 0.5x", "50% backdrop scale & 30 FPS cap")

@@ -8,11 +8,21 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.dp
 import com.codetrio.spatialflow.ui.explore.ImageSemanticSize
 import com.codetrio.spatialflow.ui.explore.SpatialImage
 
@@ -41,6 +51,7 @@ fun ImmersiveStaticArtwork(
             contentAlignment = Alignment.TopCenter,
             modifier = Modifier.fillMaxSize()
         ) { targetModel ->
+            var missingArt by remember(targetModel) { mutableStateOf(targetModel == null) }
             if (targetModel != null) {
                 SpatialImage(
                     model = targetModel,
@@ -50,8 +61,20 @@ fun ImmersiveStaticArtwork(
                     innerBorder = null,
                     contentScale = ContentScale.Crop,
                     alignment = Alignment.TopCenter,
+                    onError = { missingArt = true },
+                    onSuccess = { missingArt = false },
                     modifier = Modifier.fillMaxSize()
                 )
+            }
+            if (missingArt) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.MusicNote,
+                        contentDescription = null,
+                        modifier = Modifier.size(96.dp),
+                        tint = Color.White.copy(alpha = 0.5f)
+                    )
+                }
             }
         }
     }

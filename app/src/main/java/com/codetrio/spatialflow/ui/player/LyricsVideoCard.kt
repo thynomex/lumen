@@ -802,7 +802,7 @@ fun LyricsVideoCard(
                         )
                         Spacer(Modifier.width(badgeGap))
                         Text(
-                            text = "SpatialFlow",
+                            text = "Lumen",
                             fontFamily = mainFontFamily,
                             color = Color.White,
                             fontSize = badgeFontSize,

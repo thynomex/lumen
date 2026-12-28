@@ -389,7 +389,7 @@ object ComposeToImage {
             val badgeMetrics = badgeTextPaint.fontMetrics
             val badgeX = textLeft + logoSize + (cardWidth * 0.012f)
             val badgeY = metaY + (logoSize / 2f) - ((badgeMetrics.ascent + badgeMetrics.descent) / 2f)
-            canvas.drawText("SpatialFlow", badgeX, badgeY, badgeTextPaint)
+            canvas.drawText("Lumen", badgeX, badgeY, badgeTextPaint)
         }
 
         bitmap
@@ -592,7 +592,7 @@ object ComposeToImage {
         val badgeMetrics = badgeTextPaint.fontMetrics
         val badgeX = cardLeft + cardPadding + badgeIconSize + 12f
         val textBaselineY = badgeY + (badgeIconSize / 2f) - ((badgeMetrics.ascent + badgeMetrics.descent) / 2f)
-        canvas.drawText("SpatialFlow", badgeX, textBaselineY, badgeTextPaint)
+        canvas.drawText("Lumen", badgeX, textBaselineY, badgeTextPaint)
 
         bitmap
     }
@@ -608,7 +608,7 @@ object ComposeToImage {
             val contentValues = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, "$fileName.png")
                 put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
-                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/SpatialFlow")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Lumen")
             }
             val uri = context.contentResolver.insert(
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI,

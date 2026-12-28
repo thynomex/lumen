@@ -37,7 +37,7 @@ object LogExportHelper {
             }
 
             val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val logFile = File(logsDir, "SpatialFlow_Logs_$timestamp.txt")
+            val logFile = File(logsDir, "Lumen_Logs_$timestamp.txt")
 
             val header = buildString {
                 appendLine("==================================================")
@@ -76,7 +76,7 @@ object LogExportHelper {
                         val process = Runtime.getRuntime().exec(arrayOf("logcat", "-d", "-v", "time", "*:V"))
                         process.inputStream.bufferedReader().useLines { lines ->
                             val myPid = android.os.Process.myPid().toString()
-                            lines.filter { it.contains(myPid) || it.contains("SpatialFlow") || it.contains("AudioPlaybackService") }
+                            lines.filter { it.contains(myPid) || it.contains("Lumen") || it.contains("AudioPlaybackService") }
                                 .toList()
                                 .takeLast(3000)
                                 .forEach { line: String ->
@@ -107,10 +107,10 @@ object LogExportHelper {
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, "SpatialFlow Debug Logs (${file.name})")
+                putExtra(Intent.EXTRA_SUBJECT, "Lumen Debug Logs (${file.name})")
                 putExtra(
                     Intent.EXTRA_TEXT,
-                    "SpatialFlow diagnostic logs attached: ${file.name} (${file.length() / 1024} KB)"
+                    "Lumen diagnostic logs attached: ${file.name} (${file.length() / 1024} KB)"
                 )
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }

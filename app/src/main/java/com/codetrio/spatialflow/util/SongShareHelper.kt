@@ -214,7 +214,7 @@ object SongShareHelper {
                 type = "image/png"
                 putExtra(Intent.EXTRA_STREAM, imageUri)
                 putExtra(Intent.EXTRA_SUBJECT, "${song?.title} - ${song?.artist}")
-                putExtra(Intent.EXTRA_TEXT, "Listen to \"${song?.title}\" by ${song?.artist} on SpatialFlow:\n$shareUrl")
+                putExtra(Intent.EXTRA_TEXT, "Listen to \"${song?.title}\" by ${song?.artist} on Lumen:\n$shareUrl")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
@@ -231,7 +231,7 @@ object SongShareHelper {
     fun copyShareLink(context: Context, shareUrl: String) {
         try {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-            val clip = android.content.ClipData.newPlainText("SpatialFlow Song Link", shareUrl)
+            val clip = android.content.ClipData.newPlainText("Lumen Song Link", shareUrl)
             clipboard?.setPrimaryClip(clip)
             SnackbarController.showMessage("Link copied to clipboard")
         } catch (e: Exception) {
@@ -250,7 +250,7 @@ object SongShareHelper {
                 putExtra(Intent.EXTRA_SUBJECT, "${song.title} - ${song.artist}")
                 putExtra(
                     Intent.EXTRA_TEXT,
-                    "Listen to \"${song.title}\" by ${song.artist} on SpatialFlow:\n$shareUrl"
+                    "Listen to \"${song.title}\" by ${song.artist} on Lumen:\n$shareUrl"
                 )
             }
             val chooser = Intent.createChooser(shareIntent, "Share Song").apply {

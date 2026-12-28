@@ -11,10 +11,8 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.ContextWrapper
 import android.os.Build
 import android.os.PersistableBundle
-import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -83,7 +81,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.codetrio.spatialflow.ui.SettingsViewModel
 import com.codetrio.spatialflow.ui.SnackbarController
@@ -91,11 +88,9 @@ import com.codetrio.spatialflow.ui.explore.AccountSwitcherBottomSheet
 import com.codetrio.spatialflow.ui.explore.ImageSemanticSize
 import com.codetrio.spatialflow.ui.explore.SpatialImage
 import com.codetrio.spatialflow.ui.explore.YouTubeManualCookieBottomSheet
-import com.codetrio.spatialflow.ui.muzocloud.MuzoCloudViewModel
 import com.codetrio.spatialflow.ui.spotify.SpotifyManualTokenBottomSheet
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.data.innertube.AccountManager
-import com.codetrio.spatialflow.data.muzocloud.MuzoCloudClient
 import com.codetrio.spatialflow.data.spotify.SpotifyPrefs
 import com.codetrio.spatialflow.viewmodel.AccountViewModel
 import com.codetrio.spatialflow.viewmodel.SpotifyAuthState
@@ -115,14 +110,6 @@ fun AccountScreen(
     spotifyViewModel: SpotifyViewModel,
     lastFmViewModel: LastFmViewModel
 ) {
-    val context = LocalContext.current
-    LaunchedEffect(Unit) {
-        MuzoCloudClient.ensureInitialized(context)
-    }
-
-    val hostActivity = remember(context) { context.findComponentActivity() }
-    val muzoCloudViewModel: MuzoCloudViewModel? = hostActivity?.let { viewModel(viewModelStoreOwner = it) }
-
     var showLiveBottomSheet by remember { mutableStateOf(false) }
     var showRegionBottomSheet by remember { mutableStateOf(false) }
     var showDiagnosticsDialog by remember { mutableStateOf(false) }
@@ -174,7 +161,6 @@ fun AccountScreen(
                     pauseHistory = pauseHistory,
                     onPauseHistoryToggle = { viewModel.setPauseHistory(it) },
                     accountViewModel = accountViewModel,
-                    muzoCloudViewModel = muzoCloudViewModel,
                     onOpenLiveStatus = { showLiveBottomSheet = true },
                     onOpenDiagnostics = { showDiagnosticsDialog = true }
                 )
@@ -211,15 +197,6 @@ fun AllConnectorsGroup(
     lastFmViewModel: LastFmViewModel? = null,
     onSignInYouTube: () -> Unit = { onNavigateRoute("google_signin") },
     onSignInSpotify: () -> Unit = { onNavigateRoute("spotify_signin") },
-    onMuzoCloudClick: () -> Unit = {
-        onNavigateRoute(
-            if (com.codetrio.spatialflow.data.muzocloud.MuzoCloudClient.isLoggedIn.value) {
-                "muzocloud_account"
-            } else {
-                "muzo_signin"
-            }
-        )
-    },
     middleSlot: (@Composable () -> Unit)? = null
 ) {
     SettingsGroupCard(
@@ -240,12 +217,6 @@ fun AllConnectorsGroup(
                     onSignInClick = onSignInSpotify,
                     spotifyViewModel = spotifyViewModel
                 )
-            }
-            add {
-                AccountMuzoDataRow(onNavigateRoute = onNavigateRoute)
-            }
-            add {
-                AccountMuzoCloudRow(onClick = onMuzoCloudClick)
             }
             add {
                 AccountLastFmRow(
@@ -906,144 +877,6 @@ private fun AccountTelegramRow(onNavigateRoute: (String) -> Unit) {
 }
 
 @Composable
-private fun AccountMuzoDataRow(onNavigateRoute: (String) -> Unit) {
-    val context = LocalContext.current
-    LaunchedEffect(Unit) {
-        com.codetrio.spatialflow.data.muzo.MuzoAccountManager.ensureInitialized(context)
-    }
-    val isMuzoConnected by com.codetrio.spatialflow.data.muzo.MuzoAccountManager.isConfigured.collectAsStateWithLifecycle()
-    val muzoAccount by com.codetrio.spatialflow.data.muzo.MuzoAccountManager.userAccount.collectAsStateWithLifecycle()
-    val muzoRemaining by com.codetrio.spatialflow.data.muzo.MuzoAccountManager.quotaRemaining.collectAsStateWithLifecycle()
-    val muzoLimit by com.codetrio.spatialflow.data.muzo.MuzoAccountManager.quotaLimit.collectAsStateWithLifecycle()
-    val muzoDisplayName = muzoAccount?.name?.takeIf { it.isNotBlank() }
-        ?: muzoAccount?.username?.takeIf { it.isNotBlank() }?.let { "@$it" }
-        ?: muzoAccount?.email?.takeIf { it.isNotBlank() }
-        ?: "Muzo Data"
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onNavigateRoute("muzo_settings") }
-            .padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.primaryContainer,
-            modifier = Modifier.size(48.dp)
-        ) {
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(10.dp)) {
-                Icon(
-                    painter = painterResource(id = R.drawable.ic_muzo),
-                    contentDescription = "Muzo Data",
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = if (isMuzoConnected) muzoDisplayName else "Muzo Data (Not Linked)",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = if (isMuzoConnected) {
-                    "$muzoRemaining/$muzoLimit reqs left today • Unlimited FLAC"
-                } else {
-                    "Connect for lossless FLAC, canvas & lyrics"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-
-        if (isMuzoConnected) {
-            FilledTonalButton(
-                onClick = { onNavigateRoute("muzo_settings") },
-                shapes = ExpressiveButtonTokens.shapes()
-            ) {
-                Text("Dashboard")
-            }
-        } else {
-            Button(
-                onClick = { onNavigateRoute("muzo_settings") },
-                shapes = ExpressiveButtonTokens.shapes()
-            ) {
-                Text("Connect")
-            }
-        }
-    }
-}
-
-@Composable
-private fun AccountMuzoCloudRow(onClick: () -> Unit) {
-    val isMuzoCloudLoggedIn by com.codetrio.spatialflow.data.muzocloud.MuzoCloudClient.isLoggedIn.collectAsStateWithLifecycle()
-    val muzoCloudUser by com.codetrio.spatialflow.data.muzocloud.MuzoCloudClient.currentUser.collectAsStateWithLifecycle()
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.secondaryContainer,
-            modifier = Modifier.size(48.dp)
-        ) {
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(10.dp)) {
-                Icon(
-                    painter = painterResource(id = R.drawable.ic_muzo),
-                    contentDescription = "Muzo Cloud",
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = if (isMuzoCloudLoggedIn) (muzoCloudUser?.displayTitle ?: "Muzo Cloud") else "Muzo Cloud (Not Signed In)",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = if (isMuzoCloudLoggedIn) {
-                    "@${muzoCloudUser?.username.orEmpty()} • Library Sync & Friends"
-                } else {
-                    "Cloud sync, friends & public playlists"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-
-        if (isMuzoCloudLoggedIn) {
-            FilledTonalButton(
-                onClick = onClick,
-                shapes = ExpressiveButtonTokens.shapes()
-            ) {
-                Text("Manage")
-            }
-        } else {
-            Button(
-                onClick = onClick,
-                shapes = ExpressiveButtonTokens.shapes()
-            ) {
-                Text("Sign In")
-            }
-        }
-    }
-}
-
-@Composable
 private fun AccountLivePresenceToggleRow() {
     val context = LocalContext.current
     var isLiveEnabled by remember { mutableStateOf(false) }
@@ -1132,7 +965,6 @@ fun AccountSyncAndPrivacyGroup(
     pauseHistory: Boolean,
     onPauseHistoryToggle: (Boolean) -> Unit,
     accountViewModel: AccountViewModel? = null,
-    muzoCloudViewModel: MuzoCloudViewModel? = null,
     onOpenLiveStatus: () -> Unit,
     onOpenDiagnostics: () -> Unit
 ) {
@@ -1169,10 +1001,7 @@ fun AccountSyncAndPrivacyGroup(
                 PauseHistoryRow(pauseHistory, onPauseHistoryToggle)
             },
             {
-                ManualSyncRow(
-                    accountViewModel = accountViewModel,
-                    muzoCloudViewModel = muzoCloudViewModel
-                )
+                ManualSyncRow(accountViewModel = accountViewModel)
             },
             {
                 DiagnosticsToolRow(onClick = onOpenDiagnostics)
@@ -1244,7 +1073,7 @@ fun DiagnosticsToolRow(onClick: () -> Unit) {
                     style = MaterialTheme.typography.bodyLarge
                 )
                 Text(
-                    text = "Inspect active YouTube & cloud sync credentials",
+                    text = "Check YouTube Music and Spotify account status",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1277,11 +1106,9 @@ fun AccountDiagnosticsDialog(onDismissRequest: () -> Unit) {
             val ytLoggedIn = AccountManager.isLoggedIn(context)
             val ytSync = AccountManager.isSyncEnabled(context)
             val spotifyConnected = SpotifyPrefs.isConnected(context)
-            val muzoLoggedIn = MuzoCloudClient.isLoggedIn.value
             val summaryText = buildString {
                 appendLine("YouTube Music: ${if (ytLoggedIn) "Linked" else "Not linked"} (Auto-Sync: ${if (ytSync) "ON" else "OFF"})")
                 appendLine("Spotify Connector: ${if (spotifyConnected) "Connected" else "Not connected"}")
-                appendLine("Muzo Cloud: ${if (muzoLoggedIn) "Signed in" else "Signed out"}")
                 appendLine()
                 append("YouTube Auth Cookie:\n")
                 append(ytCookie.ifBlank { "No persistent credentials detected" })
@@ -1331,13 +1158,10 @@ fun AccountDiagnosticsDialog(onDismissRequest: () -> Unit) {
 }
 
 /**
- * Triggers a manual library and cloud sync refresh for active linked accounts.
+ * Refreshes the linked YouTube Music library.
  */
 @Composable
-fun ManualSyncRow(
-    accountViewModel: AccountViewModel? = null,
-    muzoCloudViewModel: MuzoCloudViewModel? = null
-) {
+fun ManualSyncRow(accountViewModel: AccountViewModel? = null) {
     var isSyncing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -1348,9 +1172,6 @@ fun ManualSyncRow(
                 scope.launch {
                     try {
                         accountViewModel?.refreshAll()
-                        if (MuzoCloudClient.isLoggedIn.value) {
-                            muzoCloudViewModel?.refreshAll()
-                        }
                         delay(900)
                         SnackbarController.showMessage("Library sync complete")
                     } catch (e: Exception) {
@@ -1364,7 +1185,7 @@ fun ManualSyncRow(
         content = {
             Column {
                 Text(text = "Manual Sync", style = MaterialTheme.typography.bodyLarge)
-                Text(text = "Sync playlists and favorites with server", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(text = "Refresh your YouTube Music library", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
         trailingContent = {
@@ -1384,14 +1205,6 @@ fun ManualSyncRow(
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent)
     )
-}
-
-private fun Context.findComponentActivity(): ComponentActivity? {
-    var cur: Context? = this
-    while (cur is ContextWrapper && cur !is ComponentActivity) {
-        cur = cur.baseContext
-    }
-    return cur as? ComponentActivity
 }
 
 private fun copySecretToClipboard(
@@ -1432,7 +1245,7 @@ fun SpatialFlowLivePrivacyRow(checked: Boolean, onToggle: (Boolean) -> Unit) {
         content = {
             Column {
                 Text(
-                    text = "SpatialFlow Live Presence",
+                    text = "Lumen Live Presence",
                     style = MaterialTheme.typography.bodyLarge
                 )
                 Text(

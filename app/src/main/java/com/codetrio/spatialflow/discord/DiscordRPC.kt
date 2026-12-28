@@ -15,7 +15,7 @@ class DiscordRPC(
         private const val PAUSE_IMAGE_URL =
             "https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/23f8.png"
         private const val APP_ICON_URL =
-            "https://raw.githubusercontent.com/MythicalSHUB/SpatialFlow/master/app/src/main/ic_launcher-playstore.png"
+            "https://raw.githubusercontent.com/thynomex/lumen/master/app/src/main/ic_launcher-playstore.png"
     }
 
     private var lastSongId: String? = null
@@ -55,7 +55,7 @@ class DiscordRPC(
         val baseSongUrl = if (!song.videoId.isNullOrBlank()) {
             "https://music.youtube.com/watch?v=${song.videoId}"
         } else {
-            "https://github.com/MythicalSHUB/SpatialFlow"
+            "https://github.com/thynomex/lumen"
         }
 
         val showAlbumArt = prefs.getBoolean("discord_show_album_art", true)
@@ -76,7 +76,7 @@ class DiscordRPC(
         }
 
         val largeText = (song.albumName ?: song.title).toDiscordText(maxLength = 128)
-        val smallText = if (isPaused) "Paused" else "Playing on SpatialFlow"
+        val smallText = if (isPaused) "Paused" else "Playing on Lumen"
 
         val buttons = resolveButtons(song, baseSongUrl)
         val activityType = DiscordActivityType.fromPreference(
@@ -131,8 +131,8 @@ class DiscordRPC(
         val button1Label = prefs.getString("discord_button1_label", "Listen on YouTube Music") ?: "Listen on YouTube Music"
 
         val button2Enabled = prefs.getBoolean("discord_button2_enabled", true)
-        val button2Label = prefs.getString("discord_button2_label", "SpatialFlow") ?: "SpatialFlow"
-        val button2Url = prefs.getString("discord_button2_url", "https://github.com/MythicalSHUB/SpatialFlow") ?: "https://github.com/MythicalSHUB/SpatialFlow"
+        val button2Label = prefs.getString("discord_button2_label", "Lumen") ?: "Lumen"
+        val button2Url = prefs.getString("discord_button2_url", "https://github.com/thynomex/lumen") ?: "https://github.com/thynomex/lumen"
 
         return buildList {
             if (button1Enabled && button1Label.isNotBlank() && songUrl.isNotBlank()) {

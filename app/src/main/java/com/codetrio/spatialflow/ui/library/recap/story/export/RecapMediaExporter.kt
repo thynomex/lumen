@@ -178,7 +178,7 @@ object RecapMediaExporter {
             try {
                 currentCoroutineContext().ensureActive()
                 onProgress(0.92f, "Saving to gallery...")
-                val fileName = "SpatialFlow_Recap_${data.year}_Slide${scene.index + 1}_${scene.id}_${System.currentTimeMillis()}.png"
+                val fileName = "Lumen_Recap_${data.year}_Slide${scene.index + 1}_${scene.id}_${System.currentTimeMillis()}.png"
                 val uri = savePngToGalleryOrCache(context, bitmap, fileName)
                 onProgress(1f, "Saved to gallery")
                 uri
@@ -338,7 +338,7 @@ object RecapMediaExporter {
         }
 
         return withContext(Dispatchers.IO) {
-            publishVideoToGalleryOrCache(context, tempFile, "SpatialFlow_Recap_${data.year}_1080p60.mp4")
+            publishVideoToGalleryOrCache(context, tempFile, "Lumen_Recap_${data.year}_1080p60.mp4")
         }
     }
 
@@ -596,7 +596,7 @@ object RecapMediaExporter {
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
                 put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/SpatialFlow")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Lumen")
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
@@ -618,7 +618,7 @@ object RecapMediaExporter {
         ) == PackageManager.PERMISSION_GRANTED
         if (canWritePublic) {
             @Suppress("DEPRECATION")
-            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "SpatialFlow")
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Lumen")
             if (dir.exists() || dir.mkdirs()) {
                 val outFile = File(dir, fileName)
                 FileOutputStream(outFile).use {
@@ -640,7 +640,7 @@ object RecapMediaExporter {
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
                 put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/SpatialFlow")
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Lumen")
             }
             val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
             if (uri != null) {

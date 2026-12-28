@@ -73,11 +73,9 @@ import com.codetrio.spatialflow.viewmodel.ExploreViewModel
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import com.codetrio.spatialflow.viewmodel.SpotifyAuthState
 import com.codetrio.spatialflow.viewmodel.SpotifyViewModel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlin.time.Duration.Companion.milliseconds
 
 // ===== Shared Transition Locals =====
 
@@ -401,18 +399,12 @@ fun ExploreScreen(
                     onGenresClick = { viewModel.loadGenres() },
                     onSearchActiveChange = { active -> isSearchActive = active },
                     onHistoryItemClick = { historyItem ->
-                        scope.launch {
-                            isSearchActive = false
-                            delay(50.milliseconds)
-                            viewModel.search(historyItem)
-                        }
+                        viewModel.search(historyItem)
+                        isSearchActive = false
                     },
                     onSuggestionClick = { suggestion ->
-                        scope.launch {
-                            isSearchActive = false
-                            delay(50.milliseconds)
-                            viewModel.search(suggestion)
-                        }
+                        viewModel.search(suggestion)
+                        isSearchActive = false
                     },
                     onAccountVisibleChange = { visible -> isAccountVisible = visible },
                     onAccountHistorySongClick = { song, queue, index -> viewModel.playOnlineSongWithQueue(song, queue, index) },

@@ -151,7 +151,7 @@ private data class ParsedReleaseGroup(
 fun WhatsNewScreen(navController: NavController) {
     val releaseGroups by produceState<List<ParsedReleaseGroup>?>(initialValue = null) {
         value = withContext(Dispatchers.IO) {
-            val client = GitHubReleaseClient("MythicalSHUB", "SpatialFlow")
+            val client = GitHubReleaseClient("thynomex", "lumen")
             val fetched = client.getAllReleases()
             withContext(Dispatchers.Default) {
                 fetched.groupBy { release ->

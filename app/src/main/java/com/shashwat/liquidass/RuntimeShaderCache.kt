@@ -1,9 +1,12 @@
 package com.shashwat.liquidass
 
+import android.os.Build
+import androidx.annotation.RequiresApi
 import org.intellij.lang.annotations.Language
 
 sealed interface RuntimeShaderCache {
 
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     fun obtainRuntimeShader(key: String, @Language("AGSL") string: String): RuntimeShader
 }
 
@@ -17,6 +20,7 @@ internal object RuntimeShaderCacheImpl : RuntimeShaderCache {
 
     private val runtimeShaders = mutableMapOf<String, Pair<String, RuntimeShader>>()
 
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     override fun obtainRuntimeShader(key: String, string: String): RuntimeShader {
         val cached = runtimeShaders[key]
         if (cached != null && cached.first == string) {

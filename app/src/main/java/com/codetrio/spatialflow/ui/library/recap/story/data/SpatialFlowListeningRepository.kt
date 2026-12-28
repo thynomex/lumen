@@ -17,7 +17,7 @@ class SpatialFlowListeningRepository(
     private val artistImageProvider: (String) -> String? = { null },
     private val suspendArtistImageProvider: (suspend (String) -> String?)? = null,
     private val audioUriProvider: (String) -> String? = { null },
-    private val userHandleProvider: () -> String = { "SPATIALFLOW" },
+    private val userHandleProvider: () -> String = { "LUMEN" },
     private val fallback: ListeningRepository = FakeListeningRepository()
 ) : ListeningRepository {
 
@@ -56,7 +56,7 @@ class SpatialFlowListeningRepository(
             raw: PlayerSharedViewModel.ListeningRecap?,
             artistImageProvider: (String) -> String? = { null },
             audioUriProvider: (String) -> String? = { null },
-            userHandleProvider: () -> String = { "SPATIALFLOW" },
+            userHandleProvider: () -> String = { "LUMEN" },
             fallback: ListeningRecapData = FakeListeningRepository.sampleRecap(year)
         ): ListeningRecapData {
             if (raw == null || raw.topSongs.size < 3 || raw.topArtists.size < 2) {
@@ -214,27 +214,26 @@ class SpatialFlowListeningRepository(
             longestSessionMinutes = raw.longestSessionMinutes
         )
 
-            return ListeningRecapData(
-                year = resolvedYear,
-                appName = "SPATIALFLOW",
-                userHandle = handle,
-                totalMinutes = raw.totalMinutes.coerceAtLeast(1L),
-                totalPlays = raw.totalPlayCount.coerceAtLeast(1),
-                topArtists = artists,
-                topTracks = denseTracks,
-                topAlbums = albums,
-                topGenres = genres,
-                highlightMomentCaption = copy.highlightMomentCaption,
-                supportingLine = copy.supportingLine,
-                wallCaption = copy.wallCaption,
-                statementLeadHeadline = copy.statementLeadHeadline,
-                cardsOutroHeadline = copy.cardsOutroHeadline,
-                crewIntroHeadline = copy.crewIntroHeadline,
-                crewCaption = copy.crewCaption,
-                legendCaption = copy.legendCaption,
-                isSampleData = false,
-                uniqueSongCount = raw.uniqueSongCount.takeIf { it > 0 } ?: raw.topSongs.size
-            )
+        return ListeningRecapData(
+            year = resolvedYear,
+            userHandle = handle,
+            totalMinutes = raw.totalMinutes.coerceAtLeast(1L),
+            totalPlays = raw.totalPlayCount.coerceAtLeast(1),
+            topArtists = artists,
+            topTracks = denseTracks,
+            topAlbums = albums,
+            topGenres = genres,
+            highlightMomentCaption = copy.highlightMomentCaption,
+            supportingLine = copy.supportingLine,
+            wallCaption = copy.wallCaption,
+            statementLeadHeadline = copy.statementLeadHeadline,
+            cardsOutroHeadline = copy.cardsOutroHeadline,
+            crewIntroHeadline = copy.crewIntroHeadline,
+            crewCaption = copy.crewCaption,
+            legendCaption = copy.legendCaption,
+            isSampleData = false,
+            uniqueSongCount = raw.uniqueSongCount.takeIf { it > 0 } ?: raw.topSongs.size
+        )
         }
     }
 }

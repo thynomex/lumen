@@ -620,7 +620,7 @@ fun MusicRecapScreen(
                                                     }
                                                 )
                                                 recapViewModel.updateExportState(false)
-                                                recapViewModel.notifyMessage("Saved slide ${scene.index + 1} to Pictures/SpatialFlow")
+                                                recapViewModel.notifyMessage("Saved slide ${scene.index + 1} to Pictures/Lumen")
                                             } catch (_: CancellationException) {
                                                 recapViewModel.updateExportState(false)
                                             } catch (err: Exception) {

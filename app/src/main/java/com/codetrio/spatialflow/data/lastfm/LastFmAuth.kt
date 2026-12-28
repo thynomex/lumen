@@ -21,7 +21,7 @@ object LastFmAuth {
     private const val TAG = "LastFmAuth"
     const val API_ENDPOINT = "https://ws.audioscrobbler.com/2.0/"
     const val AUTH_CALLBACK_URL = "spatialflow://lastfm-auth"
-    val USER_AGENT = "SpatialFlow/${BuildConfig.VERSION_NAME} (Android)"
+    val USER_AGENT = "Lumen/${BuildConfig.VERSION_NAME} (Android)"
 
     // Default working API credentials for SpatialFlow
     // (Users can also provide their own Custom API Key in LastFmPrefs)

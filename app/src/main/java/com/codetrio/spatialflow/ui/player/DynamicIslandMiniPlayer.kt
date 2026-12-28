@@ -680,12 +680,12 @@ private fun DynamicIslandIdleContent(
     ) {
         Icon(
             painter = painterResource(id = R.drawable.ic_music_note),
-            contentDescription = "SpatialFlow Player",
+            contentDescription = "Lumen Player",
             tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(24.dp)
         )
         Text(
-            text = "SpatialFlow Music",
+            text = "Lumen Music",
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurfaceVariant

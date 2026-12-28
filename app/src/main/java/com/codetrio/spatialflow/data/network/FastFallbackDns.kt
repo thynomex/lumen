@@ -157,7 +157,7 @@ object FastFallbackDns : Dns {
             conn.connectTimeout = 2000
             conn.readTimeout = 2000
             conn.setRequestProperty("Accept", acceptHeader)
-            conn.setRequestProperty("User-Agent", "SpatialFlow/${BuildConfig.VERSION_NAME}")
+            conn.setRequestProperty("User-Agent", "Lumen/${BuildConfig.VERSION_NAME}")
             if (conn.responseCode == 200) {
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
                 val regex = """"data":\s*"([0-9.]+)"""".toRegex()

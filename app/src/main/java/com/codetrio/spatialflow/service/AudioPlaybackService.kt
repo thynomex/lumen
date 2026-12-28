@@ -337,9 +337,10 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     fun cancelInFlightLoads() {
-        resolveJob?.cancel()
+        invalidateStreamResolution()
+        pendingSeekPos = -1
         cancelBufferStallWatchdog()
-        resolveTargetSongId = null
+        cancelScheduledPreload()
         setProcessingState(false)
         preloadJob?.cancel()
         queuePreloader.cancel()
@@ -354,7 +355,8 @@ class AudioPlaybackService : MediaSessionService() {
     private val streamRetryAttempts = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val watchdogRetryAttempts = java.util.concurrent.ConcurrentHashMap<String, Int>()
     @Volatile private var consecutivePlaybackFailures: Int = 0
-    @Volatile private var currentPlaybackError: String? = null
+    @Volatile internal var currentPlaybackError: String? = null
+        private set
     @Volatile private var playbackFlowStartMs: Long = 0L
     private var isUpdatingMetadataOnly: Boolean = false
     private var originalServicePlaylist: List<SongItem>? = null
@@ -374,7 +376,7 @@ class AudioPlaybackService : MediaSessionService() {
                 }
             },
             onCancelInFlightLoads = { cancelInFlightLoads() },
-            onCommitSkip = { targetIdx -> playSongAtIndex(targetIdx) }
+            onCommitSkip = { targetIdx, autoPlay -> playSongAtIndex(targetIdx, autoPlay) }
         )
     }
 
@@ -408,6 +410,23 @@ class AudioPlaybackService : MediaSessionService() {
         }
     }
 
+    private fun setPendingSkipAutoPlay(autoPlay: Boolean): Boolean {
+        val serviceSkipPending = serviceSkipDebouncer.setPendingAutoPlay(autoPlay)
+        val uiSkipPending = viewModel?.skipDebouncer?.setPendingAutoPlay(autoPlay) == true
+        return serviceSkipPending || uiSkipPending
+    }
+
+    private fun hasPendingTrackSelection(): Boolean = isResolvingSelection ||
+        serviceSkipDebouncer.hasPendingTarget || viewModel?.skipDebouncer?.hasPendingTarget == true
+
+    private fun canPersistPlaybackPosition(): Boolean =
+        loadGeneration == loadedGeneration && !hasPendingTrackSelection()
+
+    private fun cancelPendingSkips() {
+        serviceSkipDebouncer.cancel()
+        viewModel?.skipDebouncer?.cancel()
+    }
+
     private var notificationProvider: SpatialFlowMediaNotificationProvider? = null
     private val favoritesManager by lazy { com.codetrio.spatialflow.util.FavoritesManager(this) }
 
@@ -439,10 +458,26 @@ class AudioPlaybackService : MediaSessionService() {
     private var shouldAutoPlay = false
     private var pendingSeekPos: Long = -1
     
-    // Instant cancellation of stale stream resolutions — prevents race conditions on rapid clicks
+    // Main-thread selection state, including repeats of the same video ID.
     private var resolveJob: Job? = null
-    // Track the unique song ID that the current resolution is targeting
-    private var resolveTargetSongId: String? = null
+    private var loadGeneration = 0L
+    private var loadedGeneration = 0L
+    private var seekGeneration = 0L
+    private var isResolvingSelection = false
+
+    private fun invalidateStreamResolution(): Long {
+        loadGeneration++
+        resolveJob?.cancel()
+        resolveJob = null
+        finishStreamResolution()
+        return loadGeneration
+    }
+
+    private fun finishStreamResolution() {
+        if (!isResolvingSelection) return
+        isResolvingSelection = false
+        releaseResolutionWakeLock()
+    }
     private var isFetchingRelatedProactively = false
 
     private lateinit var telemetryManager: com.codetrio.spatialflow.data.innertube.YouTubeTelemetryManager
@@ -983,6 +1018,8 @@ class AudioPlaybackService : MediaSessionService() {
 
         @RequiresApi(Build.VERSION_CODES.O)
         override fun onPlaybackStateChanged(state: Int) {
+            // The outgoing decoder can still report state while a new selection resolves.
+            if (hasPendingTrackSelection()) return
             val stateName = when (state) {
                 Player.STATE_IDLE -> "IDLE"
                 Player.STATE_BUFFERING -> "BUFFERING"
@@ -1081,6 +1118,7 @@ class AudioPlaybackService : MediaSessionService() {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            if (hasPendingTrackSelection()) return
             setProcessingState(false)
             cancelBufferStallWatchdog()
             val curUri = currentSourceUri
@@ -1261,8 +1299,9 @@ class AudioPlaybackService : MediaSessionService() {
             }
 
             val delayMs = (400L * consecutivePlaybackFailures).coerceIn(400L, 2000L)
+            val failedGeneration = loadGeneration
             handler.postDelayed({
-                playNext(force = true)
+                if (loadGeneration == failedGeneration) playNext(force = true)
             }, delayMs)
         }
 
@@ -1272,6 +1311,7 @@ class AudioPlaybackService : MediaSessionService() {
             reason: Int
         ) {
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                seekGeneration++
                 hasReachedReadyForTrack = false
             }
             if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
@@ -1280,6 +1320,7 @@ class AudioPlaybackService : MediaSessionService() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (hasPendingTrackSelection()) return
             if (isUpdatingMetadataOnly && reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
                 Log.d(TAG, "Ignoring PLAYLIST_CHANGED transition from metadata artwork update")
                 return
@@ -1561,6 +1602,7 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     fun dismissService() {
+        cancelPendingSkips()
         cancelInFlightLoads()
         setPlaybackErrorState(null)
         player.stop()
@@ -1576,7 +1618,7 @@ class AudioPlaybackService : MediaSessionService() {
         if (currentInstance == this) {
             currentInstance = null
         }
-        if (::playerManager.isInitialized && player.isPlaying) {
+        if (::playerManager.isInitialized && player.isPlaying && canPersistPlaybackPosition()) {
             val pos = player.currentPosition
             if (pos > 0) {
                 PlaybackStateManager.savePosition(applicationContext, pos)
@@ -1598,8 +1640,8 @@ class AudioPlaybackService : MediaSessionService() {
         
         viewModelObservationJob?.cancel()
         viewModelObservationJob = null
-        resolveJob?.cancel()
-        resolveJob = null
+        cancelPendingSkips()
+        invalidateStreamResolution()
         preloadJob?.cancel()
         preloadJob = null
         persistenceJob?.cancel()
@@ -2963,6 +3005,7 @@ class AudioPlaybackService : MediaSessionService() {
 
     private fun lookForBetterCopy(mediaId: String) {
         qualityUpgradeJob?.cancel()
+        val generation = loadGeneration
         qualityUpgradeJob = serviceScope.launch(Dispatchers.Main) {
             val durSec = (player.duration / 1000L).takeIf { it > 0 }
             val upgraded = withContext(Dispatchers.IO) {
@@ -2981,7 +3024,7 @@ class AudioPlaybackService : MediaSessionService() {
                 }
                 candidate
             }
-            if (upgraded != null && isActive) {
+            if (upgraded != null && isActive && loadGeneration == generation) {
                 swapInUpgradedStream(mediaId, upgraded)
             }
         }
@@ -3321,6 +3364,8 @@ class AudioPlaybackService : MediaSessionService() {
      * prior to injecting raw HTTP/File resource pointers into ExoPlayer.
      */
     private fun resolveAndLoad(uri: Uri) {
+        cancelPendingSkips()
+        val generation = invalidateStreamResolution()
         playbackFlowStartMs = System.currentTimeMillis()
         originalSourceUri = uri
         setPlaybackErrorState(null)
@@ -3343,32 +3388,35 @@ class AudioPlaybackService : MediaSessionService() {
             val preResolvedUri = targetSong?.let { queuePreloader.getResolvedUri(it.id) }
             if (preResolvedUri != null) {
                 Log.d(TAG, "[PLAYBACK_STEP] resolveAndLoad pre-resolved cache HIT for $videoId -> ${preResolvedUri.host} (itag=${preResolvedUri.getQueryParameter("itag")})")
-                resolveJob?.cancel()
-                resolveTargetSongId = null
                 loadAudioInternal(preResolvedUri)
                 return
             }
 
-            // INSTANT CANCELLATION: Kill any in-flight resolution immediately
-            resolveJob?.cancel()
-            resolveTargetSongId = videoId
-
+            isResolvingSelection = true
+            cancelBufferStallWatchdog()
+            cancelScheduledPreload()
+            preloadJob?.cancel()
+            transportTransitions.cancel()
+            crossmixDirector.onItemChanged()
+            if (isCrossfading) playerManager.cancelCrossfade()
+            // Keep the outgoing track audible during resolution without auto-playing its successor.
+            val nextItemIndex = player.currentMediaItemIndex + 1
+            if (nextItemIndex in 0 until player.mediaItemCount) {
+                player.removeMediaItems(nextItemIndex, player.mediaItemCount)
+            }
             acquireResolutionWakeLock() // Keep CPU awake only until ExoPlayer.prepare() takes over via setWakeMode
-            resolveJob = serviceScope.launch(Dispatchers.IO) {
+            resolveJob = serviceScope.launch {
                 try {
-                    val localUri = targetSong?.let {
-                        SongDownloader.getDownloadedSongUri(this@AudioPlaybackService, it)
+                    val localUri = withContext(Dispatchers.IO) {
+                        targetSong?.let { SongDownloader.getDownloadedSongUri(this@AudioPlaybackService, it) }
                     }
-                    ensureActive()
-                    if (resolveTargetSongId != videoId) return@launch
+                    if (loadGeneration != generation) return@launch
 
                     if (localUri != null) {
                         Log.d(TAG, "[PLAYBACK_STEP] resolveAndLoad offline file HIT for $videoId: $localUri")
-                        resolveTargetSongId = null
+                        finishStreamResolution()
                         setResolvedStreamProvider("Local Device Storage (Direct File)")
-                        withContext(Dispatchers.Main) {
-                            loadAudioInternal(localUri)
-                        }
+                        loadAudioInternal(localUri)
                         return@launch
                     }
 
@@ -3378,15 +3426,13 @@ class AudioPlaybackService : MediaSessionService() {
                         setProcessingState(false)
                         viewModel?.setIsPlaying(false)
                         setPlaybackErrorState("Offline Only Mode is enabled")
-                        withContext(Dispatchers.Main) {
-                            com.codetrio.spatialflow.ui.SnackbarController.showMessage("Offline Only Mode is enabled")
-                        }
+                        com.codetrio.spatialflow.ui.SnackbarController.showMessage("Offline Only Mode is enabled")
                         return@launch
                     }
 
                     Log.d(TAG, "[PLAYBACK_STEP] resolveAndLoad resolving remote stream for $videoId...")
 
-                    val targetVideoId = if (videoId.length != 11) {
+                    val targetVideoId = if (videoId.length != 11) withContext(Dispatchers.IO) {
                         val query = targetSong?.let { "${it.artist} ${it.title}".trim() } ?: videoId
                         val searchRes = YouTubeMusic.search(query, com.codetrio.spatialflow.data.innertube.SearchFilter.SONGS).getOrNull()
                         val match = searchRes?.items?.filterIsInstance<com.codetrio.spatialflow.data.innertube.SearchItem.Song>()?.firstOrNull()?.song
@@ -3398,22 +3444,20 @@ class AudioPlaybackService : MediaSessionService() {
                     val attempts = streamRetryAttempts.getOrDefault(videoId, 0)
                     val isRetry = attempts > 0
                     val overrideOpus = if (attempts >= 2) false else null
-                    val streamResult = streamRepository.getStreamUrl(
-                        videoId = targetVideoId,
-                        title = targetSong?.title,
-                        artist = targetSong?.artist,
-                        overridePreferOpus = overrideOpus,
-                        isRetry = isRetry,
-                        durationMs = targetSong?.duration?.takeIf { it > 0 }
-                    )
+                    val streamResult = withContext(Dispatchers.IO) {
+                        streamRepository.getStreamUrl(
+                            videoId = targetVideoId,
+                            title = targetSong?.title,
+                            artist = targetSong?.artist,
+                            overridePreferOpus = overrideOpus,
+                            isRetry = isRetry,
+                            durationMs = targetSong?.duration?.takeIf { it > 0 }
+                        )
+                    }
                     val streamUrl = (streamResult as? com.codetrio.spatialflow.domain.error.Result.Success)?.data
 
-                    // Guard: If user clicked another song while we were resolving, abort silently
-                    ensureActive()
-                    if (resolveTargetSongId != videoId) {
-                        Log.d(TAG, "Stale resolution for $videoId discarded (target changed to $resolveTargetSongId)")
-                        return@launch
-                    }
+                    if (loadGeneration != generation) return@launch
+                    finishStreamResolution()
 
                     if (!streamUrl.isNullOrEmpty()) {
                         if (isRetry) {
@@ -3445,34 +3489,33 @@ class AudioPlaybackService : MediaSessionService() {
                             currentUrl = streamUrl
                         )
 
-                        withContext(Dispatchers.Main) {
-                            ensureActive()
-                            loadAudioInternal(streamUrl.toUri(), keepPlayingUntilReady = (pendingSeekPos <= 0 && player.isPlaying))
-
-                            if (queuedForUpgrade) {
-                                lookForBetterCopy(videoId)
-                            }
+                        val syncResumePosition = pendingSeekPos < 0 && targetVideoId.length == 11
+                        loadAudioInternal(
+                            streamUrl.toUri(),
+                            keepPlayingUntilReady = shouldAutoPlay && pendingSeekPos <= 0 && player.isPlaying
+                        )
+                        if (queuedForUpgrade) {
+                            lookForBetterCopy(videoId)
                         }
 
                         // Asynchronously fetch and apply resume position with a 2-second timeout
-                        if (pendingSeekPos <= 0 && targetVideoId.length == 11) {
-                            launch(Dispatchers.IO) {
-                                val position = kotlinx.coroutines.withTimeoutOrNull(2000L.milliseconds) {
+                        if (syncResumePosition) {
+                            val loadedItem = player.currentMediaItem
+                            val resumeSeekGeneration = seekGeneration
+                            val position = withContext(Dispatchers.IO) {
+                                kotlinx.coroutines.withTimeoutOrNull(2000L.milliseconds) {
                                     val posResult = streamRepository.getPlaybackPosition(targetVideoId)
                                     (posResult as? com.codetrio.spatialflow.domain.error.Result.Success)?.data ?: 0L
-                                } ?: return@launch
-
-                                if (position > 2000L) {
-                                    withContext(Dispatchers.Main) {
-                                        Log.d(TAG, "Synced cross-device playback position: ${position}ms asynchronously")
-                                        pendingSeekPos = position
-                                        // If player already started playing from 0, seek it now
-                                        if (player.playbackState == Player.STATE_READY) {
-                                            player.seekTo(position)
-                                            pendingSeekPos = -1
-                                        }
-                                    }
                                 }
+                            }
+                            val currentItem = player.currentMediaItem
+                            if (position != null && position > 2000L && loadGeneration == generation &&
+                                seekGeneration == resumeSeekGeneration &&
+                                !isCastSessionActive && loadedItem != null && currentItem?.mediaId == loadedItem.mediaId &&
+                                currentItem.localConfiguration?.uri == loadedItem.localConfiguration?.uri
+                            ) {
+                                Log.d(TAG, "Synced cross-device playback position: ${position}ms asynchronously")
+                                player.seekTo(position)
                             }
                         }
                     } else {
@@ -3482,41 +3525,34 @@ class AudioPlaybackService : MediaSessionService() {
                         val displayReason = httpCode?.let { "HTTP $it" } ?: lastDetail.take(80)
                         Log.e(TAG, "[PLAYBACK_STEP] resolveAndLoad FAILED for $videoId ($targetVideoId) http=$httpCode reason=$lastDetail elapsed=${System.currentTimeMillis() - playbackFlowStartMs}ms")
                         setProcessingState(false)
+                        setPlaybackErrorState("Unable to load ($displayReason). Tap Retry.")
                         consecutivePlaybackFailures++
                         val songs = if (servicePlaylist.isNotEmpty()) servicePlaylist else (viewModel?.songList?.value ?: emptyList())
-                        if (songs.size <= 1 || consecutivePlaybackFailures >= 3) {
+                        if (!shouldAutoPlay || songs.size <= 1 || consecutivePlaybackFailures >= 3) {
                             Log.e(TAG, "[PLAYBACK_STEP] Halting playback on failure ($displayReason) failures=$consecutivePlaybackFailures queueSize=${songs.size}")
                             viewModel?.setIsPlaying(false)
-                            setPlaybackErrorState("Unable to load ($displayReason). Tap Retry.")
-                            withContext(Dispatchers.Main) {
-                                com.codetrio.spatialflow.ui.SnackbarController.showMessage("Stream failed: $displayReason")
-                            }
+                            com.codetrio.spatialflow.ui.SnackbarController.showMessage("Stream failed: $displayReason")
                         } else {
                             handler.postDelayed({
-                                playNext(force = true)
+                                if (loadGeneration == generation && shouldAutoPlay) playNext(force = true)
                             }, 600)
                         }
                     }
                 } catch (ce: kotlinx.coroutines.CancellationException) {
-                    if (resolveTargetSongId == videoId) {
-                        setProcessingState(false)
-                    }
                     throw ce
                 } catch (t: Throwable) {
                     Log.e(TAG, "[PLAYBACK_STEP] resolveAndLoad EXCEPTION for $videoId: ${t.message}", t)
-                    if (resolveTargetSongId == videoId) {
+                    if (loadGeneration == generation) {
                         setProcessingState(false)
                         viewModel?.setIsPlaying(false)
                         setPlaybackErrorState("Playback error: ${t.message ?: t::class.simpleName}. Tap Retry.")
                     }
                 } finally {
-                    releaseResolutionWakeLock()
+                    if (loadGeneration == generation) finishStreamResolution()
                 }
             }
         } else {
             // Local or pre-determined resource, injection is instant
-            resolveJob?.cancel()
-            resolveTargetSongId = null
             var targetUri = uri
             if (uri.scheme == "content") {
                 val canOpen = try {
@@ -3588,6 +3624,8 @@ class AudioPlaybackService : MediaSessionService() {
      * in background and adding it to the pipeline BEFORE the current track completes.
      */
     private fun preloadNextSongIntoQueue() {
+        if (hasPendingTrackSelection()) return
+        val generation = loadGeneration
         val songs = if (servicePlaylist.isNotEmpty()) servicePlaylist else (viewModel?.songList?.value ?: emptyList())
         if (songs.isEmpty()) return
         
@@ -3661,6 +3699,7 @@ class AudioPlaybackService : MediaSessionService() {
             withContext(Dispatchers.Main) {
                 // Safety Verification: confirm job is active & target next song hasn't changed
                 ensureActive()
+                if (hasPendingTrackSelection() || loadGeneration != generation) return@withContext
                 val activeSongs = if (servicePlaylist.isNotEmpty()) servicePlaylist else (viewModel?.songList?.value ?: emptyList())
                 val currentNextIdx = peekNextSongIndex()
                 val currentNextSong = activeSongs.getOrNull(currentNextIdx)
@@ -3711,6 +3750,16 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     fun play(useTransition: Boolean = true) {
+        // A coalesced skip has selected a new track, but has not loaded it yet.
+        if (setPendingSkipAutoPlay(true)) return
+        if (isResolvingSelection) {
+            shouldAutoPlay = true
+            return
+        }
+        if (currentPlaybackError != null && loadedGeneration != loadGeneration) {
+            retryCurrentPlayback()
+            return
+        }
         if (isCastSessionActive) {
             remoteCastPlayer?.let { rPlayer ->
                 if (rPlayer.currentMediaItem == null) {
@@ -3741,8 +3790,9 @@ class AudioPlaybackService : MediaSessionService() {
             setProcessingState(false)
             return
         }
-        val resumePos = activeMediaPlayer.currentPosition.takeIf { it > 0L }
-            ?: (viewModel?.currentPosition?.value?.toLong()?.takeIf { it > 0L } ?: 0L)
+        val resumePos = if (loadedGeneration == loadGeneration) {
+            activeMediaPlayer.currentPosition.coerceAtLeast(0L)
+        } else pendingSeekPos.coerceAtLeast(0L)
         val vid = if (uri.scheme == "innertube") uri.host else song?.videoId
         Log.i(TAG, "[PLAYBACK_STEP] Manual Retry triggered uri=$uri vid=$vid resumePos=${resumePos}ms")
         consecutivePlaybackFailures = 0
@@ -3803,10 +3853,14 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     fun pause(useTransition: Boolean = true) {
+        setPendingSkipAutoPlay(false)
+        shouldAutoPlay = false
         if (isCastSessionActive) {
             remoteCastPlayer?.let { rPlayer ->
                 rPlayer.pause()
-                PlaybackStateManager.savePosition(applicationContext, rPlayer.currentPosition)
+                if (canPersistPlaybackPosition()) {
+                    PlaybackStateManager.savePosition(applicationContext, rPlayer.currentPosition)
+                }
             }
             return
         }
@@ -3829,7 +3883,7 @@ class AudioPlaybackService : MediaSessionService() {
         if (isCrossfading) {
             nextPlayer?.pause()
         }
-        if (::playerManager.isInitialized) {
+        if (::playerManager.isInitialized && canPersistPlaybackPosition()) {
             PlaybackStateManager.savePosition(applicationContext, player.currentPosition)
         }
         if (!wasPausedByFocusLoss) {
@@ -3849,10 +3903,19 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     fun stop() {
+        val selectionWasLoaded = canPersistPlaybackPosition()
+        cancelPendingSkips()
+        cancelInFlightLoads()
+        if (selectionWasLoaded) loadedGeneration = loadGeneration
+        shouldAutoPlay = false
         transportTransitions.cancel()
         if (isCastSessionActive) {
-            remoteCastPlayer?.stop()
+            remoteCastPlayer?.let {
+                it.pause()
+                it.stop()
+            }
         }
+        player.pause()
         player.stop()
         try { hapticManager.resetPlayoutState() } catch (_: Exception) {}
         if (isCrossfading) {
@@ -3862,6 +3925,11 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     fun seekTo(position: Int) {
+        if (isResolvingSelection) {
+            pendingSeekPos = position.toLong().coerceAtLeast(0L)
+            return
+        }
+        seekGeneration++
         if (isCastSessionActive) {
             remoteCastPlayer?.let { rPlayer ->
                 pendingSeekPos = -1
@@ -3903,7 +3971,7 @@ class AudioPlaybackService : MediaSessionService() {
         }
     }
 
-    fun playSongAtIndex(index: Int) {
+    fun playSongAtIndex(index: Int, autoPlay: Boolean = true) {
         val songs = if (servicePlaylist.isNotEmpty()) servicePlaylist else (viewModel?.songList?.value ?: emptyList())
         if (index !in songs.indices) {
             Log.w(TAG, "playSongAtIndex: Invalid index $index for playlist of size ${songs.size}")
@@ -3943,7 +4011,7 @@ class AudioPlaybackService : MediaSessionService() {
             uri = "innertube://${song.videoId}".toUri()
         }
 
-        loadAndPlay(uri)
+        if (autoPlay) loadAndPlay(uri) else loadAudio(uri)
         checkQueueAndFetchMore()
     }
 
@@ -3953,8 +4021,8 @@ class AudioPlaybackService : MediaSessionService() {
      */
     fun resetPlaybackEngine(restartCurrentTrack: Boolean = true) {
         serviceScope.launch(Dispatchers.Main) {
-            resolveJob?.cancel()
-            resolveTargetSongId = null
+            cancelPendingSkips()
+            cancelInFlightLoads()
             crossmixDirector.release()
             if (::playerManager.isInitialized) {
                 playerManager.cancelCrossfade()
@@ -4523,6 +4591,7 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     private fun loadAudioInternal(uri: Uri, keepPlayingUntilReady: Boolean = false) {
+        loadedGeneration = loadGeneration
         if (uri.toString() != pendingUpgradeUrl) {
             clearUpgradeRollbackState()
         }
@@ -4625,8 +4694,8 @@ class AudioPlaybackService : MediaSessionService() {
             player.prepare()
             
             if (shouldAutoPlay) {
-                play()
                 shouldAutoPlay = false
+                play()
             }
         } catch (e: IllegalStateException) {
             Log.e(TAG, "[PLAYBACK_STEP] IllegalStateException while loading audio: ${e.message}")
@@ -4681,7 +4750,7 @@ class AudioPlaybackService : MediaSessionService() {
                 if (!isActive) break
                 if (::playerManager.isInitialized) {
                     withContext(Dispatchers.Main) {
-                        if (player.isPlaying) {
+                        if (player.isPlaying && canPersistPlaybackPosition()) {
                             val pos = player.currentPosition
                             if (kotlin.math.abs(pos - lastPersistedMs) >= 5000L) {
                                 lastPersistedMs = pos
@@ -4704,7 +4773,7 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     private fun checkPlaybackMilestones(pos: Long, dur: Long) {
-        if ((!player.isPlaying && !player.playWhenReady) || dur <= 0) return
+        if (hasPendingTrackSelection() || (!player.isPlaying && !player.playWhenReady) || dur <= 0) return
 
         // 1. Predictive Pre-Caching at 70% threshold (triggered once per track, giving ample time for lossless stream resolution)
         if (!isNextSongPreCached && (pos.toFloat() / dur.toFloat() >= 0.70f)) {
@@ -4731,7 +4800,9 @@ class AudioPlaybackService : MediaSessionService() {
                 val isMounted = viewModel?.isSliderUiMounted?.value ?: false
                 var nearCrossfadeWindow = false
 
-                if (activeP.playbackState != Player.STATE_IDLE && activeP.playbackState != Player.STATE_ENDED) {
+                if (canPersistPlaybackPosition() &&
+                    activeP.playbackState != Player.STATE_IDLE && activeP.playbackState != Player.STATE_ENDED
+                ) {
                     val pos = if (!isCastSessionActive && isCrossfading && nextPlayer != null) nextPlayer!!.currentPosition else activeP.currentPosition
                     val dur = if (!isCastSessionActive && isCrossfading && nextPlayer != null) nextPlayer!!.duration else activeP.duration
                     viewModel?.setCurrentPosition(pos.toInt())
@@ -4805,36 +4876,52 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     private fun buildForwardingPlayer(playerToWrap: Player): ForwardingPlayer {
+        val transportCommands = Player.Commands.Builder()
+            .addAll(
+                Player.COMMAND_PLAY_PAUSE,
+                Player.COMMAND_SEEK_TO_NEXT,
+                Player.COMMAND_SEEK_TO_PREVIOUS,
+                Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+                Player.COMMAND_SET_SHUFFLE_MODE,
+                Player.COMMAND_SET_REPEAT_MODE
+            )
+            .build()
         return object : ForwardingPlayer(playerToWrap) {
+            private val listeners = mutableMapOf<Player.Listener, Player.Listener>()
+
             override fun getWrappedPlayer(): Player {
                 return this@AudioPlaybackService.activeMediaPlayer
             }
 
             override fun getAvailableCommands(): Player.Commands {
-                return wrappedPlayer.availableCommands.buildUpon()
-                    .add(COMMAND_PLAY_PAUSE)
-                    .add(COMMAND_SEEK_TO_NEXT)
-                    .add(COMMAND_SEEK_TO_PREVIOUS)
-                    .add(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-                    .add(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-                    .add(COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
-                    .add(COMMAND_SET_SHUFFLE_MODE)
-                    .add(COMMAND_SET_REPEAT_MODE)
-                    .build()
+                return wrappedPlayer.availableCommands.buildUpon().addAll(transportCommands).build()
             }
 
             override fun isCommandAvailable(command: Int): Boolean {
-                return when (command) {
-                    COMMAND_PLAY_PAUSE,
-                    COMMAND_SEEK_TO_NEXT,
-                    COMMAND_SEEK_TO_PREVIOUS,
-                    COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
-                    COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
-                    COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
-                    COMMAND_SET_SHUFFLE_MODE,
-                    COMMAND_SET_REPEAT_MODE -> true
-                    else -> wrappedPlayer.isCommandAvailable(command)
+                return transportCommands.contains(command) || wrappedPlayer.isCommandAvailable(command)
+            }
+
+            override fun addListener(listener: Player.Listener) {
+                val forwardingListener = synchronized(listeners) {
+                    listeners.getOrPut(listener) {
+                        object : Player.Listener by listener {
+                            override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
+                                // The queue lives in Lumen, not in the decoder's current timeline.
+                                listener.onAvailableCommandsChanged(
+                                    availableCommands.buildUpon().addAll(transportCommands).build()
+                                )
+                            }
+                        }
+                    }
                 }
+                super.addListener(forwardingListener)
+            }
+
+            override fun removeListener(listener: Player.Listener) {
+                val forwardingListener = synchronized(listeners) { listeners.remove(listener) }
+                if (forwardingListener != null) super.removeListener(forwardingListener)
             }
 
             override fun setShuffleModeEnabled(shuffleModeEnabled: Boolean) {
@@ -4855,6 +4942,10 @@ class AudioPlaybackService : MediaSessionService() {
 
             override fun pause() {
                 this@AudioPlaybackService.pause()
+            }
+
+            override fun stop() {
+                this@AudioPlaybackService.stop()
             }
 
             override fun setPlayWhenReady(playWhenReady: Boolean) {
@@ -5416,7 +5507,7 @@ class AudioPlaybackService : MediaSessionService() {
             if (isCrossfading) {
                 nextPlayer?.pause()
             }
-            if (::playerManager.isInitialized) {
+            if (::playerManager.isInitialized && canPersistPlaybackPosition()) {
                 PlaybackStateManager.savePosition(applicationContext, player.currentPosition)
             }
             if (!wasPausedByFocusLoss) {
@@ -5508,9 +5599,10 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     private fun handlePlaybackCompleted() {
-        if (isCrossfading || crossfadeNextSongStarted || crossmixDirector.isTransitioning) return
+        if (hasPendingTrackSelection() || isCrossfading || crossfadeNextSongStarted || crossmixDirector.isTransitioning) return
         viewModel?.setCurrentPosition(0)
-        handler.post { playNext(force = true) }
+        val endedGeneration = loadGeneration
+        handler.post { if (loadGeneration == endedGeneration) playNext(force = true) }
     }
 
     private fun cleanCache() {

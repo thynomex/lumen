@@ -2017,7 +2017,7 @@ private fun LocalPlaylistDetailsBottomSheet(
                                     }
                                 }
                                 appendLine()
-                                appendLine("Shared from SpatialFlow")
+                                appendLine("Shared from Lumen")
                             }
                             val sendIntent = Intent().apply {
                                 action = Intent.ACTION_SEND
@@ -2848,7 +2848,7 @@ private fun RecapTabContent(
                             color = cs.onSurface
                         )
                         Text(
-                            text = "Play a few tracks to build your SpatialFlow Recap.",
+                            text = "Play a few tracks to build your Lumen Recap.",
                             fontFamily = com.codetrio.spatialflow.ui.theme.GoogleSansFlexBody,
                             fontSize = 14.sp,
                             color = cs.onSurfaceVariant,

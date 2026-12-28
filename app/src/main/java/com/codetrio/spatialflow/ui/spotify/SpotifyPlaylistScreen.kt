@@ -518,7 +518,7 @@ fun SpotifyPlaylistScreen(
                         SnackbarController.showMessage("Queuing ${selectedSongs.size} tracks for download...")
                         scope.launch(Dispatchers.IO) {
                             val cleanPlaylistName = title.replace(Regex("[^a-zA-Z0-9._\\s-]"), "_").trim()
-                            val subFolder = "SpatialFlow/Playlists/$cleanPlaylistName"
+                            val subFolder = "Lumen/Playlists/$cleanPlaylistName"
                             selectedSongs.forEach { item ->
                                 val track = tracks.firstOrNull { it.id.hashCode().toLong() == item.id || it.name == item.title }
                                 val resolved = track?.resolveForPlayback() ?: item

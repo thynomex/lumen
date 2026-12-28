@@ -3,6 +3,12 @@
     <string name="app_name">Lumen</string> <!-- Bottom tabs -->
     <string name="tab_library">Library</string>
     <string name="tab_explore">Explore</string>
+    <string name="explore_submit_search">Search</string>
+    <string name="explore_no_results">No results found for “%1$s”</string>
+    <string name="explore_search_failed">Couldn’t load search results.</string>
+    <string name="explore_retry_search">Retry</string>
+    <string name="explore_retry_page">Retry loading more results</string>
+    <string name="explore_load_more">Load more results</string>
     <string name="tab_effects">Effects</string>
     <string name="tab_settings">Settings</string> <!-- Player fragment -->
     <string name="search_songs_hint">Search songs…</string> <!-- Effects fragment --> <!-- Settings headers -->

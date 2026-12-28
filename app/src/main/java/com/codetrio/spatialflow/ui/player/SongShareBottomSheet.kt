@@ -212,7 +212,7 @@ fun SongShareBottomSheet(
                                 val uri = ComposeToImage.saveBitmapAsFile(
                                     context = context,
                                     bitmap = bmp,
-                                    fileName = "SpatialFlow_Story_${song?.id ?: System.currentTimeMillis()}"
+                                    fileName = "Lumen_Story_${song?.id ?: System.currentTimeMillis()}"
                                 )
                                 val url = shareUrl ?: SongShareHelper.getFallbackShareUrl(song)
                                 SongShareHelper.shareToInstagramStory(context, uri, url)
@@ -248,7 +248,7 @@ fun SongShareBottomSheet(
                                 val uri = ComposeToImage.saveBitmapAsFile(
                                     context = context,
                                     bitmap = bmp,
-                                    fileName = "SpatialFlow_Story_${song?.id ?: System.currentTimeMillis()}"
+                                    fileName = "Lumen_Story_${song?.id ?: System.currentTimeMillis()}"
                                 )
                                 val url = shareUrl ?: SongShareHelper.getFallbackShareUrl(song)
                                 SongShareHelper.shareStoryImage(context, uri, song, url)
@@ -286,7 +286,7 @@ fun SongShareBottomSheet(
                     },
                     iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
                     title = "Copy Link",
-                    subtitle = shareUrl ?: "Creating SpatialFlow link...",
+                    subtitle = shareUrl ?: "Creating Lumen link...",
                     enabled = true,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)

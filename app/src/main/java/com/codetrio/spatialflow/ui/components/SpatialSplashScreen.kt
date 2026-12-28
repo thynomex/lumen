@@ -438,7 +438,7 @@ fun SpatialSplashScreen(
         // ── Layer 3: Brand Logo (Static centered on GPU hardware layer) ──
         Image(
             painter = logoPainter,
-            contentDescription = "SpatialFlow Logo",
+            contentDescription = "Lumen Logo",
             colorFilter = ColorFilter.tint(logoColor),
             modifier = Modifier
                 .size(logoBaseSize)

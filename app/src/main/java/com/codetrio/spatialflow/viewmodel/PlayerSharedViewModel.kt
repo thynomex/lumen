@@ -2799,7 +2799,7 @@ class PlayerSharedViewModel @Inject constructor(
         }
     }
 
-    fun playSongAtIndex(index: Int) {
+    fun playSongAtIndex(index: Int, autoPlay: Boolean = true) {
         val songs = _songList.value
         if (index !in songs.indices) {
             Log.w(TAG, "Invalid song index: $index")
@@ -2837,8 +2837,8 @@ class PlayerSharedViewModel @Inject constructor(
         audioService?.setServicePlaylist(_songList.value, index, currentQueue)
         audioService?.let {
             pendingAutoPlayOnServiceConnected = false
-            // 1. Start playback immediately
-            it.loadAndPlay(song.contentUri)
+            // 1. Load the selected track with the latest transport intent.
+            if (autoPlay) it.loadAndPlay(song.contentUri) else it.loadAudio(song.contentUri)
             
             // 2. Set metadata asynchronously
             if (song.thumbnailUrl != null) {
@@ -2851,7 +2851,7 @@ class PlayerSharedViewModel @Inject constructor(
             updateRecentArtists(song.artist)
         } ?: run {
             // Service not yet bound — queue for when it connects
-            pendingAutoPlayOnServiceConnected = true
+            pendingAutoPlayOnServiceConnected = autoPlay
             Log.w(TAG, "AudioService not bound yet, song queued for cold-start playback")
         }
         
@@ -2954,8 +2954,8 @@ class PlayerSharedViewModel @Inject constructor(
             onCancelInFlightLoads = {
                 audioService?.cancelInFlightLoads()
             },
-            onCommitSkip = { finalTargetIndex ->
-                playSongAtIndex(finalTargetIndex)
+            onCommitSkip = { finalTargetIndex, autoPlay ->
+                playSongAtIndex(finalTargetIndex, autoPlay)
             }
         )
     }

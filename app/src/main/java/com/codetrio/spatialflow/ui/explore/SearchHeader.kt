@@ -194,7 +194,7 @@ fun HomeTopFadeBlur(
 
 /**
  * Sticky Top Header for Explore page:
- * - Top Left: App Logo + App Title ("SpatialFlow")
+ * - Top Left: App Logo + App Title ("Lumen")
  * - Top Right: Account Profile Button with Liquid Glass optics
  * Stays pinned at the top with statusBarsPadding() while content scrolls underneath.
  */
@@ -258,7 +258,7 @@ fun ExploreStickyHeader(
                     modifier = Modifier.size(28.dp)
                 )
                 Text(
-                    text = "SpatialFlow",
+                    text = "Lumen",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onBackground
@@ -532,7 +532,6 @@ fun SearchHeader(
     onQueryChange: (String) -> Unit,
     onSearch: (String) -> Unit,
     isSearchActive: Boolean,
-    searchListState: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
     accountHistory: List<OnlineSong>,
     onAccountHistorySongClick: (OnlineSong, List<OnlineSong>, Int) -> Unit,
     onSearchActiveChange: (Boolean) -> Unit,
@@ -557,7 +556,6 @@ fun SearchHeader(
     onGenresClick: () -> Unit = {}
 ) {
     val textFieldState = rememberTextFieldState(initialText = searchQuery)
-    val latestSearchQuery by rememberUpdatedState(searchQuery)
     val latestOnQueryChange by rememberUpdatedState(onQueryChange)
 
     val voiceLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -577,31 +575,19 @@ fun SearchHeader(
     val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    // Sync user edits outward without letting late ViewModel emissions overwrite newer typing
-    LaunchedEffect(textFieldState) {
+    // The overlay remains composed while it animates out. Stop forwarding edits as soon as it closes.
+    LaunchedEffect(textFieldState, isSearchActive) {
+        if (!isSearchActive) return@LaunchedEffect
+        textFieldState.setTextAndPlaceCursorAtEnd(searchQuery)
         snapshotFlow { textFieldState.text.toString() }
-            .collect { typed ->
-                if (typed != latestSearchQuery) {
-                    latestOnQueryChange(typed)
-                }
-            }
+            .collect { latestOnQueryChange(it) }
     }
 
-    // Apply external query only on explicit open or when inactive so cursor sits at end and never jumps
     LaunchedEffect(isSearchActive) {
         if (isSearchActive) {
-            textFieldState.setTextAndPlaceCursorAtEnd(latestSearchQuery)
             delay(100L)
             focusRequester.requestFocus()
             keyboardController?.show()
-        } else if (textFieldState.text.toString() != latestSearchQuery) {
-            textFieldState.setTextAndPlaceCursorAtEnd(latestSearchQuery)
-        }
-    }
-
-    LaunchedEffect(searchQuery, isSearchActive) {
-        if (!isSearchActive && textFieldState.text.toString() != searchQuery) {
-            textFieldState.setTextAndPlaceCursorAtEnd(searchQuery)
         }
     }
 
@@ -706,7 +692,7 @@ fun SearchHeader(
         }
 
         LazyColumn(
-            state = searchListState,
+            state = rememberLazyListState(),
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
@@ -875,7 +861,9 @@ fun SearchHeader(
                                                 headlineContent = { Text(suggestion) },
                                                 leadingContent = { Icon(Icons.Default.Search, null) },
                                                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                                                modifier = Modifier.clickable { onSuggestionClick(suggestion) }
+                                                modifier = Modifier.clickable(enabled = isSearchActive && suggestion in suggestions) {
+                                                    onSuggestionClick(suggestion)
+                                                }
                                             )
                                         }
                                     }

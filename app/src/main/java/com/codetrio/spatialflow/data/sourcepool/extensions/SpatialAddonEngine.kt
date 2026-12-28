@@ -38,7 +38,7 @@ object SpatialAddonEngine {
             .build()
     }
 
-    private val userAgent = "SpatialFlow/${BuildConfig.VERSION_NAME} (Android; Audiophile)"
+    private val userAgent = "Lumen/${BuildConfig.VERSION_NAME} (Android; Audiophile)"
 
     // Circuit breaker cooldown tracker (Addon BaseUrl -> Cooldown End Time Ms)
     private val rateLimitCooldowns = ConcurrentHashMap<String, Long>()

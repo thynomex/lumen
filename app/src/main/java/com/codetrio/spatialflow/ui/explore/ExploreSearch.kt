@@ -12,10 +12,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -26,16 +26,21 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.data.innertube.OnlineSong
 import com.codetrio.spatialflow.data.innertube.SearchFilter
 import com.codetrio.spatialflow.data.innertube.SearchItem
 import com.codetrio.spatialflow.data.innertube.isWidescreenVideo
+import com.codetrio.spatialflow.data.innertube.stableKey
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import com.codetrio.spatialflow.viewmodel.ExploreSearchStatus
 import com.codetrio.spatialflow.viewmodel.ExploreViewModel
 
 /**
@@ -59,7 +64,6 @@ fun ExploreSearch(
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
     val searchQuery = searchState.searchQuery
     val searchResults = searchState.searchResults
-    val isSearching = searchState.isSearching
 
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
     val isLoadingStream = playbackState.isLoadingStream
@@ -69,7 +73,8 @@ fun ExploreSearch(
         searchQuery = searchQuery,
         searchResults = searchResults,
         searchFilter = searchState.searchFilter,
-        isSearching = isSearching,
+        searchStatus = searchState.searchStatus,
+        onSearch = { viewModel.search(searchQuery) },
         currentSongId = currentSongId,
         isLoadingStream = isLoadingStream,
         searchListState = searchListState,
@@ -94,7 +99,8 @@ fun ExploreSearchContent(
     searchQuery: String,
     searchResults: List<SearchItem>,
     searchFilter: SearchFilter? = null,
-    isSearching: Boolean,
+    searchStatus: ExploreSearchStatus,
+    onSearch: () -> Unit,
     currentSongId: String?,
     isLoadingStream: Boolean,
     searchListState: LazyListState,
@@ -113,7 +119,7 @@ fun ExploreSearchContent(
 
     Box(modifier = Modifier.fillMaxSize().animateContentSize()) {
         when {
-            isSearching && searchResults.isEmpty() -> {
+            searchStatus == ExploreSearchStatus.LOADING && searchResults.isEmpty() -> {
                 SearchResultsSkeletonList()
             }
 
@@ -127,17 +133,7 @@ fun ExploreSearchContent(
                 ) {
                     itemsIndexed(
                         items = searchResults,
-                        key = { index, item ->
-                            val prefix = when (item) {
-                                is SearchItem.TopResult -> "top-${item.title}"
-                                is SearchItem.Header -> "header-${item.title}"
-                                is SearchItem.Song -> "song-${item.song.videoId}"
-                                is SearchItem.Album -> "album-${item.album.browseId}"
-                                is SearchItem.Artist -> "artist-${item.artist.browseId}"
-                                is SearchItem.Playlist -> "playlist-${item.playlist.playlistId}"
-                            }
-                            "search-${index}-${prefix}"
-                        },
+                        key = { _, item -> item.stableKey },
                         contentType = { _, item ->
                             when (item) {
                                 is SearchItem.TopResult -> "top_result"
@@ -209,19 +205,21 @@ fun ExploreSearchContent(
                         }
                     }
                     item(key = "search-load-more", contentType = "load_more") {
-                        if (isSearching) {
+                        if (searchStatus == ExploreSearchStatus.LOADING) {
                             SearchPaginationSkeleton()
+                        } else {
+                            SearchPageAction(searchStatus, onLoadMoreResults)
                         }
                     }
                 }
 
-                LaunchedEffect(searchListState) {
+                LaunchedEffect(searchListState, searchQuery, searchFilter, searchResults.size, searchStatus) {
+                    if (searchStatus != ExploreSearchStatus.COMPLETE) return@LaunchedEffect
                     snapshotFlow {
                         val lastIndex = searchListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
                         val total = searchListState.layoutInfo.totalItemsCount
-                        lastIndex >= 0 && total > 0 && lastIndex >= total - 4
+                        total == searchResults.size + 1 && lastIndex >= 0 && lastIndex >= total - 4
                     }
-                    .distinctUntilChanged()
                     .collect { shouldLoadMore ->
                         if (shouldLoadMore) {
                             onLoadMoreResults()
@@ -232,7 +230,7 @@ fun ExploreSearchContent(
 
             searchQuery.isNotBlank() -> {
                 Box(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(
@@ -245,14 +243,48 @@ fun ExploreSearchContent(
                             modifier = Modifier.size(48.dp),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Text(
-                            text = "No results found for \"$searchQuery\"",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        if (searchStatus == ExploreSearchStatus.COMPLETE) {
+                            Text(
+                                text = stringResource(R.string.explore_no_results, searchQuery),
+                                style = MaterialTheme.typography.bodyLarge,
+                                textAlign = TextAlign.Center,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else if (searchStatus == ExploreSearchStatus.PAGE_FAILED || searchStatus == ExploreSearchStatus.EMPTY_PAGE) {
+                            SearchPageAction(searchStatus, onLoadMoreResults)
+                        } else {
+                            val failed = searchStatus == ExploreSearchStatus.FAILED
+                            if (failed) {
+                                Text(
+                                    text = stringResource(R.string.explore_search_failed),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    textAlign = TextAlign.Center,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Button(onClick = onSearch, shapes = ExpressiveButtonTokens.shapes()) {
+                                val label = if (failed) R.string.explore_retry_search else R.string.explore_submit_search
+                                Text(stringResource(label))
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SearchPageAction(status: ExploreSearchStatus, onClick: () -> Unit) {
+    val label = when (status) {
+        ExploreSearchStatus.PAGE_FAILED -> R.string.explore_retry_page
+        ExploreSearchStatus.EMPTY_PAGE -> R.string.explore_load_more
+        else -> return
+    }
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Button(onClick = onClick, shapes = ExpressiveButtonTokens.shapes()) {
+            Text(stringResource(label))
         }
     }
 }

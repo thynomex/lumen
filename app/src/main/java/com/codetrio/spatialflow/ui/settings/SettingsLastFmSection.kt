@@ -608,7 +608,7 @@ private fun ScopedSyncNetworkSection(viewModel: LastFmViewModel) {
                     headlineContent = { Text("Sync Loved Tracks", style = MaterialTheme.typography.bodyLarge) },
                     supportingContent = {
                         Text(
-                            "Liking a song in SpatialFlow automatically adds it to your Loved Tracks on Last.fm",
+                            "Liking a song in Lumen automatically adds it to your Loved Tracks on Last.fm",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -749,7 +749,7 @@ private fun ScopedDeveloperKeysSection(viewModel: LastFmViewModel) {
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text(
-                            text = "SpatialFlow includes official default Last.fm credentials. If you prefer to use your own personal API Application, specify your API key and secret below.",
+                            text = "Enter the API key and secret from your Last.fm application to use your own credentials.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

@@ -444,7 +444,7 @@ fun TelegramBrowseScreen(
                                         }
 
                                         Text(
-                                            text = "Telegram servers preserve original audio without transcoding. Discover public discographies, vinyl rips, and audiophile groups and sync them straight into your SpatialFlow library.",
+                                            text = "Telegram servers preserve original audio without transcoding. Discover public discographies, vinyl rips, and audiophile groups and sync them straight into your Lumen library.",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )

@@ -925,9 +925,9 @@ fun LyricShareBottomSheet(
                                                 context = context,
                                                 bitmap = bitmap,
                                                 fileName = if (toStory) {
-                                                    "SpatialFlow_Lyrics_Story_${System.currentTimeMillis()}"
+                                                    "Lumen_Lyrics_Story_${System.currentTimeMillis()}"
                                                 } else {
-                                                    "SpatialFlow_Lyrics_${System.currentTimeMillis()}"
+                                                    "Lumen_Lyrics_${System.currentTimeMillis()}"
                                                 }
                                             )
                                             if (toStory) {
@@ -2086,9 +2086,9 @@ private fun StudioStyleTab(
         // Crisp subtle studio note
         Text(
             text = if (isVideoMode) {
-                "Auto singer alignment • Synced audio • SpatialFlow watermark"
+                "Auto singer alignment • Synced audio • Lumen watermark"
             } else {
-                "Auto singer alignment • SpatialFlow watermark"
+                "Auto singer alignment • Lumen watermark"
             },
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -162,7 +162,7 @@ object MonochromeStreamProvider {
 
         val request = Request.Builder()
             .url(url)
-            .header("User-Agent", "SpatialFlow/${BuildConfig.VERSION_NAME} (Android)")
+            .header("User-Agent", "Lumen/${BuildConfig.VERSION_NAME} (Android)")
             .header("Accept", "application/json, text/html, */*")
             .get()
             .build()
@@ -259,7 +259,7 @@ object MonochromeStreamProvider {
 
         val request = Request.Builder()
             .url(url)
-            .header("User-Agent", "SpatialFlow/${BuildConfig.VERSION_NAME} (Android)")
+            .header("User-Agent", "Lumen/${BuildConfig.VERSION_NAME} (Android)")
             .header("Accept", "application/json, text/html, */*")
             .get()
             .build()

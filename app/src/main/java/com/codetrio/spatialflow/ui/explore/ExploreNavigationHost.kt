@@ -155,7 +155,7 @@ fun ExploreNavigationHost(
                     val suggestions = searchState.suggestions
                     val searchHistory = searchState.searchHistory
                     val isLoadingSuggestions = searchState.isLoadingSuggestions
-                    val currentFilter by exploreViewModel.searchFilter.collectAsStateWithLifecycle()
+                    val currentFilter = searchState.searchFilter
 
                     val userProfile by accountVM.userProfile.collectAsStateWithLifecycle()
                     val accountHistory by accountVM.history.collectAsStateWithLifecycle()
@@ -247,7 +247,7 @@ fun ExploreNavigationHost(
                                     }
                                 }
 
-                                // 2. Pinned Top Sticky Header (App Logo + "SpatialFlow" title on left, Liquid Glass Account button on right)
+                                // 2. Pinned Top Sticky Header (App Logo + "Lumen" title on left, Liquid Glass Account button on right)
                                 // Animated out when in search results or active search mode
                                 AnimatedVisibility(
                                     visible = !isSearching,
@@ -294,7 +294,6 @@ fun ExploreNavigationHost(
                                         onQueryChange = { query: String -> exploreViewModel.setSearchQuery(query) },
                                         onSearch = { query: String -> exploreViewModel.search(query); onSearchActiveChange(false) },
                                         isSearchActive = isSearchActive,
-                                        searchListState = searchListState,
                                         accountHistory = accountHistory,
                                         onAccountHistorySongClick = onAccountHistorySongClick,
                                         onSearchActiveChange = onSearchActiveChange,

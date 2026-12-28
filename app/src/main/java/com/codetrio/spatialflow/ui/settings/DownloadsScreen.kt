@@ -916,7 +916,7 @@ private fun DownloadsStorageCard(
                         modifier = Modifier.clickable(onClick = onDownloadFolderClick),
                         leadingContent = { Icon(Icons.Rounded.Folder, contentDescription = null) },
                         headlineContent = { Text("Download Directory") },
-                        supportingContent = { Text(downloadFolder ?: "Default: /Downloads/SpatialFlow/Songs") }
+                        supportingContent = { Text(downloadFolder ?: "Default: /Downloads/Lumen/Songs") }
                     )
                 },
                 {

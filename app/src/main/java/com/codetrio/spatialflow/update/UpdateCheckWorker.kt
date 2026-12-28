@@ -28,7 +28,7 @@ class UpdateCheckWorker(
         }
 
         try {
-            val client = GitHubReleaseClient("MythicalSHUB", "SpatialFlow")
+            val client = GitHubReleaseClient("thynomex", "lumen")
             val release = client.latestRelease
             if (release == null) {
                 Log.w(TAG, "Failed to retrieve latest release info from GitHub")
@@ -61,6 +61,7 @@ class UpdateCheckWorker(
         const val WORK_NAME = "spatialflow_periodic_update_check"
 
         fun schedulePeriodicCheck(context: Context) {
+            if (BuildConfig.BUILD_TYPE != "release") return
             try {
                 val constraints = Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -73,7 +74,7 @@ class UpdateCheckWorker(
 
                 WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                     WORK_NAME,
-                    ExistingPeriodicWorkPolicy.KEEP,
+                    ExistingPeriodicWorkPolicy.UPDATE,
                     request
                 )
                 Log.d(TAG, "Scheduled 24h periodic background update check")

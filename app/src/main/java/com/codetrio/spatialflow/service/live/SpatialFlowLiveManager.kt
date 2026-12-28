@@ -79,7 +79,7 @@ class SpatialFlowLiveManager(private val context: Context) {
 
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
-        val USER_AGENT = "SpatialFlow/${BuildConfig.VERSION_NAME} (Android; LivePresence)"
+        val USER_AGENT = "Lumen/${BuildConfig.VERSION_NAME} (Android; LivePresence)"
         private val UUID_REGEX = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", RegexOption.IGNORE_CASE)
 
         /**

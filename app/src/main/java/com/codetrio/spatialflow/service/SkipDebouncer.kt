@@ -17,17 +17,26 @@ class SkipDebouncer(
     private val debounceMs: Long = 150L,
     private val onInstantMetadataUpdate: (targetIndex: Int) -> Unit,
     private val onCancelInFlightLoads: () -> Unit,
-    private val onCommitSkip: (finalTargetIndex: Int) -> Unit
+    private val onCommitSkip: (finalTargetIndex: Int, autoPlay: Boolean) -> Unit
 ) {
     private var debounceJob: Job? = null
     private var pendingTargetIndex: Int? = null
+    private var autoPlay = true
 
     val isSkipping: Boolean get() = debounceJob?.isActive == true
+    val hasPendingTarget: Boolean get() = pendingTargetIndex != null
+
+    fun setPendingAutoPlay(shouldPlay: Boolean): Boolean {
+        if (pendingTargetIndex == null) return false
+        autoPlay = shouldPlay
+        return true
+    }
 
     fun skipTo(targetIndex: Int, maxQueueSize: Int) {
         if (maxQueueSize <= 0) return
         val validIndex = targetIndex.coerceIn(0, maxQueueSize - 1)
 
+        if (pendingTargetIndex == null) autoPlay = true
         pendingTargetIndex = validIndex
 
         // 1. Instant 0ms visual feedback
@@ -42,7 +51,8 @@ class SkipDebouncer(
             delay(debounceMs)
             val indexToPlay = pendingTargetIndex ?: validIndex
             pendingTargetIndex = null
-            onCommitSkip(indexToPlay)
+            debounceJob = null
+            onCommitSkip(indexToPlay, autoPlay)
         }
     }
 

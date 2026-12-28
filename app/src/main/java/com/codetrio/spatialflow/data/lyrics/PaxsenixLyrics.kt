@@ -37,7 +37,7 @@ object PaxsenixLyrics {
         .build()
 
     @Volatile
-    private var userAgentHeader: String = "SpatialFlow/${com.codetrio.spatialflow.BuildConfig.VERSION_NAME}"
+    private var userAgentHeader: String = "Lumen/${com.codetrio.spatialflow.BuildConfig.VERSION_NAME}"
 
     fun setUserAgent(appName: String, version: String) {
         userAgentHeader = "$appName/$version"
@@ -48,7 +48,7 @@ object PaxsenixLyrics {
     private fun get(context: Context?, path: String): String? {
         if (!path.startsWith("http") && !isConfigured()) return null
         val url = if (path.startsWith("http")) path else "$BASE_URL$path"
-        val officialAgent = if (userAgentHeader.isNotBlank()) userAgentHeader else "SpatialFlow/${com.codetrio.spatialflow.BuildConfig.VERSION_NAME}"
+        val officialAgent = if (userAgentHeader.isNotBlank()) userAgentHeader else "Lumen/${com.codetrio.spatialflow.BuildConfig.VERSION_NAME}"
 
         // 1st Priority: Official App User-Agent
         val req = Request.Builder()

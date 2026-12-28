@@ -17,7 +17,7 @@ object DeepLinkManager {
 
     // Precompiled regex patterns avoiding repeated allocations
     private val APP_LINK_REGEX = Regex("""(?:https?://)?spatialflowshare\.vercel\.app/s/([a-zA-Z0-9_-]+)""", RegexOption.IGNORE_CASE)
-    private val CUSTOM_SCHEME_REGEX = Regex("""spatialflow://(?:song|share)/([a-zA-Z0-9_-]+)""", RegexOption.IGNORE_CASE)
+    private val CUSTOM_SCHEME_REGEX = Regex("""(?:lumen|spatialflow)://(?:song|share)/([a-zA-Z0-9_-]+)""", RegexOption.IGNORE_CASE)
 
     // Deduplication cache: shareId -> lastProcessedTimestamp
     private val processedShareIds = ConcurrentHashMap<String, Long>()
@@ -95,7 +95,7 @@ object DeepLinkManager {
             }
         }
 
-        if (scheme == "spatialflow") {
+        if (scheme == "lumen" || scheme == "spatialflow") {
             if (host == "song" || host == "share") {
                 val pathSegments = uri.pathSegments
                 val idFromPath = pathSegments.firstOrNull()
@@ -117,7 +117,7 @@ object DeepLinkManager {
      */
     fun extractFromText(text: String): String? {
         // Fast-path guard: if the text does not even contain our keywords, skip regex matching entirely
-        if (!text.contains("spatialflow", ignoreCase = true)) return null
+        if (!text.contains("lumen://", ignoreCase = true) && !text.contains("spatialflow", ignoreCase = true)) return null
 
         // Match https://spatialflowshare.vercel.app/s/{shareId}
         APP_LINK_REGEX.find(text)?.let { match ->

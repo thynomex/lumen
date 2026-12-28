@@ -97,7 +97,6 @@ import com.codetrio.spatialflow.ui.explore.ExpressiveMaterialShapes
 import com.codetrio.spatialflow.ui.explore.ImageSemanticSize
 import com.codetrio.spatialflow.ui.explore.MorphShape
 import com.codetrio.spatialflow.ui.explore.SpatialImage
-import com.codetrio.spatialflow.util.TelegramHelper
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -302,7 +301,7 @@ fun AboutScreen(
                             icon = Icons.Rounded.GraphicEq,
                             category = "Audio Engine",
                             title = "ExoPlayer $media3Version",
-                            subtitle = "SpatialFlow • 32-bit Float",
+                            subtitle = "Lumen • 32-bit Float",
                             badge = "MEDIA3",
                             modifier = Modifier.weight(1f)
                         )
@@ -342,7 +341,7 @@ fun AboutScreen(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     // ─── 4. Developer Credits Showcase ──────────────────────────────
                     Text(
-                        text = "Creator & Development",
+                        text = "Built on SpatialFlow",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -376,89 +375,6 @@ fun AboutScreen(
                 }
             }
 
-            item(key = "community", contentType = "community_card") {
-                // ─── 6. Community & Support Showcase ────────────────────────────
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(20.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.size(44.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        painter = painterResource(id = R.drawable.ic_telegram),
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "SpatialFlow Community",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Join discussions, report bugs & get beta builds",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(16.dp))
-
-                        val telegramInteraction = remember { MutableInteractionSource() }
-
-                        Button(
-                            onClick = {
-                                TelegramHelper.openTelegram(context, domain = "SpatialFlow")
-                            },
-                            interactionSource = telegramInteraction,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp),
-                            shapes = ExpressiveButtonTokens.shapes(),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            )
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Icon(
-                                    painter = painterResource(id = R.drawable.ic_telegram),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Open Telegram Group",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 }
@@ -1042,7 +958,7 @@ fun CreditsCard(onOpenUrl: (String) -> Unit) {
             )
 
             Text(
-                text = "Lead Android Architect & Creator",
+                text = "Creator of SpatialFlow",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp)
@@ -1057,26 +973,6 @@ fun CreditsCard(onOpenUrl: (String) -> Unit) {
                     icon = R.drawable.ic_github,
                     label = "GitHub",
                     onClick = { onOpenUrl("https://github.com/MythicalSHUB") }
-                )
-                SocialIconButton(
-                    icon = R.drawable.ic_telegram,
-                    label = "Telegram",
-                    onClick = { TelegramHelper.openTelegram(context, domain = "SpatialFlow") }
-                )
-                SocialIconButton(
-                    icon = R.drawable.ic_kofi,
-                    label = "Ko-fi",
-                    onClick = { onOpenUrl("https://ko-fi.com/mythicalshub") }
-                )
-                SocialIconButton(
-                    icon = R.drawable.ic_instagram,
-                    label = "Instagram",
-                    onClick = { onOpenUrl("https://instagram.com/mythicalshub") }
-                )
-                SocialIconButton(
-                    icon = R.drawable.ic_youtube,
-                    label = "YouTube",
-                    onClick = { onOpenUrl("https://youtube.com/@8dmusic_s") }
                 )
             }
         }

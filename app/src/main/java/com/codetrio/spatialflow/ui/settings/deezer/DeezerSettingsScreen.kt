@@ -280,7 +280,7 @@ fun DeezerSettingsScreen(
                             }
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                "Deezer CDNs serve encrypted FLAC chunks. SpatialFlow decrypts audio segments on the fly using Blowfish-CBC without writing unencrypted audio to disk.",
+                                "Deezer CDNs serve encrypted FLAC chunks. Lumen decrypts audio segments on the fly using Blowfish-CBC without writing unencrypted audio to disk.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

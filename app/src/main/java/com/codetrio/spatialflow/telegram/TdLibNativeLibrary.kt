@@ -217,7 +217,7 @@ object TdLibNativeLibrary {
         val ok = runCatching {
             val request = Request.Builder()
                 .url(url)
-                .header("User-Agent", "SpatialFlow-Android")
+                .header("User-Agent", "Lumen-Android")
                 .build()
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {

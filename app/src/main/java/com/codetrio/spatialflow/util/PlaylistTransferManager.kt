@@ -113,7 +113,7 @@ object PlaylistTransferManager {
         appendLine("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
         appendLine("<playlist version=\"1\" xmlns=\"http://xspf.org/ns/0/\">")
         appendLine("  <title>${escapeXml(playlistTitle)}</title>")
-        appendLine("  <creator>SpatialFlow</creator>")
+        appendLine("  <creator>Lumen</creator>")
         appendLine("  <trackList>")
         tracks.forEach { track ->
             appendLine("    <track>")
@@ -139,7 +139,7 @@ object PlaylistTransferManager {
         appendLine("<?wpl version=\"1.0\"?>")
         appendLine("<smil>")
         appendLine("  <head>")
-        appendLine("    <meta name=\"Generator\" content=\"SpatialFlow\"/>")
+        appendLine("    <meta name=\"Generator\" content=\"Lumen\"/>")
         appendLine("    <title>${escapeXml(playlistTitle)}</title>")
         appendLine("  </head>")
         appendLine("  <body>")
@@ -162,7 +162,7 @@ object PlaylistTransferManager {
         appendLine("<dict>")
         appendLine("  <key>Major Version</key><integer>1</integer>")
         appendLine("  <key>Minor Version</key><integer>1</integer>")
-        appendLine("  <key>Application Version</key><string>SpatialFlow</string>")
+        appendLine("  <key>Application Version</key><string>Lumen</string>")
         appendLine("  <key>Tracks</key>")
         appendLine("  <dict>")
         tracks.forEachIndexed { index, track ->

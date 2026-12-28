@@ -62,7 +62,7 @@ import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import java.util.Locale
 
 /**
- * SpatialFlow Material 3 Expressive Effects Hub (`"effects"`).
+ * Lumen Material 3 Expressive Effects Hub (`"effects"`).
  * Uses the same collapsing LargeTopAppBar as Settings and Segmented Connected Lists
  * with native Material 3 icons.
  */

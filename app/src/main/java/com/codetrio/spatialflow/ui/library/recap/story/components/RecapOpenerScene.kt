@@ -50,7 +50,7 @@ import kotlin.math.sin
  * - AGSL gradient backdrop tinted from the user's #1 song with soft ambient glow orbs.
  * - Seamless `"SPATIALFLOW"` background word plane (`154dp` / `26dp/s`) synced with the
  *   Library Hub and text-only return exit via `RecapWordClock`.
- * - Pure, minimal center intro lockup (`ic_applogo` icon + `"SpatialFlow"` + `data.year` +
+ * - Pure, minimal center intro lockup (`ic_applogo` icon + `"Lumen"` + `data.year` +
  *   clean `"MUSIC RECAP"` subtitle) without extra pills, badges, or floating song clutter.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -192,7 +192,7 @@ fun SpatialFlowOpenerScene(
                 Spacer(Modifier.height(14.dp))
 
                 SingleLineFitText(
-                    text = "SpatialFlow",
+                    text = "Lumen",
                     maxFontSize = 42.sp,
                     minFontSize = 24.sp,
                     style = TextStyle(

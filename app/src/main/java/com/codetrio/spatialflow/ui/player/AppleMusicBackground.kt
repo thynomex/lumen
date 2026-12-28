@@ -330,7 +330,7 @@ fun AppleMusicBackground(
 
             // ── 2. Immersive Artwork Overlay (Foreground Sharp Video or Living Static Art with Smooth Dissolve) ──
             val showForegroundCanvas = allowImmersiveForeground && !isQueueExpanded && hasCanvas && !canvasUrl.isNullOrBlank() && !isVideoModeEnabled
-            val showForegroundStatic = allowImmersiveForeground && !isQueueExpanded && isAlwaysImmersive && !showForegroundCanvas && !artworkUrl.isNullOrBlank() && !isVideoModeEnabled
+            val showForegroundStatic = allowImmersiveForeground && !isQueueExpanded && isAlwaysImmersive && !showForegroundCanvas && !isVideoModeEnabled
             val showForegroundImmersive = showForegroundCanvas || showForegroundStatic
 
             val immersiveAlpha by animateFloatAsState(
@@ -504,7 +504,7 @@ private fun ForegroundArtworkStage(
 ) {
     // Keep album art distinct from canvas video frames
     val effectiveStatic: Any? = artworkUrl ?: canvasArtwork?.static?.takeIf { it.isNotBlank() }
-    if (isAlwaysImmersive && effectiveStatic != null) {
+    if (isAlwaysImmersive) {
         ImmersiveStaticArtwork(
             artworkUrl = effectiveStatic,
             contentDescription = songTitle,

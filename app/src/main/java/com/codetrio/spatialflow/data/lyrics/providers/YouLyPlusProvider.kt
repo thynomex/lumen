@@ -131,7 +131,7 @@ class YouLyPlusProvider : LyricsProvider {
                 val req = Request.Builder()
                     .url(urlBuilder.build())
                     .header("Accept", "application/json, text/plain, */*")
-                    .header("User-Agent", "SpatialFlow/1.0.0")
+                    .header("User-Agent", "Lumen/1.0.0")
                     .build()
 
                 client.newCall(req).execute().use { resp ->

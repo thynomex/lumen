@@ -205,7 +205,7 @@ object AdaptiveStreamScraper {
             val req = Request.Builder()
                 .url(streamUrl)
                 .header("Range", "bytes=0-100")
-                .header("User-Agent", "SpatialFlow/AdaptiveScraper")
+                .header("User-Agent", "Lumen/AdaptiveScraper")
                 .get()
                 .build()
 

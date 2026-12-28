@@ -6,7 +6,7 @@ import androidx.core.content.edit
 
 /**
  * SharedPreferences helper for all Spotify-related persistence.
- * Uses the same "AppSettings" prefs file as the rest of SpatialFlow for consistency.
+ * Uses the same "AppSettings" prefs file as the rest of Lumen for consistency.
  */
 object SpotifyPrefs {
 

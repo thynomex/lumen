@@ -21,7 +21,7 @@ class GitHubReleaseClient(private val owner: String, private val repo: String) {
             val apiUrl = "https://api.github.com/repos/$owner/$repo/releases/latest"
             connection = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                setRequestProperty("User-Agent", "SpatialFlow-UpdateChecker")
+                setRequestProperty("User-Agent", "Lumen-UpdateChecker")
                 setRequestProperty("Accept", "application/vnd.github+json")
                 connectTimeout = 10000
                 readTimeout = 10000
@@ -76,7 +76,7 @@ class GitHubReleaseClient(private val owner: String, private val repo: String) {
                 instanceFollowRedirects = false
                 connectTimeout = 8000
                 readTimeout = 8000
-                setRequestProperty("User-Agent", "SpatialFlow-UpdateChecker")
+                setRequestProperty("User-Agent", "Lumen-UpdateChecker")
             }
 
             val location = conn.getHeaderField("Location")
@@ -117,7 +117,7 @@ class GitHubReleaseClient(private val owner: String, private val repo: String) {
         assetNames["app-universal-release.apk"]?.let { return it }
         assetNames["app-release.apk"]?.let { return it }
 
-        // 3. Flexible ABI match (e.g. SpatialFlow-arm64-v8a.apk)
+        // 3. Flexible ABI match (e.g. Lumen-arm64-v8a.apk)
         for (abi in supportedAbis) {
             val match = assetNames.entries.firstOrNull { (name, _) ->
                 name.endsWith(".apk", ignoreCase = true) && name.contains(abi, ignoreCase = true)
@@ -148,7 +148,7 @@ class GitHubReleaseClient(private val owner: String, private val repo: String) {
             val apiUrl = "https://api.github.com/repos/$owner/$repo/releases"
             connection = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                setRequestProperty("User-Agent", "SpatialFlow-UpdateChecker")
+                setRequestProperty("User-Agent", "Lumen-UpdateChecker")
                 setRequestProperty("Accept", "application/vnd.github+json")
                 connectTimeout = 10000
                 readTimeout = 10000

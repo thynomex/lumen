@@ -9,23 +9,30 @@ import android.net.Uri
 import android.os.IBinder
 import android.os.SystemClock
 import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.codetrio.spatialflow.domain.error.DataError
+import com.codetrio.spatialflow.domain.error.Result
+import com.codetrio.spatialflow.domain.repository.StreamRepository
 import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.util.PlaybackStateManager
+import com.google.common.util.concurrent.ListenableFuture
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Runs against the real service and decoder with private, silent WAVs. No account or music files required. */
+/** Exercises the real service and decoder with silent WAVs, including through a controlled resolver. */
 @RunWith(AndroidJUnit4::class)
 class LocalPlaybackTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -38,7 +45,9 @@ class LocalPlaybackTest {
         val positionBefore = PlaybackStateManager.getLastPosition(context)
         val flags = listOf("audio_focus", "crossfade_enabled", "automix_enabled", "autoplay_enabled",
             "skip_silence_enabled", "haptics_enabled")
-        val settingsBefore = settings.snapshot(flags + listOf("crossmix_mode", "transport_effect"))
+        val settingsBefore = settings.snapshot(flags + listOf(
+            "crossmix_mode", "transport_effect", "offline_only_mode", "realtime_quality_upgrade"
+        ))
         val connected = CountDownLatch(1)
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
@@ -49,10 +58,13 @@ class LocalPlaybackTest {
         }
         val signals = mutableListOf<File>()
         var bound = false
+        var controllerFuture: ListenableFuture<MediaController>? = null
         try {
             // Disable transport effects so all four Next requests execute in one main-loop turn.
             assertTrue(settings.edit().apply {
                 flags.forEach { putBoolean(it, false) }
+                putBoolean("offline_only_mode", false)
+                putBoolean("realtime_quality_upgrade", false)
                 putString("crossmix_mode", "OFF")
                 putString("transport_effect", "OFF")
             }.commit())
@@ -85,12 +97,35 @@ class LocalPlaybackTest {
             await("last skip did not take effect") {
                 it.isPlaying && it.currentMediaItem?.mediaId == songs.last().id.toString() && it.currentPosition >= 600
             }
+            val future = main {
+                val token = SessionToken(context, ComponentName(context, AudioPlaybackService::class.java))
+                MediaController.Builder(context, token).buildAsync()
+            }
+            controllerFuture = future
+            val controller = future.get(15, TimeUnit.SECONDS)
+            main {
+                service.seekTo(0)
+                controller.seekToPreviousMediaItem()
+                controller.pause()
+            }
+            await("pause during a pending skip was ignored") {
+                it.playbackState == Player.STATE_READY &&
+                    it.currentMediaItem?.mediaId == songs[songs.lastIndex - 1].id.toString() && !it.playWhenReady
+            }
+            main {
+                controller.seekToNextMediaItem()
+                controller.pause()
+                controller.play()
+            }
+            await("play did not resume the pending skip") {
+                it.isPlaying && it.currentMediaItem?.mediaId == songs.last().id.toString() && it.currentPosition >= 200
+            }
             main {
                 assertTrack(songs, songs.lastIndex)
                 service.seekTo(4_000)
             }
             await("seek did not resume on the final track") { it.isPlaying && it.currentPosition in 4_100L..9_000L }
-            val pausedAt = main {
+            val pauseRequestedAt = main {
                 service.pause()
                 service.getActivePlaybackPositionMs()
             }
@@ -105,6 +140,9 @@ class LocalPlaybackTest {
             assertEquals(songs.last().id, selected.getLong("id"))
             assertEquals(songs.lastIndex.toLong(), cursor.getLong("current_index", snapshot.getLong("index")))
             SystemClock.sleep(350)
+            val pausedAt = main { service.getActivePlaybackPositionMs() }
+            assertEquals(pauseRequestedAt.toDouble(), pausedAt.toDouble(), 250.0)
+            SystemClock.sleep(350)
             main {
                 assertTrack(songs, songs.lastIndex)
                 assertFalse(service.isPlaying())
@@ -112,7 +150,7 @@ class LocalPlaybackTest {
                 assertEquals(songs.last().id, PlaybackStateManager.getLastSong(context)?.id)
                 assertEquals(songs.lastIndex, PlaybackStateManager.getLastIndex(context))
                 assertEquals(songs.map { it.id }, PlaybackStateManager.getLastQueue(context).map { it.id })
-                assertEquals(pausedAt.toDouble(), PlaybackStateManager.getLastPosition(context).toDouble(), 50.0)
+                assertEquals(pauseRequestedAt.toDouble(), PlaybackStateManager.getLastPosition(context).toDouble(), 50.0)
                 service.play()
             }
             await("resume did not advance from the paused position") { it.isPlaying && it.currentPosition >= pausedAt + 200L }
@@ -121,7 +159,9 @@ class LocalPlaybackTest {
                 service.stop()
             }
             await("stop did not return the player to idle") { !it.isPlaying && it.playbackState == Player.STATE_IDLE }
+            verifyResolveTransport(songs, controller)
         } finally {
+            controllerFuture?.let { future -> main { MediaController.releaseFuture(future) } }
             try {
                 if (bound) main {
                     try {
@@ -138,6 +178,131 @@ class LocalPlaybackTest {
                 settings.restore(settingsBefore)
                 signals.forEach { it.delete() }
             }
+        }
+    }
+
+    private fun verifyResolveTransport(songs: List<SongItem>, controller: MediaController) {
+        val outgoing = songs.first()
+        val incoming = songs[2].copy().apply { contentUri = Uri.parse("innertube://lumenqatest") }
+        val queue = songs.toMutableList().apply { this[2] = incoming }
+        val originalRepository = main { service.streamRepository }
+        try {
+            for (resume in listOf(false, true)) {
+                val resolver = ControlledResolver()
+                main {
+                    service.streamRepository = resolver
+                    service.setServicePlaylist(queue, 0)
+                    service.playSongAtIndex(0)
+                }
+                await("outgoing track did not start") { it.isPlaying && it.currentPosition >= 150 }
+                main { service.playSongAtIndex(2) }
+                resolver.awaitRequest()
+                main {
+                    val player = service.getPlayerInstance()
+                    assertEquals(outgoing.id.toString(), player.currentMediaItem?.mediaId)
+                    assertTrue("resolution stopped the outgoing track", player.isPlaying)
+                    service.pause(useTransition = false)
+                    if (resume) service.play(useTransition = false)
+                    assertFalse("Play restarted the outgoing track", player.playWhenReady)
+                }
+                PlaybackStateManager.flush(context)
+                assertEquals(incoming.id, PlaybackStateManager.getLastSong(context)?.id)
+                assertEquals("outgoing clock was saved for the incoming track", 0L, PlaybackStateManager.getLastPosition(context))
+                resolver.result.complete(Result.Success(songs[2].contentUri.toString()))
+                await("resolved track did not honor the latest transport intent (resume=$resume)") {
+                    it.currentMediaItem?.mediaId == incoming.id.toString() &&
+                        it.playbackState == Player.STATE_READY && it.playWhenReady == resume &&
+                        if (resume) it.isPlaying && it.currentPosition >= 200 else it.currentPosition == 0L
+                }
+            }
+
+            for (seekDuringLookup in listOf(false, true)) {
+                val resolver = ControlledResolver()
+                main {
+                    service.streamRepository = resolver
+                    service.playSongAtIndex(2, autoPlay = false)
+                }
+                resolver.awaitRequest()
+                resolver.result.complete(Result.Success(songs[2].contentUri.toString()))
+                resolver.awaitResumeRequest()
+                await("track was not ready for seeking") {
+                    it.currentMediaItem?.mediaId == incoming.id.toString() &&
+                        it.playbackState == Player.STATE_READY && !it.playWhenReady
+                }
+                if (seekDuringLookup) {
+                    main { controller.seekTo(1_200L) }
+                    await("controller seek did not reach the player") { it.currentPosition == 1_200L }
+                }
+                resolver.resumePosition.complete(Result.Success(4_000L))
+                val expected = if (seekDuringLookup) 1_200L else 4_000L
+                await("resume lookup did not preserve the expected position") { it.currentPosition == expected }
+                if (seekDuringLookup) {
+                    // Give the completed lookup time to marshal its result back to the player thread.
+                    SystemClock.sleep(300)
+                    main { assertEquals(expected, service.getPlayerInstance().currentPosition) }
+                }
+            }
+
+            val failure = ControlledResolver()
+            main {
+                service.streamRepository = failure
+                service.playSongAtIndex(2)
+            }
+            failure.awaitRequest()
+            failure.result.complete(Result.Error(DataError.Network.NOT_FOUND))
+            await("resolver failure did not reach the service") { service.currentPlaybackError != null }
+            main { service.playSongAtIndex(3) }
+            await("earlier failure advanced past the newly selected track") {
+                it.currentMediaItem?.mediaId == songs[3].id.toString() && it.isPlaying && it.currentPosition >= 850
+            }
+            main { assertTrack(queue, 3) }
+            val stopped = ControlledResolver()
+            main {
+                service.streamRepository = stopped
+                service.playSongAtIndex(2)
+            }
+            stopped.awaitRequest()
+            main { controller.stop() }
+            await("controller Stop did not return to idle") { it.playbackState == Player.STATE_IDLE }
+            stopped.result.complete(Result.Success(songs[2].contentUri.toString()))
+            SystemClock.sleep(300)
+            main {
+                val player = service.getPlayerInstance()
+                assertEquals(Player.STATE_IDLE, player.playbackState)
+                assertFalse(player.playWhenReady)
+                assertEquals(songs[3].id.toString(), player.currentMediaItem?.mediaId)
+            }
+        } finally {
+            main { service.streamRepository = originalRepository }
+        }
+    }
+
+    private class ControlledResolver : StreamRepository {
+        private val requested = CountDownLatch(1)
+        private val resumeRequested = CountDownLatch(1)
+        val result = CompletableDeferred<Result<String, DataError.Network>>()
+        val resumePosition = CompletableDeferred<Result<Long, DataError.Network>>()
+
+        fun awaitRequest() {
+            assertTrue("stream resolution did not start", requested.await(10, TimeUnit.SECONDS))
+        }
+
+        fun awaitResumeRequest() {
+            assertTrue("resume lookup did not start", resumeRequested.await(10, TimeUnit.SECONDS))
+        }
+
+        override suspend fun getStreamUrl(
+            videoId: String, forceHighQuality: Boolean, title: String?, artist: String?,
+            isrc: String?, overridePreferOpus: Boolean?, isRetry: Boolean, durationMs: Long?
+        ): Result<String, DataError.Network> {
+            check(videoId == "lumenqatest")
+            requested.countDown()
+            return result.await()
+        }
+
+        override suspend fun getPlaybackPosition(videoId: String): Result<Long, DataError.Network> {
+            resumeRequested.countDown()
+            return resumePosition.await()
         }
     }
 

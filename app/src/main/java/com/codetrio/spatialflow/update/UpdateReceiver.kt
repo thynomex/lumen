@@ -116,7 +116,7 @@ class UpdateReceiver : BroadcastReceiver() {
             val builder = androidx.core.app.NotificationCompat.Builder(context, "spatialflow_updates")
                 .setSmallIcon(com.codetrio.spatialflow.R.drawable.ic_applogo)
                 .setContentTitle("Update Downloaded")
-                .setContentText("Tap to install the latest version of SpatialFlow.")
+                .setContentText("Tap to install the latest version of Lumen.")
                 .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
                 .setContentIntent(pendingIntent)
                 .setAutoCancel(true)

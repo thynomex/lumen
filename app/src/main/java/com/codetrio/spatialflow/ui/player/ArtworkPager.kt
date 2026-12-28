@@ -392,6 +392,7 @@ internal fun ArtworkPageItem(
                 shape = RoundedCornerShape(20.dp),
                 crossfade = false,
                 showShimmer = false,
+                showBackground = false,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
             )

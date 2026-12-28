@@ -814,7 +814,7 @@ object LyricsVideoExporter {
             runTransformer(context, composition, outFile, mediaSources, bitrate, flag, onProgress)
             onProgress(1f, "Done!")
             return withContext(Dispatchers.IO) {
-                saveMp4ToGalleryOrShare(context, outFile, "SpatialFlow_Lyrics_${System.currentTimeMillis()}")
+                saveMp4ToGalleryOrShare(context, outFile, "Lumen_Lyrics_${System.currentTimeMillis()}")
             }
         } finally {
             val exportMs = (System.nanoTime() - exportStartNs) / 1_000_000L
@@ -1227,7 +1227,7 @@ object LyricsVideoExporter {
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, "$fileName.mp4")
                 put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/SpatialFlow")
+                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Lumen")
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
@@ -1250,7 +1250,7 @@ object LyricsVideoExporter {
         } else {
             val dir = exportDir(context)
             dir.listFiles()?.forEach { f ->
-                if (f.name.startsWith("SpatialFlow_Lyrics_") && f.name.endsWith(".mp4")) f.delete()
+                if (f.name.startsWith("Lumen_Lyrics_") && f.name.endsWith(".mp4")) f.delete()
             }
             val dest = File(dir, "$fileName.mp4")
             sourceMp4.copyTo(dest, overwrite = true)

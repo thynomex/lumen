@@ -162,7 +162,7 @@ fun CrashReportBottomSheet(
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             if (clipboard != null) {
-                val clip = ClipData.newPlainText("SpatialFlow Crash Log", crashLog)
+                val clip = ClipData.newPlainText("Lumen Crash Log", crashLog)
                 clipboard.setPrimaryClip(clip)
                 SnackbarController.showMessage("Crash log copied to clipboard")
             }
@@ -215,7 +215,7 @@ fun CrashReportBottomSheet(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "SpatialFlow closed unexpectedly",
+                        text = "Lumen closed unexpectedly",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -495,7 +495,7 @@ fun CrashReportBottomSheet(
                             |```
                         """.trimMargin()
 
-                        val githubUrl = "https://github.com/MythicalSHUB/SpatialFlow/issues/new" +
+                        val githubUrl = "https://github.com/thynomex/lumen/issues/new" +
                                 "?title=" + Uri.encode("App Crash Report: ${parsed.exceptionType}") +
                                 "&body=" + Uri.encode(issueBody)
 
@@ -556,7 +556,7 @@ fun CrashReportBottomSheet(
                                 TelegramHelper.openTelegram(context = context, message = telegramMsg)
                             } catch (e: Exception) {
                                 copyCrashLog()
-                                TelegramHelper.openTelegram(context = context, domain = "SpatialFlow")
+                                TelegramHelper.openTelegram(context = context, domain = "Lumen")
                             }
                             onReport()
                         },

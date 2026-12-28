@@ -109,7 +109,7 @@ internal data class SettingsSearchEntry(
 internal val SETTINGS_SEARCH_ENTRIES: List<SettingsSearchEntry> = listOf(
     // ── Account & Sync ──
     SettingsSearchEntry("acc_main", "Account & Sync", "Connected services, Live Presence, YT sync & data saver", "Account & Sync", SettingsRoute.Account.route, Icons.Rounded.AccountCircle, "profile login sign in accounts"),
-    SettingsSearchEntry("acc_live", "SpatialFlow Live Presence", "Share anonymous playback heartbeat with listeners", "Account & Sync", SettingsRoute.Account.route, Icons.Rounded.Sensors, "live status community heartbeat"),
+    SettingsSearchEntry("acc_live", "Lumen Live Presence", "Share anonymous playback heartbeat with listeners", "Account & Sync", SettingsRoute.Account.route, Icons.Rounded.Sensors, "live status community heartbeat"),
     SettingsSearchEntry("acc_yt_sync", "Sync Playlists (YouTube Music)", "Auto-update playlists and library with YouTube Music", "Account & Sync", SettingsRoute.Account.route, Icons.Rounded.CloudSync, "yt sync youtube playlist cookie"),
     SettingsSearchEntry("acc_pause_history", "Pause Listening History", "Stop tracking played songs for recommendations", "Account & Sync", SettingsRoute.Account.route, Icons.Rounded.History, "privacy tracking"),
     SettingsSearchEntry("acc_data_saver", "Data Saver (Wi-Fi Only)", "Restrict streaming and high-res covers to Wi-Fi", "Account & Sync", SettingsRoute.Account.route, Icons.Rounded.DataSaverOn, "mobile data bandwidth"),
@@ -120,8 +120,6 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry("acc_telegram", "Telegram Integration", "Browse Telegram audio, bots & channels", "Account & Sync", SettingsRoute.TelegramSettings.route, Icons.Rounded.CloudSync, "tg bot channels"),
     SettingsSearchEntry("acc_tidal", "Tidal Connector", "Configure Tidal lossless streaming account", "Account & Sync", SettingsRoute.TidalSettings.route, Icons.Rounded.HighQuality, "flac hires"),
     SettingsSearchEntry("acc_deezer", "Deezer Connector", "Configure Deezer lossless streaming account", "Account & Sync", SettingsRoute.DeezerSettings.route, Icons.Rounded.HighQuality, "flac arl"),
-    SettingsSearchEntry("acc_muzo_cloud", "Muzo Cloud Profile", "Cloud playlists, listening stats & friends", "Account & Sync", SettingsRoute.MuzoCloudAccount.route, Icons.Rounded.AccountCircle, "muzo profile friends social"),
-    SettingsSearchEntry("acc_muzo_data", "Muzo Data Connector", "Configure Muzo data provider", "Account & Sync", SettingsRoute.MuzoSettings.route, Icons.Rounded.CloudSync, "muzo canvas"),
 
     // ── Playback ──
     SettingsSearchEntry("pb_main", "Playback", "Audio behavior, crossfade, audio focus", "Playback", SettingsRoute.Playback.route, Icons.Rounded.PlayCircle, "player sound"),

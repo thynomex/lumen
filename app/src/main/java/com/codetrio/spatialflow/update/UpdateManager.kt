@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.update
 
+import com.codetrio.spatialflow.BuildConfig
 import android.app.Activity
 import android.app.DownloadManager
 import android.content.Context
@@ -21,8 +22,8 @@ class UpdateManager(private val context: Context) {
 
     companion object {
         private const val TAG = "UpdateManager"
-        private const val GITHUB_OWNER = "MythicalSHUB"
-        private const val GITHUB_REPO = "SpatialFlow"
+        private const val GITHUB_OWNER = "thynomex"
+        private const val GITHUB_REPO = "lumen"
         private const val RELEASES_LATEST_URL = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
         const val PREFS_NAME = "update_prefs"
         const val KEY_DOWNLOAD_ID = "download_id"
@@ -43,6 +44,10 @@ class UpdateManager(private val context: Context) {
     // CHECK FOR UPDATE
     // -----------------------------------------------------
     fun checkForUpdate(rootView: View, currentVersion: String) {
+        if (BuildConfig.BUILD_TYPE != "release") {
+            showSnackbarAnchored(rootView, "Updates are disabled for test builds", Snackbar.LENGTH_LONG)
+            return
+        }
         showSnackbarAnchored(rootView, "Checking for updates...", Snackbar.LENGTH_SHORT)
 
         Thread {
@@ -98,6 +103,7 @@ class UpdateManager(private val context: Context) {
     // START APK DOWNLOAD
     // -----------------------------------------------------
     fun startDownload(rootView: View, apkUrl: String): Long {
+        if (BuildConfig.BUILD_TYPE != "release") return -1L
         if (apkUrl.isBlank()) {
             try {
                 val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES_LATEST_URL)).apply {
@@ -128,7 +134,7 @@ class UpdateManager(private val context: Context) {
                 } catch (_: Exception) {}
             }
 
-            val filename = "SpatialFlow-update.apk"
+            val filename = "Lumen-update.apk"
             try {
                 val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
                 if (dir != null) {
@@ -143,7 +149,7 @@ class UpdateManager(private val context: Context) {
 
             val uri = Uri.parse(apkUrl)
             val request = DownloadManager.Request(uri).apply {
-                setTitle("SpatialFlow Update")
+                setTitle("Lumen Update")
                 setDescription("Downloading latest version...")
                 setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, filename)
@@ -154,7 +160,7 @@ class UpdateManager(private val context: Context) {
             prefs.edit()
                 .putLong(KEY_DOWNLOAD_ID, downloadId)
                 .putLong(KEY_HANDLED_DOWNLOAD_ID, -1L)
-                .putString("download_filename", "SpatialFlow-update.apk")
+                .putString("download_filename", "Lumen-update.apk")
                 .apply()
 
             runOnUi {
