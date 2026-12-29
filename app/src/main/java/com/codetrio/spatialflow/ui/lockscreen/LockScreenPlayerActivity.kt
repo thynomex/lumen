@@ -8,7 +8,6 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.addCallback
@@ -53,6 +52,7 @@ class LockScreenPlayerActivity : ComponentActivity() {
     private val viewModel: LockScreenPlayerViewModel by viewModels()
     private var systemScaleObserver: ContentObserver? = null
     private var exitRequested by mutableStateOf(false)
+    private var notice by mutableStateOf<LockScreenNotice?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -81,6 +81,8 @@ class LockScreenPlayerActivity : ComponentActivity() {
                     onExitFinished = { finish() },
                     onOpenApp = ::openNowPlaying,
                     onOutputClick = ::showOutputSwitcher,
+                    notice = notice,
+                    onNoticeDismissed = { notice = null },
                 )
             }
         }
@@ -92,11 +94,8 @@ class LockScreenPlayerActivity : ComponentActivity() {
                 viewModel.events.collect { event ->
                     when (event) {
                         LockScreenPlayerEvent.SessionUnavailable -> finish()
-                        LockScreenPlayerEvent.FavoriteNeedsSignIn -> Toast.makeText(
-                            this@LockScreenPlayerActivity,
-                            R.string.lock_screen_player_sign_in_to_favorite,
-                            Toast.LENGTH_SHORT,
-                        ).show()
+                        LockScreenPlayerEvent.FavoriteNeedsSignIn ->
+                            notice = LockScreenNotice(R.string.lock_screen_player_sign_in_to_favorite)
                     }
                 }
             }
@@ -161,7 +160,7 @@ class LockScreenPlayerActivity : ComponentActivity() {
     private fun showOutputSwitcher() {
         val shown = runCatching { SystemOutputSwitcherDialogController.showDialog(this) }.getOrDefault(false)
         if (!shown) {
-            Toast.makeText(this, R.string.lock_screen_player_output_unavailable, Toast.LENGTH_SHORT).show()
+            notice = LockScreenNotice(R.string.lock_screen_player_output_unavailable)
         }
     }
 

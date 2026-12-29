@@ -139,6 +139,8 @@ fun LockScreenPlayerScreen(
     onExitFinished: () -> Unit,
     onOpenApp: () -> Unit,
     onOutputClick: () -> Unit,
+    notice: LockScreenNotice?,
+    onNoticeDismissed: () -> Unit,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val palette by viewModel.ambientPalette.collectAsStateWithLifecycle()
@@ -207,13 +209,7 @@ fun LockScreenPlayerScreen(
                         translationY = (1f - entrance.value) * -12.dp.toPx()
                     },
                 )
-                LockScreenGlassPanel(
-                    uiState = uiState,
-                    positionState = positionState,
-                    backdrop = backdrop,
-                    metrics = metrics,
-                    reduceMotion = reduceMotion,
-                    actions = actions,
+                Box(
                     modifier = Modifier
                         .padding(top = metrics.minClockGap)
                         .onGloballyPositioned { panelBounds = it.boundsInRoot() }
@@ -225,7 +221,25 @@ fun LockScreenPlayerScreen(
                             scaleY = scale
                             translationY = (1f - e) * 22.dp.toPx()
                         },
-                )
+                ) {
+                    LockScreenGlassPanel(
+                        uiState = uiState,
+                        positionState = positionState,
+                        backdrop = backdrop,
+                        metrics = metrics,
+                        reduceMotion = reduceMotion,
+                        actions = actions,
+                    )
+                    // System toasts are hidden over the keyguard, so short notices hang below the panel.
+                    LockScreenNoticePill(
+                        notice = notice,
+                        onDismiss = onNoticeDismissed,
+                        textSize = metrics.chipTextSize,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .hangBelow(14.dp),
+                    )
+                }
             }
         }
     }
@@ -453,7 +467,7 @@ private fun PanelTopSection(
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(metrics.textToPlayGap))
-                LockScreenPlayOrb(
+                LockScreenPlayButton(
                     showPause = uiState.showPause,
                     isBuffering = uiState.isBuffering,
                     enabled = uiState.canPlayPause,

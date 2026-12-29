@@ -32,8 +32,8 @@ class LockScreenPaletteTest {
         val accent = palette[LockScreenTone.AccentLight].toOklch()
         assertTrue("hue ${accent.hue} vs $redHue", abs(shortestHueDelta(redHue + 1f, accent.hue)) < 4f)
         assertEquals(LockScreenTone.AccentLight.lightness, accent.lightness, 0.01f)
-        val glyph = palette[LockScreenTone.OrbGlyph].toOklch()
-        assertEquals(LockScreenTone.OrbGlyph.lightness, glyph.lightness, 0.01f)
+        val glyph = palette[LockScreenTone.ButtonGlyph].toOklch()
+        assertEquals(LockScreenTone.ButtonGlyph.lightness, glyph.lightness, 0.01f)
     }
 
     private fun swatches(vibrant: Color, lightVibrant: Color, darkVibrant: Color, dominant: Color) =

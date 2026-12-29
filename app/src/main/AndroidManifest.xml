@@ -292,7 +292,6 @@
             android:exported="false"
             android:launchMode="singleTop"
             android:resizeableActivity="true"
-            android:screenOrientation="fullUser"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|density"
             android:theme="@style/Theme.SpatialFlow.LockScreenPlayer" />
 

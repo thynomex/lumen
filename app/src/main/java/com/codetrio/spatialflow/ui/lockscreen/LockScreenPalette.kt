@@ -26,9 +26,9 @@ import kotlin.math.sin
 enum class LockScreenHueSource { Accent, Sheen, Floor }
 
 /**
- * Every color of the lock-screen design, measured from the reference in OKLCH. Lightness and chroma
- * are kept as designed; only the hue follows the artwork, so contrast stays the same for any cover.
- * [hueOffset] keeps the reference's small shifts, such as the ice-blue to violet orb gradient.
+ * Every color of the lock-screen design, measured in OKLCH from the reference and the play-button and
+ * seek-bar mockups. Lightness and chroma stay as designed; only the hue follows the artwork, so
+ * contrast is the same for any cover. [hueOffset] keeps each tone's small shift from the accent.
  */
 enum class LockScreenTone(
     val lightness: Float,
@@ -41,19 +41,17 @@ enum class LockScreenTone(
     Icon(0.905f, 0.035f, 4f),
     Time(0.651f, 0.041f, 7f),
     AccentLight(0.813f, 0.096f, 1f),
-    AccentStrong(0.576f, 0.215f, -5f),
     WaveTop(0.748f, 0.124f, 0f),
     WaveBottom(0.602f, 0.174f, -3f),
-    OrbIce(0.955f, 0.021f, -12f),
-    OrbMid(0.802f, 0.101f, -2f),
-    OrbDeep(0.653f, 0.175f, 6f),
-    OrbShade(0.468f, 0.207f, 0f),
-    OrbRim(0.574f, 0.197f, 4f),
-    OrbGlyph(0.256f, 0.084f, -2f),
-    TrackInactive(0.371f, 0.058f, 2f),
-    ThumbLight(0.933f, 0.033f, 0f),
-    ThumbDeep(0.762f, 0.124f, 0f),
-    ThumbGlow(0.749f, 0.132f, 0f),
+    ButtonFillTop(0.369f, 0.035f, -8f),
+    ButtonFillBottom(0.298f, 0.069f, -6f),
+    ButtonRimLight(0.720f, 0.068f, -4f),
+    ButtonRimDeep(0.600f, 0.109f, 0f),
+    ButtonGlyph(0.911f, 0.044f, 2f),
+    ButtonGlyphGlow(0.415f, 0.090f, -3f),
+    SeekActive(0.680f, 0.168f, 0f),
+    SeekInactive(0.329f, 0.058f, -5f),
+    SeekThumb(0.886f, 0.059f, -10f),
     PanelWash(0.230f, 0.050f, 1f),
     PanelLight(0.631f, 0.205f, 3f),
     RimTint(0.833f, 0.088f, 7f),

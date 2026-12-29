@@ -282,7 +282,6 @@ class LockScreenPlayerViewModel(application: Application) : AndroidViewModel(app
         controller?.removeListener(playerListener)
         MediaController.releaseFuture(controllerFuture)
         controller = null
-        super.onCleared()
     }
 
     private companion object {

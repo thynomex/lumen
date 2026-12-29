@@ -1,6 +1,17 @@
 package com.codetrio.spatialflow.ui.lockscreen
 
+import android.graphics.BlurMaskFilter
+import android.os.Build
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.PathMeasure
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import android.graphics.drawable.BitmapDrawable
+import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -8,6 +19,9 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -26,6 +40,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.Icon
@@ -65,12 +80,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
@@ -309,15 +327,15 @@ fun LockScreenOutputChip(
 internal val PressSpring = spring<Float>(dampingRatio = 0.62f, stiffness = 520f)
 
 // ---------------------------------------------------------------------------------------------
-// Primary play / pause orb
+// Primary play / pause button
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Luminous glass orb: ice-blue to violet body, soft specular highlight, inner shade, rim light and
- * a surrounding glow. The glyph morphs between pause bars and a play triangle.
+ * Smoked-glass rounded square with a tinted rim, a soft outer glow and a glowing glyph that morphs
+ * between pause bars and a play triangle. While buffering, a short light runs along the rim.
  */
 @Composable
-fun LockScreenPlayOrb(
+fun LockScreenPlayButton(
     showPause: Boolean,
     isBuffering: Boolean,
     enabled: Boolean,
@@ -328,24 +346,27 @@ fun LockScreenPlayOrb(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(if (pressed) 0.92f else 1f, PressSpring, label = "orbPress")
+    val pressScale by animateFloatAsState(if (pressed) 0.93f else 1f, PressSpring, label = "playPress")
+    val pressLight by animateFloatAsState(if (pressed) 1f else 0f, tween(120), label = "playPressLight")
     val morph by animateFloatAsState(
         targetValue = if (showPause) 0f else 1f,
         animationSpec = spring(dampingRatio = 0.82f, stiffness = 620f),
-        label = "orbGlyph",
+        label = "playGlyph",
     )
-    val bufferingAlpha by animateFloatAsState(if (isBuffering) 1f else 0f, tween(260), label = "orbBuffering")
-    val spin = remember { Animatable(0f) }
+    val bufferingAlpha by animateFloatAsState(if (isBuffering) 1f else 0f, tween(260), label = "playBuffering")
+    val runner = remember { Animatable(0f) }
     LaunchedEffect(isBuffering, reduceMotion) {
         if (isBuffering && !reduceMotion) {
             while (true) {
-                spin.animateTo(spin.value + 360f, tween(durationMillis = 1100, easing = { it }))
+                runner.snapTo(0f)
+                runner.animateTo(1f, tween(durationMillis = 1400, easing = { it }))
             }
         }
     }
     val label = stringResource(if (showPause) R.string.lock_screen_player_pause else R.string.lock_screen_player_play)
     val glyphPath = remember { Path() }
     val paletteState = LocalLockScreenPalette.current
+    val haloPaint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
 
     Box(
         modifier = modifier
@@ -364,102 +385,121 @@ fun LockScreenPlayOrb(
                 onClick = onClick,
             )
             .semantics { contentDescription = label }
-            .drawBehind {
-                val r = this.size.minDimension / 2f
-                val palette = paletteState.value
-                drawOrb(r, pressed, palette)
-                if (bufferingAlpha > 0.01f) drawBufferingArc(r, spin.value, bufferingAlpha, palette[LockScreenTone.AccentLight])
-                drawPlayPauseGlyph(glyphPath, r * 0.56f, morph, palette[LockScreenTone.OrbGlyph])
+            .drawWithCache {
+                val side = this.size.minDimension
+                val corner = side * PLAY_CORNER_FRACTION
+                val outline = Path().apply {
+                    addOutline(
+                        RoundedRectangle(corner.toDp(), style = RoundedCornerStyle.Continuous)
+                            .createOutline(this@drawWithCache.size, layoutDirection, this@drawWithCache)
+                    )
+                }
+                val rimWidth = 1.2.dp.toPx()
+                val measure = PathMeasure().apply { setPath(outline, true) }
+                val runnerPath = Path()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    haloPaint.maskFilter = BlurMaskFilter(side * 0.14f, BlurMaskFilter.Blur.NORMAL)
+                }
+                onDrawBehind {
+                    val palette = paletteState.value
+                    drawPlayButtonBody(outline, corner, rimWidth, palette, pressLight, haloPaint)
+                    if (bufferingAlpha > 0.01f) {
+                        drawRimRunner(measure, runnerPath, runner.value, rimWidth * 1.8f, palette[LockScreenTone.AccentLight], bufferingAlpha)
+                    }
+                    drawPlayPauseGlyph(glyphPath, side * 0.28f, morph, palette)
+                }
             }
     )
 }
 
-private fun DrawScope.drawOrb(r: Float, pressed: Boolean, palette: LockScreenPalette) {
-    val c = center
-    val deep = palette[LockScreenTone.OrbDeep]
-    // Outer glow, mostly outside the body.
-    drawCircle(
-        brush = Brush.radialGradient(
-            0f to deep.copy(alpha = 0.42f),
-            0.62f to deep.copy(alpha = 0.30f),
-            0.80f to deep.copy(alpha = 0.10f),
+private const val PLAY_CORNER_FRACTION = 0.28f
+
+private fun DrawScope.drawPlayButtonBody(
+    outline: Path,
+    corner: Float,
+    rimWidth: Float,
+    palette: LockScreenPalette,
+    pressLight: Float,
+    haloPaint: android.graphics.Paint,
+) {
+    val side = size.minDimension
+    val halo = palette[LockScreenTone.Halo]
+    // Outer glow that hugs the shape, slightly heavier toward the lower right.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        haloPaint.color = halo.copy(alpha = 0.34f).toArgb()
+        val shift = side * 0.03f
+        drawIntoCanvas {
+            it.nativeCanvas.drawRoundRect(shift, shift, size.width + shift, size.height + shift, corner, corner, haloPaint)
+        }
+    } else {
+        drawCircle(
+            brush = Brush.radialGradient(
+                0f to halo.copy(alpha = 0.30f),
+                0.7f to halo.copy(alpha = 0.12f),
+                1f to Color.Transparent,
+                center = center,
+                radius = side * 0.85f,
+            ),
+            radius = side * 0.85f,
+        )
+    }
+    // Smoked body: a gray-tinted top deepening into the accent at the bottom.
+    drawPath(
+        outline,
+        Brush.verticalGradient(listOf(palette[LockScreenTone.ButtonFillTop], palette[LockScreenTone.ButtonFillBottom])),
+        alpha = 0.94f,
+    )
+    drawPath(
+        outline,
+        Brush.radialGradient(
+            0f to Color.White.copy(alpha = 0.07f + 0.06f * pressLight),
             1f to Color.Transparent,
-            center = c,
-            radius = r * 1.62f,
+            center = Offset(size.width * 0.22f, size.height * 0.16f),
+            radius = side * 0.9f,
         ),
-        radius = r * 1.62f,
-        center = c,
     )
-    // Body: a pale tint at the upper left deepening toward the lower right.
-    drawCircle(
-        brush = Brush.linearGradient(
-            0f to palette[LockScreenTone.OrbIce],
-            0.48f to palette[LockScreenTone.OrbMid],
-            1f to deep,
-            start = Offset(c.x - r, c.y - r),
-            end = Offset(c.x + r, c.y + r),
-        ),
-        radius = r,
-        center = c,
-    )
-    // Inner shade toward the lower right gives the sphere depth.
-    drawCircle(
-        brush = Brush.radialGradient(
-            0f to palette[LockScreenTone.OrbShade].copy(alpha = 0.34f),
+    // Light pooled around the glyph.
+    drawPath(
+        outline,
+        Brush.radialGradient(
+            0f to palette[LockScreenTone.ButtonGlyphGlow],
+            0.45f to palette[LockScreenTone.ButtonGlyphGlow].copy(alpha = 0.55f),
             1f to Color.Transparent,
-            center = Offset(c.x + r * 0.62f, c.y + r * 0.66f),
-            radius = r * 1.05f,
+            center = Offset(center.x + side * 0.02f, center.y),
+            radius = side * 0.36f,
         ),
-        radius = r,
-        center = c,
     )
-    // Specular highlight.
-    drawCircle(
-        brush = Brush.radialGradient(
-            0f to Color.White.copy(alpha = if (pressed) 0.85f else 0.68f),
-            0.5f to Color.White.copy(alpha = 0.16f),
-            1f to Color.Transparent,
-            center = Offset(c.x - r * 0.36f, c.y - r * 0.44f),
-            radius = r * 0.78f,
+    // Rim: pale on the lit upper left, saturated toward the lower right.
+    drawPath(
+        outline,
+        Brush.linearGradient(
+            0f to palette[LockScreenTone.ButtonRimLight].copy(alpha = 0.95f),
+            0.5f to palette[LockScreenTone.ButtonRimLight].copy(alpha = 0.6f),
+            1f to palette[LockScreenTone.ButtonRimDeep],
+            start = Offset.Zero,
+            end = Offset(size.width, size.height),
         ),
-        radius = r,
-        center = c,
-    )
-    // Rim: bright on the lit side, a saturated edge on the shaded side.
-    val rim = 1.dp.toPx()
-    drawCircle(
-        brush = Brush.linearGradient(
-            0f to Color.White.copy(alpha = 0.85f),
-            0.5f to Color.White.copy(alpha = 0.10f),
-            1f to palette[LockScreenTone.OrbRim].copy(alpha = 0.65f),
-            start = Offset(c.x - r, c.y - r),
-            end = Offset(c.x + r, c.y + r),
-        ),
-        radius = r - rim / 2f,
-        center = c,
-        style = Stroke(width = rim),
+        style = Stroke(width = rimWidth),
     )
 }
 
-private fun DrawScope.drawBufferingArc(r: Float, rotation: Float, alpha: Float, color: Color) {
-    val stroke = 1.6.dp.toPx()
-    val radius = r + 4.dp.toPx()
-    drawArc(
-        color = color.copy(alpha = 0.75f * alpha),
-        startAngle = rotation - 90f,
-        sweepAngle = 96f,
-        useCenter = false,
-        topLeft = Offset(center.x - radius, center.y - radius),
-        size = Size(radius * 2f, radius * 2f),
-        style = Stroke(width = stroke, cap = StrokeCap.Round),
-    )
+/** A short light that runs along the rim while the stream buffers. */
+private fun DrawScope.drawRimRunner(measure: PathMeasure, dst: Path, phase: Float, width: Float, color: Color, alpha: Float) {
+    val length = measure.length
+    if (length <= 0f) return
+    val start = phase * length
+    val end = start + length * 0.2f
+    dst.reset()
+    measure.getSegment(start, minOf(end, length), dst, true)
+    if (end > length) measure.getSegment(0f, end - length, dst, true)
+    drawPath(dst, color, alpha = 0.9f * alpha, style = Stroke(width = width, cap = StrokeCap.Round))
 }
 
 /**
  * Pause bars (morph = 0) to play triangle (morph = 1). Each bar maps to one half of the triangle;
  * the fill plus a round-joined stroke rounds the outer corners without notching the seam.
  */
-private fun DrawScope.drawPlayPauseGlyph(path: Path, extent: Float, morph: Float, color: Color) {
+private fun DrawScope.drawPlayPauseGlyph(path: Path, extent: Float, morph: Float, palette: LockScreenPalette) {
     val h = extent * 0.5f
     val cx = center.x
     val cy = center.y
@@ -469,20 +509,23 @@ private fun DrawScope.drawPlayPauseGlyph(path: Path, extent: Float, morph: Float
     val mid = (left + right) / 2f
     val half = 1.04f * h
     // Left bar -> left half of the triangle.
-    val barTop = -0.92f * h
-    val barBottom = 0.92f * h
+    val barTop = -1.02f * h
+    val barBottom = 1.02f * h
+    // Inset by half the rounding stroke so the drawn bars match the mockup's width and gap.
+    val barInner = 0.36f * h
+    val barOuter = 0.89f * h
     val l = floatArrayOf(
-        lx(-0.88f * h, left), lx(barTop, -half),
-        lx(-0.37f * h, mid), lx(barTop, -half / 2f),
-        lx(-0.37f * h, mid), lx(barBottom, half / 2f),
-        lx(-0.88f * h, left), lx(barBottom, half),
+        lx(-barOuter, left), lx(barTop, -half),
+        lx(-barInner, mid), lx(barTop, -half / 2f),
+        lx(-barInner, mid), lx(barBottom, half / 2f),
+        lx(-barOuter, left), lx(barBottom, half),
     )
     // Right bar -> right half of the triangle (its right edge collapses to the tip).
     val rr = floatArrayOf(
-        lx(0.37f * h, mid), lx(barTop, -half / 2f),
-        lx(0.88f * h, right), lx(barTop, 0f),
-        lx(0.88f * h, right), lx(barBottom, 0f),
-        lx(0.37f * h, mid), lx(barBottom, half / 2f),
+        lx(barInner, mid), lx(barTop, -half / 2f),
+        lx(barOuter, right), lx(barTop, 0f),
+        lx(barOuter, right), lx(barBottom, 0f),
+        lx(barInner, mid), lx(barBottom, half / 2f),
     )
     path.reset()
     for (quad in arrayOf(l, rr)) {
@@ -492,8 +535,14 @@ private fun DrawScope.drawPlayPauseGlyph(path: Path, extent: Float, morph: Float
         path.lineTo(cx + quad[6], cy + quad[7])
         path.close()
     }
-    drawPath(path, color)
-    drawPath(path, color, style = Stroke(width = h * 0.16f, join = StrokeJoin.Round))
+    val glyph = palette[LockScreenTone.ButtonGlyph]
+    val brush = Brush.verticalGradient(
+        listOf(glyph, lerp(glyph, palette[LockScreenTone.AccentLight], 0.3f)),
+        startY = cy - half,
+        endY = cy + half,
+    )
+    drawPath(path, brush)
+    drawPath(path, brush, style = Stroke(width = h * 0.16f, join = StrokeJoin.Round))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -692,67 +741,82 @@ private fun DrawScope.drawSeekTrack(
     val x = (size.width * fraction).coerceIn(0f, size.width)
     val alpha = if (enabled) 1f else 0.45f
     drawLine(
-        color = palette[LockScreenTone.TrackInactive].copy(alpha = 0.72f * alpha),
+        color = palette[LockScreenTone.SeekInactive].copy(alpha = alpha),
         start = Offset(0f, y),
         end = Offset(size.width, y),
         strokeWidth = thicknessPx,
         cap = StrokeCap.Round,
     )
     if (x > 0.5f) {
-        val active = Brush.horizontalGradient(
-            listOf(palette[LockScreenTone.AccentStrong], palette[LockScreenTone.AccentLight]),
-            startX = 0f,
-            endX = x.coerceAtLeast(1f),
-        )
         drawLine(
-            brush = active,
-            start = Offset(0f, y),
-            end = Offset(x, y),
-            strokeWidth = thicknessPx * 3f,
-            cap = StrokeCap.Round,
-            alpha = 0.16f * alpha,
-        )
-        drawLine(
-            brush = active,
+            color = palette[LockScreenTone.SeekActive].copy(alpha = alpha),
             start = Offset(0f, y),
             end = Offset(x, y),
             strokeWidth = thicknessPx,
             cap = StrokeCap.Round,
-            alpha = alpha,
         )
     }
     if (!enabled) return
     val thumb = Offset(x, y)
-    drawCircle(
-        brush = Brush.radialGradient(
-            0f to palette[LockScreenTone.ThumbGlow].copy(alpha = 0.55f),
-            0.45f to palette[LockScreenTone.ThumbGlow].copy(alpha = 0.22f),
-            1f to Color.Transparent,
-            center = thumb,
-            radius = thumbRadiusPx * 2.6f,
-        ),
-        radius = thumbRadiusPx * 2.6f,
-        center = thumb,
-    )
-    drawCircle(
-        brush = Brush.linearGradient(
-            listOf(palette[LockScreenTone.ThumbLight], palette[LockScreenTone.ThumbDeep]),
-            start = Offset(thumb.x - thumbRadiusPx, thumb.y - thumbRadiusPx),
-            end = Offset(thumb.x + thumbRadiusPx, thumb.y + thumbRadiusPx),
-        ),
-        radius = thumbRadiusPx,
-        center = thumb,
-    )
-    drawCircle(
-        brush = Brush.radialGradient(
-            0f to Color.White.copy(alpha = 0.85f),
-            1f to Color.Transparent,
-            center = Offset(thumb.x - thumbRadiusPx * 0.35f, thumb.y - thumbRadiusPx * 0.4f),
-            radius = thumbRadiusPx * 0.7f,
-        ),
-        radius = thumbRadiusPx,
-        center = thumb,
-    )
+    // A faint contact shadow keeps the flat thumb readable over the fill.
+    drawCircle(Color.Black.copy(alpha = 0.22f), radius = thumbRadiusPx + 1.dp.toPx(), center = thumb)
+    drawCircle(palette[LockScreenTone.SeekThumb], radius = thumbRadiusPx, center = thumb)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Notices
+// ---------------------------------------------------------------------------------------------
+
+/** A short message for the user. Identity equality lets the same text show again. */
+class LockScreenNotice(@StringRes val text: Int)
+
+/** Glass capsule that shows [notice] for a few seconds and is announced by TalkBack. */
+@Composable
+fun LockScreenNoticePill(
+    notice: LockScreenNotice?,
+    onDismiss: () -> Unit,
+    textSize: TextUnit,
+    modifier: Modifier = Modifier,
+) {
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+    var lastText by remember { mutableIntStateOf(0) }
+    LaunchedEffect(notice) {
+        if (notice == null) return@LaunchedEffect
+        lastText = notice.text
+        delay(NOTICE_DURATION_MS)
+        currentOnDismiss()
+    }
+    val palette = LocalLockScreenPalette.current.value
+    AnimatedVisibility(
+        visible = notice != null,
+        enter = fadeIn(tween(220)) + slideInVertically(spring(dampingRatio = 0.85f, stiffness = 420f)) { -it / 3 },
+        exit = fadeOut(tween(180)),
+        modifier = modifier,
+    ) {
+        if (lastText != 0) {
+            Text(
+                text = stringResource(lastText),
+                style = TextStyle(fontSize = textSize, fontWeight = FontWeight.Medium, color = palette[LockScreenTone.Icon]),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .widthIn(max = 420.dp)
+                    .clip(Capsule())
+                    .background(Color.White.copy(alpha = 0.09f))
+                    .border(0.75.dp, Color.White.copy(alpha = 0.18f), Capsule())
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+                    .padding(horizontal = 16.dp, vertical = 9.dp),
+            )
+        }
+    }
+}
+
+private const val NOTICE_DURATION_MS = 2600L
+
+/** Takes no space and places the content centered just below the parent's bottom edge. */
+internal fun Modifier.hangBelow(gap: Dp): Modifier = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+    layout(0, 0) { placeable.place(-placeable.width / 2, gap.roundToPx()) }
 }
 
 /** Shuffle and favorite change state with a short spring pop. */
