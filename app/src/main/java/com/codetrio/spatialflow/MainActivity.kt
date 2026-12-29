@@ -1212,7 +1212,7 @@ class MainActivity : AppCompatActivity() {
                 if (VersionUtils.isNewer(release.tagName, currentVersion)) {
                     withContext(Dispatchers.Main) {
                         showUpdateDialog(release)
-                        updateManager.showUpdateNotification(release.tagName, release.changelog ?: "", release.apkUrl ?: "")
+                        updateManager.showUpdateNotification(release.tagName)
                     }
                 } else {
                     Log.d(TAG, "App is up to date (current: $currentVersion, latest: ${release.tagName})")
@@ -1232,14 +1232,6 @@ class MainActivity : AppCompatActivity() {
             changelog = release.changelog ?: "",
             apkUrl = release.apkUrl ?: ""
         )
-        sheet.setOnUpdateClickListener(object : UpdateBottomSheet.OnUpdateClickListener {
-            override fun onUpdateClick(apkUrl: String): Long {
-                val rootView = findViewById<View>(android.R.id.content)
-                return updateManager.startDownload(rootView, apkUrl)
-            }
-
-            override fun onLaterClick() {}
-        })
         sheet.show(supportFragmentManager, "UpdateBottomSheet")
     }
 
@@ -1384,26 +1376,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         try {
-            val showUpdateSheet = intent.getBooleanExtra("show_update_sheet", false)
-            if (showUpdateSheet) {
-                val tagName = intent.getStringExtra("update_tag_name")
-                val changelog = intent.getStringExtra("update_changelog")
-                val apkUrl = intent.getStringExtra("update_apk_url")
-                if (tagName != null && apkUrl != null) {
-                    intent.removeExtra("show_update_sheet")
-                    val release = GitHubReleaseClient.ReleaseInfo(
-                        tagName = tagName,
-                        changelog = changelog,
-                        apkUrl = apkUrl,
-                        checksumUrl = null
-                    )
-                    window.decorView.post {
-                        if (!isFinishing && !isDestroyed) {
-                            showUpdateDialog(release)
-                        }
+            if (intent.getBooleanExtra("show_update_sheet", false) && BuildConfig.BUILD_TYPE == "release") {
+                intent.removeExtra("show_update_sheet")
+                window.decorView.post {
+                    if (!isFinishing && !isDestroyed) {
+                        updateManager.checkForUpdate(window.decorView, BuildConfig.VERSION_NAME)
                     }
-                    return true
                 }
+                return true
             }
 
             if (Intent.ACTION_SEND == intent.action && "text/plain" == intent.type) {

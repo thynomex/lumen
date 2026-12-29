@@ -7,6 +7,7 @@ import com.codetrio.spatialflow.data.lyrics.LyricsResult
 import com.codetrio.spatialflow.data.lyrics.TrackMetadata
 import com.codetrio.spatialflow.util.DownloadFiles
 import com.codetrio.spatialflow.util.SongDownloader
+import com.codetrio.spatialflow.util.withFFmpegKit
 import java.io.File
 
 /**
@@ -40,7 +41,9 @@ class EmbeddedLyricsProvider : LyricsProvider {
 
             if (rawLyrics.isNullOrBlank()) {
                 try {
-                    val mediaInfo = com.antonkarpenko.ffmpegkit.FFprobeKit.getMediaInformation(targetFile.absolutePath)
+                    val mediaInfo = withFFmpegKit {
+                        com.antonkarpenko.ffmpegkit.FFprobeKit.getMediaInformation(targetFile.absolutePath)
+                    }
                     val tags = mediaInfo?.mediaInformation?.tags
                     if (tags != null) {
                         val keys = tags.keys()

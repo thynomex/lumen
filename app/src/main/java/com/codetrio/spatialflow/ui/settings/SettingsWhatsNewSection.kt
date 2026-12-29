@@ -59,6 +59,12 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import com.codetrio.spatialflow.ui.explore.ImageSemanticSize
 import com.codetrio.spatialflow.ui.explore.SpatialImage
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.ui.platform.LocalView
+import androidx.activity.compose.LocalActivity
+import com.codetrio.spatialflow.BuildConfig
+import com.codetrio.spatialflow.update.UpdateManager
+import com.codetrio.spatialflow.update.VersionUtils
 import com.codetrio.spatialflow.update.GitHubReleaseClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -139,6 +145,7 @@ internal fun parseChangelogLines(raw: String): List<ChangelogLine> {
 
 private data class ParsedReleaseItem(
     val tagName: String,
+    val update: GitHubReleaseClient.ReleaseInfo?,
     val lines: List<ChangelogLine>
 )
 
@@ -153,6 +160,7 @@ fun WhatsNewScreen(navController: NavController) {
         value = withContext(Dispatchers.IO) {
             val client = GitHubReleaseClient("thynomex", "lumen")
             val fetched = client.getAllReleases()
+            val update = fetched.firstOrNull { it.apkUrl != null && VersionUtils.isNewer(it.tagName, BuildConfig.VERSION_NAME) }
             withContext(Dispatchers.Default) {
                 fetched.groupBy { release ->
                     release.tagName.removePrefix("v").removePrefix("V").substringBefore('.')
@@ -162,6 +170,7 @@ fun WhatsNewScreen(navController: NavController) {
                         releases = majorReleases.map { release ->
                             ParsedReleaseItem(
                                 tagName = release.tagName,
+                                update = update?.takeIf { it === release },
                                 lines = parseChangelogLines(release.changelog ?: "")
                             )
                         }
@@ -256,6 +265,16 @@ fun WhatsNewScreen(navController: NavController) {
                                             color = onContainerColor,
                                             fontWeight = FontWeight.Bold
                                         )
+                                    },
+                                    trailingContent = {
+                                        val update = release.update
+                                        if (BuildConfig.BUILD_TYPE == "release" && update != null) {
+                                            val view = LocalView.current
+                                            val activity = LocalActivity.current ?: return@ListItem
+                                            FilledTonalButton(onClick = {
+                                                UpdateManager(activity).promptUpdate(view, update)
+                                            }) { Text("Download") }
+                                        }
                                     },
                                     colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                                 )

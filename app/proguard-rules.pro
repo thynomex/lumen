@@ -111,6 +111,11 @@
 -dontwarn com.codetrio.spatialflow.telegram.**
 
 # ============ Native Audio & Oboe JNI ============
+# JNI_OnLoad registers even unused native methods. FFmpegKit also looks up
+# Java callbacks by name and signature for logging, statistics and SAF I/O.
+-keep class com.antonkarpenko.ffmpegkit.AbiDetect { *; }
+-keep class com.antonkarpenko.ffmpegkit.FFmpegKitConfig { *; }
+
 -keep class com.codetrio.spatialflow.service.dac.NativeOboeEngine { *; }
 -keepclassmembers class com.codetrio.spatialflow.service.dac.NativeOboeEngine { *; }
 

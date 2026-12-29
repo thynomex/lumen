@@ -102,44 +102,8 @@ class GitHubReleaseClient(private val owner: String, private val repo: String) {
         }
     }
 
-    private fun resolveApkUrl(assetNames: Map<String, String>): String? {
-        val supportedAbis = android.os.Build.SUPPORTED_ABIS
-
-        // 1. Exact ABI match from Gradle splits: app-$abi-release.apk
-        for (abi in supportedAbis) {
-            val targetName = "app-$abi-release.apk"
-            if (assetNames.containsKey(targetName)) {
-                return assetNames[targetName]
-            }
-        }
-
-        // 2. Exact universal or legacy release names
-        assetNames["app-universal-release.apk"]?.let { return it }
-        assetNames["app-release.apk"]?.let { return it }
-
-        // 3. Flexible ABI match (e.g. Lumen-arm64-v8a.apk)
-        for (abi in supportedAbis) {
-            val match = assetNames.entries.firstOrNull { (name, _) ->
-                name.endsWith(".apk", ignoreCase = true) && name.contains(abi, ignoreCase = true)
-            }
-            if (match != null) {
-                return match.value
-            }
-        }
-
-        // 4. Universal / release keyword match
-        val universal = assetNames.entries.firstOrNull { (name, _) ->
-            name.endsWith(".apk", ignoreCase = true) && (name.contains("universal", ignoreCase = true) || name.contains("release", ignoreCase = true))
-        }
-        if (universal != null) {
-            return universal.value
-        }
-
-        // 5. Fallback: Any APK asset in the release
-        return assetNames.entries.firstOrNull { (name, _) ->
-            name.endsWith(".apk", ignoreCase = true)
-        }?.value
-    }
+    private fun resolveApkUrl(assets: Map<String, String>): String? =
+        UpdateApk.select(assets, android.os.Build.SUPPORTED_ABIS.toList())
 
     fun getAllReleases(): List<ReleaseInfo> {
         val releases = ArrayList<ReleaseInfo>()
@@ -180,7 +144,7 @@ class GitHubReleaseClient(private val owner: String, private val repo: String) {
                             }
                         }
 
-                        apkUrl = resolveApkUrl(assetNames)
+                        apkUrl = if (json.optBoolean("prerelease")) null else resolveApkUrl(assetNames)
                         checksumUrl = assetNames["checksum.txt"]
                     }
                     releases.add(ReleaseInfo(tagName, body, apkUrl, checksumUrl))

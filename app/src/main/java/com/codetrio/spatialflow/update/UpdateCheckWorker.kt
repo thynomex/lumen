@@ -40,11 +40,7 @@ class UpdateCheckWorker(
             if (VersionUtils.isNewer(release.tagName, currentVersion)) {
                 Log.i(TAG, "New version found: ${release.tagName} (current: $currentVersion). Posting notification.")
                 val updateManager = UpdateManager(applicationContext)
-                updateManager.showUpdateNotification(
-                    tagName = release.tagName,
-                    changelog = release.changelog ?: "",
-                    apkUrl = release.apkUrl ?: ""
-                )
+                updateManager.showUpdateNotification(release.tagName)
             } else {
                 Log.d(TAG, "App is up to date (current: $currentVersion, latest: ${release.tagName})")
             }

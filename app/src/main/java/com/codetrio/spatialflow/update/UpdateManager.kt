@@ -8,7 +8,9 @@ import android.app.DownloadManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
-import android.net.Uri
+import android.content.pm.PackageManager
+import androidx.core.content.pm.PackageInfoCompat
+import java.io.File
 import android.os.Environment
 import android.util.Log
 import android.view.View
@@ -26,16 +28,32 @@ class UpdateManager(private val context: Context) {
         private const val TAG = "UpdateManager"
         private const val GITHUB_OWNER = "thynomex"
         private const val GITHUB_REPO = "lumen"
-        private const val RELEASES_LATEST_URL = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
         const val PREFS_NAME = "update_prefs"
         const val KEY_DOWNLOAD_ID = "download_id"
-        const val KEY_HANDLED_DOWNLOAD_ID = "handled_download_id"
+        private const val KEY_URL = "download_url"
+        private const val KEY_TAG = "download_tag"
+        private const val FILENAME = "Lumen-update.apk"
+    }
 
-        fun markDownloadHandled(context: Context, downloadId: Long) {
-            if (downloadId <= 0L) return
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
-                putLong(KEY_HANDLED_DOWNLOAD_ID, downloadId)
-            }
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    internal fun savedRelease(): GitHubReleaseClient.ReleaseInfo? {
+        val tag = prefs.getString(KEY_TAG, null) ?: return null
+        val url = prefs.getString(KEY_URL, null) ?: return null
+        if (prefs.getLong(KEY_DOWNLOAD_ID, -1) <= 0 ||
+            !VersionUtils.isNewer(tag, BuildConfig.VERSION_NAME) ||
+            !UpdateApk.matchesRelease(tag, url, Build.SUPPORTED_ABIS.toList())
+        ) return null
+        return GitHubReleaseClient.ReleaseInfo(tag, null, url, null)
+    }
+
+    internal fun downloadId(url: String): Long =
+        if (savedRelease()?.apkUrl == url) prefs.getLong(KEY_DOWNLOAD_ID, -1) else -1
+
+    internal fun forgetDownload(id: Long) {
+        if (prefs.getLong(KEY_DOWNLOAD_ID, -1) == id) {
+            prefs.edit { remove(KEY_DOWNLOAD_ID).remove(KEY_URL).remove(KEY_TAG) }
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(999)
         }
     }
 
@@ -47,6 +65,10 @@ class UpdateManager(private val context: Context) {
     fun checkForUpdate(rootView: View, currentVersion: String) {
         if (BuildConfig.BUILD_TYPE != "release") {
             showSnackbarAnchored(rootView, "Updates are disabled for test builds", Snackbar.LENGTH_LONG)
+            return
+        }
+        savedRelease()?.let {
+            promptUpdate(rootView, it)
             return
         }
         showSnackbarAnchored(rootView, "Checking for updates...", Snackbar.LENGTH_SHORT)
@@ -66,7 +88,6 @@ class UpdateManager(private val context: Context) {
             runOnUi {
                 if (isNewer) {
                     promptUpdate(rootView, release)
-                    showUpdateNotification(release.tagName, release.changelog ?: "", release.apkUrl ?: "")
                 } else {
                     showSnackbarAnchored(rootView, "You're on the latest version! 🎉", Snackbar.LENGTH_LONG)
                 }
@@ -77,23 +98,16 @@ class UpdateManager(private val context: Context) {
     // -----------------------------------------------------
     // UPDATE PROMPT
     // -----------------------------------------------------
-    private fun promptUpdate(rootView: View, release: GitHubReleaseClient.ReleaseInfo) {
-        val activity = getFragmentActivity(rootView.context)
+    internal fun promptUpdate(rootView: View, release: GitHubReleaseClient.ReleaseInfo) {
+        val activity = getFragmentActivity(context) ?: getFragmentActivity(rootView.context)
         if (activity != null) {
             val fm = activity.supportFragmentManager
-            if (fm.isStateSaved || fm.findFragmentByTag("UpdateBottomSheet") != null) return
+            if (activity.isFinishing || activity.isDestroyed || fm.isStateSaved || fm.findFragmentByTag("UpdateBottomSheet") != null) return
             val sheet = UpdateBottomSheet.newInstance(
                 tagName = release.tagName,
                 changelog = release.changelog ?: "",
                 apkUrl = release.apkUrl ?: ""
             )
-            sheet.setOnUpdateClickListener(object : UpdateBottomSheet.OnUpdateClickListener {
-                override fun onUpdateClick(apkUrl: String): Long {
-                    return startDownload(rootView, apkUrl)
-                }
-
-                override fun onLaterClick() {}
-            })
             sheet.show(fm, "UpdateBottomSheet")
         } else {
             Log.e(TAG, "Cannot show bottom sheet - context is not a FragmentActivity")
@@ -103,84 +117,55 @@ class UpdateManager(private val context: Context) {
     // -----------------------------------------------------
     // START APK DOWNLOAD
     // -----------------------------------------------------
-    fun startDownload(rootView: View, apkUrl: String): Long {
-        if (BuildConfig.BUILD_TYPE != "release") return -1L
-        if (apkUrl.isBlank()) {
-            try {
-                val browserIntent = Intent(Intent.ACTION_VIEW, RELEASES_LATEST_URL.toUri()).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(browserIntent)
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to open releases page", e)
-                showSnackbarAnchored(rootView, "No APK URL available for this release", Snackbar.LENGTH_LONG)
+    internal fun startDownload(tag: String, url: String): Long {
+        if (BuildConfig.BUILD_TYPE != "release" || !VersionUtils.isNewer(tag, BuildConfig.VERSION_NAME) ||
+            !UpdateApk.matchesRelease(tag, url, Build.SUPPORTED_ABIS.toList())
+        ) return -1
+        return try {
+            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            val previous = prefs.getLong(KEY_DOWNLOAD_ID, -1)
+            if (previous > 0) {
+                dm.remove(previous)
+                forgetDownload(previous)
             }
-            return -1L
-        }
-
-        try {
-            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager?
-            if (dm == null) {
-                runOnUi {
-                    showSnackbarAnchored(rootView, "Download Manager not available", Snackbar.LENGTH_LONG)
-                }
-                return -1L
+            val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: return -1
+            val file = File(dir, FILENAME)
+            if (file.exists() && !file.delete()) return -1
+            val request = DownloadManager.Request(url.toUri()).apply {
+                setTitle("Lumen $tag")
+                setDescription("Downloading update")
+                setMimeType("application/vnd.android.package-archive")
+                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
+                setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, FILENAME)
             }
-
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val previousId = prefs.getLong(KEY_DOWNLOAD_ID, -1L)
-            if (previousId > 0L) {
-                try {
-                    dm.remove(previousId)
-                } catch (_: Exception) {}
-            }
-
-            val filename = "Lumen-update.apk"
-            try {
-                val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-                if (dir != null) {
-                    val existingFile = java.io.File(dir, filename)
-                    if (existingFile.exists()) {
-                        existingFile.delete()
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to clean old update file before download", e)
-            }
-
-            val uri = apkUrl.toUri()
-            val request = DownloadManager.Request(uri).apply {
-                setTitle("Lumen Update")
-                setDescription("Downloading latest version...")
-                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, filename)
-            }
-
-            val downloadId = dm.enqueue(request)
-
+            val id = dm.enqueue(request)
             prefs.edit {
-                putLong(KEY_DOWNLOAD_ID, downloadId)
-                putLong(KEY_HANDLED_DOWNLOAD_ID, -1L)
-                putString("download_filename", "Lumen-update.apk")
+                putLong(KEY_DOWNLOAD_ID, id)
+                putString(KEY_TAG, tag)
+                putString(KEY_URL, url)
             }
-
-            runOnUi {
-                val sb = Snackbar.make(rootView, "Downloading update...", Snackbar.LENGTH_LONG)
-                sb.setAction("View") {
-                    val intent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    context.startActivity(intent)
-                }
-                sb.show()
-            }
-            return downloadId
+            id
         } catch (e: Exception) {
             Log.e(TAG, "Download failed", e)
-            runOnUi {
-                showSnackbarAnchored(rootView, "Download failed. Try again.", Snackbar.LENGTH_LONG)
-            }
-            return -1L
+            -1
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    internal fun verifiedFile(id: Long, url: String): File? {
+        val release = savedRelease() ?: return null
+        if (id <= 0 || downloadId(url) != id) return null
+        val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: return null
+        val file = File(dir, FILENAME)
+        val pm = context.packageManager
+        val installed = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+        val apk = pm.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_SIGNATURES) ?: return null
+        val signers = installed.signatures?.toSet().orEmpty()
+        return file.takeIf {
+            apk.packageName == installed.packageName &&
+                apk.versionName == release.tagName.removePrefix("v").removePrefix("V") &&
+                PackageInfoCompat.getLongVersionCode(apk) > PackageInfoCompat.getLongVersionCode(installed) &&
+                signers.isNotEmpty() && signers == apk.signatures?.toSet()
         }
     }
 
@@ -198,15 +183,12 @@ class UpdateManager(private val context: Context) {
         }
     }
 
-    fun showUpdateNotification(tagName: String, changelog: String, apkUrl: String) {
+    fun showUpdateNotification(tagName: String, downloaded: Boolean = false) {
         createUpdateNotificationChannel()
         
         val intent = Intent(context, com.codetrio.spatialflow.MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra("show_update_sheet", true)
-            putExtra("update_tag_name", tagName)
-            putExtra("update_changelog", changelog)
-            putExtra("update_apk_url", apkUrl)
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
@@ -219,8 +201,8 @@ class UpdateManager(private val context: Context) {
 
         val builder = NotificationCompat.Builder(context, "spatialflow_updates")
             .setSmallIcon(com.codetrio.spatialflow.R.drawable.ic_applogo)
-            .setContentTitle("Update Available")
-            .setContentText("Version $tagName is available to download.")
+            .setContentTitle(if (downloaded) "Update downloaded" else "Update available")
+            .setContentText(if (downloaded) "Review Lumen $tagName in the app." else "Lumen $tagName is available to download.")
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
@@ -230,7 +212,7 @@ class UpdateManager(private val context: Context) {
             .setShowWhen(true)
             .addAction(
                 com.codetrio.spatialflow.R.drawable.ic_download,
-                "Update Now",
+                "View update",
                 pendingIntent
             )
 

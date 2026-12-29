@@ -2095,15 +2095,11 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
         enableBlur = false
     ) {
         val context = LocalContext.current
+        val host = androidx.activity.compose.LocalActivity.current as? MainActivity
         AboutScreen(
             navController = navController,
             onCheckUpdate = {
-                (context as? Activity)?.let { activity ->
-                    (context as? MainActivity)?.updateManager?.checkForUpdate(
-                        activity.findViewById(android.R.id.content),
-                        BuildConfig.VERSION_NAME
-                    )
-                }
+                host?.updateManager?.checkForUpdate(host.window.decorView, BuildConfig.VERSION_NAME)
             },
             onWhatsNew = { navController.navigate(SettingsRoute.WhatsNew.route) },
             onOpenUrl = { url ->

@@ -607,7 +607,9 @@ object SongDownloader {
                     if (task.isPaused || task.isCancelled) return@withPermit
 
                     Log.d(TAG, "Executing FFmpeg packaging (${ffmpegArgs.size} args, embeddedLyrics=${embeddedLyricsText.isNotEmpty()})")
-                    val session = com.antonkarpenko.ffmpegkit.FFmpegKit.executeWithArguments(ffmpegArgs)
+                    val session = withFFmpegKit {
+                        com.antonkarpenko.ffmpegkit.FFmpegKit.executeWithArguments(ffmpegArgs)
+                    }
                     val success = ReturnCode.isSuccess(session.returnCode)
 
                     // Clean up temp files

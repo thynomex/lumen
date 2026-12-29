@@ -29,7 +29,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,12 +62,6 @@ import kotlin.time.Duration.Companion.milliseconds
 
 class UpdateBottomSheet : BottomSheetDialogFragment() {
 
-    interface OnUpdateClickListener {
-        fun onUpdateClick(apkUrl: String): Long
-        fun onLaterClick()
-    }
-
-    private var listener: OnUpdateClickListener? = null
     private var pendingApkPath: String? = null
 
     companion object {
@@ -91,10 +87,6 @@ class UpdateBottomSheet : BottomSheetDialogFragment() {
             fragment.arguments = args
             return fragment
         }
-    }
-
-    fun setOnUpdateClickListener(listener: OnUpdateClickListener) {
-        this.listener = listener
     }
 
     override fun onStart() {
@@ -131,13 +123,7 @@ class UpdateBottomSheet : BottomSheetDialogFragment() {
                         changelog = changelog,
                         apkUrl = apkUrl,
                         gifUrl = parsedGifUrl ?: DEFAULT_GIF_URL,
-                        onUpdateClick = { url ->
-                            listener?.onUpdateClick(url) ?: -1L
-                        },
-                        onLaterClick = {
-                            listener?.onLaterClick()
-                            dismiss()
-                        },
+                        onLaterClick = { dismiss() },
                         onInstallApk = { path ->
                             installApk(requireContext(), path)
                         }
@@ -194,6 +180,7 @@ class UpdateBottomSheet : BottomSheetDialogFragment() {
             dismiss()
         } catch (e: Exception) {
             Log.e("UpdateBottomSheet", "Failed to install APK", e)
+            android.widget.Toast.makeText(context, "Could not open installer", android.widget.Toast.LENGTH_LONG).show()
         }
     }
 }
@@ -212,7 +199,6 @@ fun UpdateBottomSheetContent(
     changelog: String,
     apkUrl: String,
     gifUrl: String,
-    onUpdateClick: (String) -> Long,
     onLaterClick: () -> Unit,
     onInstallApk: (String) -> Unit
 ) {
@@ -237,12 +223,16 @@ fun UpdateBottomSheetContent(
             .crossfade(true)
             .build()
     }
-    var updateState by rememberSaveable { mutableStateOf(UpdateState.AVAILABLE) }
-    var downloadId by rememberSaveable { mutableLongStateOf(-1L) }
+    val manager = remember(context) { UpdateManager(context) }
+    var downloadId by remember(apkUrl) { mutableLongStateOf(manager.downloadId(apkUrl)) }
+    var updateState by remember(apkUrl) {
+        mutableStateOf(if (downloadId > 0) UpdateState.DOWNLOADING else UpdateState.AVAILABLE)
+    }
+    var failure by remember { mutableStateOf("Download failed") }
     var progress by remember { mutableFloatStateOf(0f) }
     var bytesDownloaded by remember { mutableLongStateOf(0L) }
     var bytesTotal by remember { mutableLongStateOf(0L) }
-    var apkPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var apkPath by remember { mutableStateOf<String?>(null) }
 
     val changelogLines = remember(changelog) {
         val result = mutableListOf<String>()
@@ -274,68 +264,51 @@ fun UpdateBottomSheetContent(
         result
     }
 
-    // Download Polling Logic
+    fun download() {
+        failure = "Download failed"
+        bytesDownloaded = 0
+        bytesTotal = 0
+        progress = 0f
+        downloadId = manager.startDownload(tagName, apkUrl)
+        updateState = if (downloadId > 0) UpdateState.DOWNLOADING else UpdateState.FAILED
+    }
+
     LaunchedEffect(updateState, downloadId) {
-        if (updateState == UpdateState.DOWNLOADING && downloadId != -1L) {
-            val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            val query = DownloadManager.Query().setFilterById(downloadId)
-            var polling = true
-
-            while (polling) {
-                val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val cursor = downloadManager.query(query)
-                    try {
-                        if (cursor != null && cursor.moveToFirst()) {
-                            val status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
-                            val downloaded = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
-                            val total = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
-                            val uriString = if (status == DownloadManager.STATUS_SUCCESSFUL) {
-                                cursor.getString(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI))
-                            } else null
-                            Triple(status, downloaded to total, uriString)
-                        } else {
-                            null
-                        }
-                    } finally {
-                        cursor?.close()
-                    }
+        if (updateState != UpdateState.DOWNLOADING) return@LaunchedEffect
+        val id = downloadId
+        try {
+            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            val query = DownloadManager.Query().setFilterById(id)
+            while (true) {
+                val (status, downloaded, total) = withContext(Dispatchers.IO) {
+                    dm.query(query)?.use { cursor ->
+                        check(cursor.moveToFirst())
+                        Triple(
+                            cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)),
+                            cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)),
+                            cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                        )
+                    } ?: error("Download unavailable")
                 }
-                if (snapshot != null) {
-                    val (status, bytesPair, uriString) = snapshot
-                    val (downloaded, total) = bytesPair
-                    bytesDownloaded = downloaded
-                    bytesTotal = total
-                    progress = if (total > 0) downloaded.toFloat() / total else 0f
-
-                    when (status) {
-                        DownloadManager.STATUS_SUCCESSFUL -> {
-                            updateState = UpdateState.READY_TO_INSTALL
-                            polling = false
-                            UpdateManager.markDownloadHandled(context, downloadId)
-                            if (uriString != null) {
-                                val path = uriString.toUri().path
-                                if (path != null) {
-                                    apkPath = path
-                                    onInstallApk(path)
-                                }
-                            }
-                        }
-                        DownloadManager.STATUS_FAILED -> {
-                            updateState = UpdateState.FAILED
-                            polling = false
-                        }
-                        DownloadManager.STATUS_RUNNING, DownloadManager.STATUS_PENDING, DownloadManager.STATUS_PAUSED -> {
-                            // Continue polling
-                        }
-                    }
-                } else {
-                    updateState = UpdateState.FAILED
-                    polling = false
+                bytesDownloaded = downloaded
+                bytesTotal = total
+                progress = if (total > 0) (downloaded.toFloat() / total).coerceIn(0f, 1f) else 0f
+                if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                    failure = "Could not verify this update"
+                    apkPath = withContext(Dispatchers.IO) { manager.verifiedFile(id, apkUrl)?.path }
+                    checkNotNull(apkPath)
+                    updateState = UpdateState.READY_TO_INSTALL
+                    break
                 }
-                if (polling) {
-                    kotlinx.coroutines.delay(350.milliseconds)
-                }
+                check(status != DownloadManager.STATUS_FAILED)
+                kotlinx.coroutines.delay(350.milliseconds)
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("UpdateBottomSheet", failure, e)
+            manager.forgetDownload(id)
+            updateState = UpdateState.FAILED
         }
     }
 
@@ -637,15 +610,7 @@ fun UpdateBottomSheetContent(
                                 }
 
                                 Button(
-                                    onClick = {
-                                        val id = onUpdateClick(apkUrl)
-                                        if (id > 0L) {
-                                            downloadId = id
-                                            updateState = UpdateState.DOWNLOADING
-                                        } else if (apkUrl.isNotBlank()) {
-                                            updateState = UpdateState.FAILED
-                                        }
-                                    },
+                                    onClick = { download() },
                                     shape = RoundedCornerShape(20.dp),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -654,7 +619,7 @@ fun UpdateBottomSheetContent(
                                     contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
                                 ) {
                                     Text(
-                                        text = "Update Now",
+                                        text = "Download update",
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.ExtraBold
                                     )
@@ -727,7 +692,7 @@ fun UpdateBottomSheetContent(
                                 )
 
                                 Text(
-                                    text = "${(progress * 100).toInt()}%",
+                                    text = if (bytesTotal > 0) "${(progress * 100).toInt()}%" else "",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary
@@ -740,7 +705,13 @@ fun UpdateBottomSheetContent(
                                 onClick = {
                                     if (downloadId != -1L) {
                                         val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                                        downloadManager.remove(downloadId)
+                                        try {
+                                            downloadManager.remove(downloadId)
+                                            manager.forgetDownload(downloadId)
+                                        } catch (e: Exception) {
+                                            Log.w("UpdateBottomSheet", "Cannot cancel download", e)
+                                            return@TextButton
+                                        }
                                     }
                                     updateState = UpdateState.AVAILABLE
                                     downloadId = -1L
@@ -776,6 +747,7 @@ fun UpdateBottomSheetContent(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.End
                             ) {
+                                TextButton(onClick = onLaterClick) { Text("Later") }
                                 Button(
                                     onClick = { apkPath?.let { onInstallApk(it) } },
                                     shape = RoundedCornerShape(20.dp),
@@ -797,7 +769,7 @@ fun UpdateBottomSheetContent(
                             horizontalAlignment = Alignment.Start
                         ) {
                             Text(
-                                text = "Download Failed",
+                                text = failure,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.error
@@ -810,7 +782,7 @@ fun UpdateBottomSheetContent(
                                 horizontalArrangement = Arrangement.End
                             ) {
                                 Button(
-                                    onClick = { updateState = UpdateState.AVAILABLE },
+                                    onClick = { download() },
                                     shape = RoundedCornerShape(20.dp),
                                     contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
                                 ) {
