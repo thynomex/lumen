@@ -40,9 +40,9 @@ internal val NoteColor = Color.White.copy(alpha = 0.55f)
 
 @Composable
 fun MixingNote(
+    modifier: Modifier = Modifier,
     text: String = "Mixing…",
     mixing: Boolean,
-    modifier: Modifier = Modifier,
     textStyle: TextStyle = NoteTextStyle,
     baseColor: Color = NoteColor,
     glowColor: Color = Color.White

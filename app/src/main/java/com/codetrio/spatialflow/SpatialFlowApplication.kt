@@ -1,5 +1,7 @@
 package com.codetrio.spatialflow
 
+import com.codetrio.spatialflow.data.backup.repairRestoredNumbers
+
 import android.annotation.SuppressLint
 import android.app.Application
 import android.content.Context
@@ -102,6 +104,7 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
         instance = this
 
         val prefs = getSharedPreferences("AppSettings", MODE_PRIVATE)
+        prefs.repairRestoredNumbers()
         applyUpdateDefaultsMigration(prefs)
 
         com.codetrio.spatialflow.data.network.NetworkHub.init(this)
@@ -120,6 +123,7 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
             runCatching { CanvasArtworkPlaybackCache.init(this@SpatialFlowApplication) }
             runCatching { com.codetrio.spatialflow.data.lyrics.JapaneseLanguagePackManager.initialize(this@SpatialFlowApplication) }
             runCatching { com.codetrio.spatialflow.update.UpdateCheckWorker.schedulePeriodicCheck(this@SpatialFlowApplication) }
+            runCatching { com.codetrio.spatialflow.data.sourcepool.SourcePoolRefreshWorker.schedulePeriodicRefresh(this@SpatialFlowApplication) }
         }
 
         // FFmpeg loads lazily on first export/transcode rather than spawning a native process at cold start

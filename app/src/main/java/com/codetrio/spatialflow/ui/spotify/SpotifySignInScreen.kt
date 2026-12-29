@@ -2,6 +2,7 @@
 
 package com.codetrio.spatialflow.ui.spotify
 
+import androidx.core.graphics.toColorInt
 import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.IconButtonDefaults
@@ -247,7 +248,7 @@ fun SpotifySignInScreen(
                                     android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                                     android.view.ViewGroup.LayoutParams.MATCH_PARENT
                                 )
-                                setBackgroundColor(android.graphics.Color.parseColor("#121212"))
+                                setBackgroundColor("#121212".toColorInt())
 
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true

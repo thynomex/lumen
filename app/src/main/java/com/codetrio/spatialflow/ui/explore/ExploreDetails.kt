@@ -7,6 +7,7 @@
 
 package com.codetrio.spatialflow.ui.explore
 
+import androidx.core.content.edit
 import com.codetrio.spatialflow.data.innertube.toSongItem
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -1619,7 +1620,7 @@ fun ArtistOptionsBottomSheet(
                         val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
                         val blocked = prefs.getStringSet("blocked_artists", emptySet())?.toMutableSet() ?: mutableSetOf()
                         blocked.add(artistName)
-                        prefs.edit().putStringSet("blocked_artists", blocked).apply()
+                        prefs.edit { putStringSet("blocked_artists", blocked) }
                         SnackbarController.showMessage("Won't recommend $artistName anymore")
                         onDismiss()
                     },

@@ -53,12 +53,12 @@ fun HistoryScreen(
     history: List<OnlineSong>,
     currentOnlineSong: OnlineSong?,
     isLoadingStream: Boolean,
+    modifier: Modifier = Modifier,
     isRefreshing: Boolean = false,
     onRefresh: () -> Unit = {},
     onBack: () -> Unit,
     onSongClick: (OnlineSong, List<OnlineSong>, Int) -> Unit,
     onSongMenuClick: (OnlineSong) -> Unit,
-    modifier: Modifier = Modifier
 ) {
     val surfaceColor = MaterialTheme.colorScheme.background
     val historyBackdrop = rememberThrottledBackdrop(surfaceColor)

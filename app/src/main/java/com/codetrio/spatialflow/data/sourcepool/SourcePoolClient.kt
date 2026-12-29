@@ -18,60 +18,63 @@ object SourcePoolClient {
     private const val TAG = "SourcePoolClient"
     private const val DEFAULT_COOLDOWN_MS = 3 * 60 * 1000L
 
-    private val directPoolBase: String
-        get() = BuildConfig.SOURCE_PROVIDER_URL.trim().trimEnd('/')
-
-    private val communityGatewayBase: String
-        get() = BuildConfig.COMMUNITY_GATEWAY_URL.trim().trimEnd('/')
-
-    private val poolSecretKey: String
-        get() = BuildConfig.SOURCE_POOL_KEY.trim()
-
+    private val directPoolBase get() = SourcePoolPolicy.direct.orEmpty()
+    private val effectivePoolKey get() = BuildConfig.SOURCE_POOL_KEY.trim()
     private val gson = Gson()
 
     val isCommunityGatewayConfigured: Boolean
-        get() = communityGatewayBase.isNotBlank()
+        get() = SourcePoolAccounts.gatewayBase().isNotBlank()
 
-    @Volatile
-    var isGatewayDegraded: Boolean = false
-        private set
+    private val degradedHostsUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
-    @Volatile
-    private var gatewayDegradedUntilMs: Long = 0L
+    val isGatewayDegraded: Boolean
+        get() = availableGatewayHosts().isEmpty()
 
-    fun notifyGatewayFailure(retryAfterSeconds: Long? = null) {
-        isGatewayDegraded = true
+    fun notifyGatewayFailure(retryAfterSeconds: Long? = null, host: String? = null) {
         val cooldownMs = retryAfterSeconds
             ?.coerceIn(60L, 15 * 60L)
             ?.times(1000L)
             ?: DEFAULT_COOLDOWN_MS
-        gatewayDegradedUntilMs = System.currentTimeMillis() + cooldownMs
-        Log.w(TAG, "Community Gateway marked degraded (${cooldownMs / 1000}s); directly falling back to configured source pool")
+        val deadline = System.currentTimeMillis() + cooldownMs
+        val targets = if (host != null) listOf(host.trimEnd('/')) else SourcePoolAccounts.gatewayHosts()
+        targets.forEach { degradedHostsUntil[it] = deadline }
+        Log.w(TAG, "Community Gateway marked degraded (${cooldownMs / 1000}s) for ${targets.joinToString { hostLabel(it) }}; directly falling back to configured source pool")
     }
+
+    private fun hostLabel(host: String): String = runCatching {
+        java.net.URI(host).host ?: host
+    }.getOrDefault(host)
+
+    fun isGatewayHostAvailable(host: String): Boolean {
+        val key = host.trimEnd('/')
+        val until = degradedHostsUntil[key] ?: return true
+        return if (System.currentTimeMillis() < until) {
+            false
+        } else {
+            degradedHostsUntil.remove(key)
+            true
+        }
+    }
+
+    fun availableGatewayHosts(): List<String> =
+        SourcePoolAccounts.gatewayHosts().filter { isGatewayHostAvailable(it) }
 
     fun isGatewayAvailable(): Boolean {
         if (!isCommunityGatewayConfigured) return false
-        if (isGatewayDegraded) {
-            if (System.currentTimeMillis() > gatewayDegradedUntilMs) {
-                isGatewayDegraded = false
-                return true
-            }
-            return false
-        }
-        return true
+        return availableGatewayHosts().isNotEmpty()
     }
+
+    private fun shouldDegradeGateway(code: Int): Boolean = code in 401..403 || code >= 500
 
     private val httpClient: OkHttpClient by lazy {
         com.codetrio.spatialflow.data.network.NetworkHub.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(3, TimeUnit.SECONDS)
             .readTimeout(3, TimeUnit.SECONDS)
             .callTimeout(4, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false)
             .build()
-    }
-
-    private fun maskSecret(secret: String): String {
-        return if (secret.length > 8) "${secret.take(4)}...${secret.takeLast(4)}" else "***"
     }
 
     private val userAgent: String
@@ -98,29 +101,33 @@ object SourcePoolClient {
     }
 
     suspend fun fetchStatus(context: Context? = null): Result<SourcePoolStatusResponse> = withContext(Dispatchers.IO) {
-        // Step 1: Always try Cloudflare Gateway first if configured and available
-        if (isGatewayAvailable()) {
+        if (context == null || !SourcePoolPolicy.enabled(context)) {
+            return@withContext Result.failure(IllegalStateException("Source Pool disabled"))
+        }
+        for (host in availableGatewayHosts()) {
             try {
-                val url = "$communityGatewayBase/api/status"
-                val requestBuilder = Request.Builder()
-                    .url(url)
+                val request = Request.Builder()
+                    .url("$host/api/status")
                     .applyPoolHeaders(context, bearerKey = null, allowHandshake = true)
+                    .get()
+                    .build()
 
-                httpClient.newCall(requestBuilder.get().build()).execute().use { response ->
+                httpClient.newCall(request).execute().use { response ->
                     if (response.isSuccessful) {
-                        val bodyString = response.body.string()
+                        val bodyString = response.body.readPoolText()
                         if (bodyString.isNotBlank()) {
                             val parsed = gson.fromJson(bodyString, SourcePoolStatusResponse::class.java)
                             return@withContext Result.success(parsed)
                         }
                     }
-                    val retryAfter = response.header("Retry-After")?.toLongOrNull()
-                    notifyGatewayFailure(retryAfter)
-                    Log.w(TAG, "Cloudflare Gateway /api/status failed with HTTP ${response.code}; falling back to direct source pool")
+                    if (shouldDegradeGateway(response.code)) {
+                        notifyGatewayFailure(response.header("Retry-After")?.toLongOrNull(), host)
+                    }
+                    Log.w(TAG, "Community Gateway ${hostLabel(host)} /api/status returned HTTP ${response.code}")
                 }
             } catch (e: Exception) {
-                notifyGatewayFailure()
-                Log.w(TAG, "Cloudflare Gateway /api/status exception: ${e.message}; falling back to ArchivePool direct")
+                notifyGatewayFailure(host = host)
+                Log.w(TAG, "Community Gateway ${hostLabel(host)} /api/status exception: ${e.message}")
             }
         }
 
@@ -133,11 +140,11 @@ object SourcePoolClient {
             val directUrl = "$fallbackBase/api/status"
             val requestBuilder = Request.Builder()
                 .url(directUrl)
-                .applyPoolHeaders(context, bearerKey = poolSecretKey, allowHandshake = false)
+                .applyPoolHeaders(context, bearerKey = effectivePoolKey, allowHandshake = false)
 
             httpClient.newCall(requestBuilder.get().build()).execute().use { response ->
                 if (response.isSuccessful) {
-                    val bodyString = response.body.string()
+                    val bodyString = response.body.readPoolText()
                     if (bodyString.isNotBlank()) {
                         val parsed = gson.fromJson(bodyString, SourcePoolStatusResponse::class.java)
                         return@withContext Result.success(parsed)
@@ -150,37 +157,11 @@ object SourcePoolClient {
         }
     }
 
-    suspend fun fetchSourcesFeed(context: Context? = null, apiKey: String? = null): Result<SourcesFeedResponse> = withContext(Dispatchers.IO) {
-        val customKey = apiKey?.trim()?.takeIf { it.isNotBlank() }
-        val effectiveKey = customKey ?: poolSecretKey
-
-        // Step 1: Always try Cloudflare Gateway first if configured and available
-        if (isGatewayAvailable()) {
-            try {
-                val targetUrl = "$communityGatewayBase/api/sources"
-                val requestBuilder = Request.Builder()
-                    .url(targetUrl)
-                    .applyPoolHeaders(context, bearerKey = customKey, allowHandshake = true)
-
-                httpClient.newCall(requestBuilder.get().build()).execute().use { response ->
-                    if (response.isSuccessful) {
-                        val bodyString = response.body.string()
-                        if (bodyString.isNotBlank()) {
-                            val parsed = gson.fromJson(bodyString, SourcesFeedResponse::class.java)
-                            return@withContext Result.success(parsed)
-                        }
-                    }
-                    val retryAfter = response.header("Retry-After")?.toLongOrNull()
-                    notifyGatewayFailure(retryAfter)
-                    Log.w(TAG, "Cloudflare Gateway /api/sources returned HTTP ${response.code}; falling back to direct source pool")
-                }
-            } catch (e: Exception) {
-                notifyGatewayFailure()
-                Log.w(TAG, "Cloudflare Gateway /api/sources exception: ${e.message}; falling back to ArchivePool direct")
-            }
+    suspend fun fetchSourcesFeed(context: Context? = null): Result<SourcesFeedResponse> = withContext(Dispatchers.IO) {
+        if (context == null || !SourcePoolPolicy.enabled(context)) {
+            return@withContext Result.failure(IllegalStateException("Source Pool disabled"))
         }
-
-        // Step 2: Fallback directly to ArchivePool /api/sources (requires a read key)
+        val effectiveKey = effectivePoolKey
         val fallbackBase = directPoolBase
         if (fallbackBase.isBlank() || effectiveKey.isBlank()) {
             return@withContext Result.failure(IllegalStateException("No authenticated direct source pool endpoint configured"))
@@ -193,7 +174,7 @@ object SourcePoolClient {
 
             httpClient.newCall(requestBuilder.get().build()).execute().use { response ->
                 if (response.isSuccessful) {
-                    val bodyString = response.body.string()
+                    val bodyString = response.body.readPoolText()
                     if (bodyString.isNotBlank()) {
                         val parsed = gson.fromJson(bodyString, SourcesFeedResponse::class.java)
                         Log.d(TAG, "Provider pool direct feed succeeded from $endpoint")
@@ -206,44 +187,22 @@ object SourcePoolClient {
             Log.w(TAG, "Provider pool direct $endpoint exception: ${e.message}")
         }
 
-        Result.failure(IllegalStateException("Both Cloudflare Gateway and Provider Pool Direct feeds failed"))
+        Result.failure(IllegalStateException("Source Pool request failed"))
     }
 
     /**
      * Fetches verified API instances for a service (`tidal`, `qobuz`, `deezer`, `amazon-music`)
-     * via Worker first when live, falling back directly to the configured source pool `/api/instances/{service}`.
+     * from the configured source pool `/api/instances/{service}`.
      */
     suspend fun fetchInstances(
         service: String,
-        context: Context? = null,
-        apiKey: String? = null
+        context: Context? = null
     ): List<SourceApiEntry> = withContext(Dispatchers.IO) {
-        val customKey = apiKey?.trim()?.takeIf { it.isNotBlank() }
-        val effectiveKey = customKey ?: poolSecretKey
+        if (context == null || !SourcePoolPolicy.enabled(context)) return@withContext emptyList()
+        val effectiveKey = effectivePoolKey
         val path = "/api/instances/$service"
-
-        if (isGatewayAvailable()) {
-            try {
-                val request = Request.Builder()
-                    .url("$communityGatewayBase$path")
-                    .applyPoolHeaders(context, bearerKey = customKey, allowHandshake = true)
-                    .get()
-                    .build()
-                httpClient.newCall(request).execute().use { response ->
-                    if (response.isSuccessful) {
-                        val raw = response.body.string()
-                        parseInstancesJson(raw)?.let { return@withContext it }
-                    }
-                    notifyGatewayFailure(response.header("Retry-After")?.toLongOrNull())
-                }
-            } catch (e: Exception) {
-                notifyGatewayFailure()
-                Log.w(TAG, "Gateway $path error: ${e.message}")
-            }
-        }
-
         val fallbackBase = directPoolBase
-        if (fallbackBase.isBlank()) return@withContext emptyList()
+        if (fallbackBase.isBlank() || effectiveKey.isBlank()) return@withContext emptyList()
         try {
             val request = Request.Builder()
                 .url("$fallbackBase$path")
@@ -252,7 +211,7 @@ object SourcePoolClient {
                 .build()
             httpClient.newCall(request).execute().use { response ->
                 if (response.isSuccessful) {
-                    val raw = response.body.string()
+                    val raw = response.body.readPoolText()
                     parseInstancesJson(raw)?.let { return@withContext it }
                 }
             }
@@ -309,27 +268,9 @@ object SourcePoolClient {
         }.toString()
         val mediaType = "application/json; charset=utf-8".toMediaType()
 
-        if (isGatewayAvailable()) {
-            try {
-                val request = Request.Builder()
-                    .url("$communityGatewayBase/api/report")
-                    .applyPoolHeaders(context, bearerKey = null, allowHandshake = true)
-                    .post(body.toRequestBody(mediaType))
-                    .build()
-                httpClient.newCall(request).execute().use { response ->
-                    if (response.isSuccessful) {
-                        val raw = response.body.string()
-                        if (raw.isNotBlank()) return@withContext JSONObject(raw)
-                    }
-                    Log.w(TAG, "Gateway /api/report returned HTTP ${response.code}")
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Gateway /api/report error: ${e.message}")
-            }
-        }
-
+        if (context == null || !SourcePoolPolicy.enabled(context)) return@withContext null
         val fallbackBase = directPoolBase
-        val key = poolSecretKey
+        val key = effectivePoolKey
         if (fallbackBase.isBlank() || key.isBlank()) return@withContext null
 
         try {
@@ -340,7 +281,7 @@ object SourcePoolClient {
                 .build()
             httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@withContext null
-                val raw = response.body.string()
+                val raw = response.body.readPoolText()
                 if (raw.isBlank()) null else JSONObject(raw)
             }
         } catch (e: Exception) {

@@ -138,7 +138,7 @@ private class HubBoundsHolder(
 
 /**
  * SpatialFlow Library Recap Hub — styled 100% in Material 3 Expressive with:
- * - Matching `cs.primary` color for BOTH the `SoftBurst` shape and the scrolling `"SPATIALFLOW"` word.
+ * - Matching `cs.primary` color for BOTH the `SoftBurst` shape and the scrolling `"LUMEN"` word.
  * - Live swipe-down header expand (`expand: 0f -> 1f`, `32.dp -> 0.dp`, unbroken
  *   `RecapWordClock` at `90°`, `centerX = 0.86f`) opening the 13-scene Story seamlessly.
  * - Zero row blur, zero `hintWords` blur loop, zero `contentIn` bounce, zero `BoxWithConstraints`,
@@ -255,7 +255,7 @@ fun RecapLibraryHub(
 
         val songHeaderTint = lerp(cs.surfaceContainerHigh, songAccentColor, 0.22f)
         val expandedHeaderTint = lerp(cs.surface, songAccentColor, 0.14f)
-        // Exact same bright cs.primary color for BOTH SoftBurst shape and "SPATIALFLOW" text!
+        // Exact same bright cs.primary color for BOTH SoftBurst shape and "LUMEN" text!
         val hubShapeColor = cs.primary.copy(alpha = 0.10f)
 
         val collapsedH = with(density) { HUB_HEADER_DP.dp.toPx() }
@@ -469,7 +469,6 @@ fun RecapLibraryHub(
 
                     // Shared RecapWordClock scrolling right-edge column matching Scene 1 & Exit 1:1 (90°, x=0.86)
                     SharedGiantWordBackdrop(
-                        word = "SPATIALFLOW",
                         seconds = { RecapWordClock.secondsAt(wordNanos.longValue) },
                         color = { hubShapeColor },
                         rotationDeg = { 90f },

@@ -5,6 +5,8 @@
 
 package com.codetrio.spatialflow.ui.settings
 
+import androidx.core.content.edit
+import androidx.compose.runtime.mutableIntStateOf
 import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import android.content.Context
 import androidx.compose.animation.AnimatedContent
@@ -1730,7 +1732,7 @@ fun RomanizeJapaneseRow() {
                 checked = enabled,
                 onCheckedChange = { isChecked ->
                     enabled = isChecked
-                    prefs.edit().putBoolean("lyrics_romanize_japanese", isChecked).apply()
+                    prefs.edit { putBoolean("lyrics_romanize_japanese", isChecked) }
                     if (isChecked && packState is com.codetrio.spatialflow.data.lyrics.JapaneseLanguagePackState.NotInstalled) {
                         scope.launch {
                             com.codetrio.spatialflow.data.lyrics.JapaneseLanguagePackManager.install()
@@ -1776,7 +1778,7 @@ fun RomanizeKoreanRow() {
                 checked = enabled,
                 onCheckedChange = {
                     enabled = it
-                    prefs.edit().putBoolean("lyrics_romanize_korean", it).apply()
+                    prefs.edit { putBoolean("lyrics_romanize_korean", it) }
                 }
             )
         },
@@ -1817,7 +1819,7 @@ fun RomanizeChineseRow() {
                 checked = enabled,
                 onCheckedChange = {
                     enabled = it
-                    prefs.edit().putBoolean("lyrics_romanize_chinese", it).apply()
+                    prefs.edit { putBoolean("lyrics_romanize_chinese", it) }
                 }
             )
         },
@@ -1858,7 +1860,7 @@ fun RomanizeHindiRow() {
                 checked = enabled,
                 onCheckedChange = {
                     enabled = it
-                    prefs.edit().putBoolean("lyrics_romanize_hindi", it).apply()
+                    prefs.edit { putBoolean("lyrics_romanize_hindi", it) }
                 }
             )
         },
@@ -1899,7 +1901,7 @@ fun RomanizeOtherLanguagesRow() {
                 checked = enabled,
                 onCheckedChange = {
                     enabled = it
-                    prefs.edit().putBoolean("lyrics_romanize_other", it).apply()
+                    prefs.edit { putBoolean("lyrics_romanize_other", it) }
                 }
             )
         },
@@ -2185,7 +2187,7 @@ private fun NetworkSectionGroup(navController: NavController) {
 
     var fastFallbackEnabled by remember { mutableStateOf(true) }
     var preWarmEnabled by remember { mutableStateOf(true) }
-    var refreshTick by remember { mutableStateOf(0) }
+    var refreshTick by remember { mutableIntStateOf(0) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var stats by remember { mutableStateOf(Triple(0, 0, 0L)) }
 

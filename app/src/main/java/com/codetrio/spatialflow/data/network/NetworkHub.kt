@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.data.network
 
+import androidx.core.content.edit
 import android.content.Context
 import android.util.Log
 import com.codetrio.spatialflow.BuildConfig
@@ -160,8 +161,7 @@ object NetworkHub {
             .getBoolean(KEY_FAST_FALLBACK_DNS, true)
 
     fun setFastFallbackDnsEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_FAST_FALLBACK_DNS, enabled).apply()
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit { putBoolean(KEY_FAST_FALLBACK_DNS, enabled) }
         FastFallbackDns.enabled = enabled
     }
 
@@ -170,8 +170,7 @@ object NetworkHub {
             .getBoolean(KEY_NETWORK_PREWARM, true)
 
     fun setPreWarmEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_NETWORK_PREWARM, enabled).apply()
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit { putBoolean(KEY_NETWORK_PREWARM, enabled) }
     }
 
     fun activeConnectionCount(): Int = sharedConnectionPool.connectionCount()
@@ -198,8 +197,10 @@ object NetworkHub {
 
         warmUpScope.launch {
             val configuredUrls = buildList {
-                add(BuildConfig.COMMUNITY_GATEWAY_URL)
-                add(BuildConfig.SOURCE_PROVIDER_URL)
+                if (appContext?.let { com.codetrio.spatialflow.data.sourcepool.SourcePoolPolicy.enabled(it) } == true) {
+                    addAll(com.codetrio.spatialflow.data.sourcepool.SourcePoolAccounts.gatewayHosts())
+                    add(BuildConfig.SOURCE_PROVIDER_URL)
+                }
                 add(BuildConfig.LIVE_API_URL)
                 addAll(extraUrls)
             }

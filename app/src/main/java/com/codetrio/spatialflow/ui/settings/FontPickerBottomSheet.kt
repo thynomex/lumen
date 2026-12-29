@@ -5,6 +5,7 @@
 
 package com.codetrio.spatialflow.ui.settings
 
+import androidx.core.content.edit
 import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import androidx.compose.material3.IconButtonDefaults
 import android.net.Uri
@@ -259,7 +260,7 @@ fun FontPickerBottomSheet(
                     Surface(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            prefs.edit().putString(FontManager.KEY_APP_FONT, option.key).apply()
+                            prefs.edit { putString(FontManager.KEY_APP_FONT, option.key) }
                             scope.launch {
                                 FontManager.getFontFamilyForKeyAsync(context, option.key)
                                 FontManager.updateActiveFont(context, option.key)
@@ -429,7 +430,7 @@ fun FontPickerBottomSheet(
                         Surface(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                prefs.edit().putString(FontManager.KEY_APP_FONT, itemKey).apply()
+                                prefs.edit { putString(FontManager.KEY_APP_FONT, itemKey) }
                                 scope.launch {
                                     FontManager.getFontFamilyForKeyAsync(context, itemKey)
                                     FontManager.updateActiveFont(context, itemKey)

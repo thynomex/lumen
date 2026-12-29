@@ -128,9 +128,9 @@ fun DynamicIslandMiniPlayer(
     isProcessing: Boolean,
     accentColor: Color,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     activeToast: SnackbarEvent? = null,
     onDismissToast: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
 ) {
     var internalActiveToast by remember { mutableStateOf<SnackbarEvent?>(null) }
     val scope = rememberCoroutineScope()

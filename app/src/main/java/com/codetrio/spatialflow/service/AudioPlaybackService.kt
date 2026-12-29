@@ -2,6 +2,8 @@
 
 package com.codetrio.spatialflow.service
 
+import androidx.core.graphics.createBitmap
+import androidx.core.content.edit
 import android.bluetooth.BluetoothA2dp
 import android.bluetooth.BluetoothProfile
 import android.content.BroadcastReceiver
@@ -65,13 +67,10 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
-import com.arthenica.ffmpegkit.FFmpegKit
-import com.arthenica.ffmpegkit.ReturnCode
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.data.innertube.YouTubeMusic
 import com.codetrio.spatialflow.data.innertube.InnerTubeXResolver
 import com.codetrio.spatialflow.util.AudioFileManager
-import com.codetrio.spatialflow.util.FFmpegCommandBuilder
 import com.codetrio.spatialflow.util.PlaybackStateManager
 import com.codetrio.spatialflow.util.SongDownloader
 import com.codetrio.spatialflow.model.SongItem
@@ -291,7 +290,7 @@ class AudioPlaybackService : MediaSessionService() {
             },
             resolvedArtworkUriProvider = { mediaId ->
                 val songs = if (servicePlaylist.isNotEmpty()) servicePlaylist else (viewModel?.songList?.value ?: emptyList())
-                val matched = songs.firstOrNull { it.id.toString() == mediaId || it.videoId == mediaId }
+                val matched = songs.findQueueSong(mediaId)
                     ?: currentSong?.takeIf { it.id.toString() == mediaId || it.videoId == mediaId }
                 matched?.thumbnailUrl?.takeIf { it.startsWith("http://") || it.startsWith("https://") }?.toUri()
             }
@@ -373,6 +372,7 @@ class AudioPlaybackService : MediaSessionService() {
                     currentSong = song
                     currentSongName = song.title
                     currentArtist = song.artist
+                    PlaybackStateManager.saveState(applicationContext, song, 0L, songs, targetIdx)
                 }
             },
             onCancelInFlightLoads = { cancelInFlightLoads() },
@@ -416,11 +416,26 @@ class AudioPlaybackService : MediaSessionService() {
         return serviceSkipPending || uiSkipPending
     }
 
-    private fun hasPendingTrackSelection(): Boolean = isResolvingSelection ||
+    private fun hasPendingTrackSelection(): Boolean = isResolvingSelection || stoppedDuringResolution ||
         serviceSkipDebouncer.hasPendingTarget || viewModel?.skipDebouncer?.hasPendingTarget == true
 
     private fun canPersistPlaybackPosition(): Boolean =
         loadGeneration == loadedGeneration && !hasPendingTrackSelection()
+
+    internal fun positionForQueueEdit(): Long = when {
+        canPersistPlaybackPosition() -> getActivePlaybackPositionMs()
+        isResolvingSelection || stoppedDuringResolution -> pendingSeekPos.coerceAtLeast(0L)
+        else -> 0L
+    }
+
+    private fun persistServiceQueueEdit() {
+        val song = servicePlaylist.getOrNull(serviceCurrentIndex) ?: return
+        if (currentSong?.id != song.id) return
+        serviceSkipDebouncer.rebasePendingTarget(serviceCurrentIndex)
+        PlaybackStateManager.saveQueueEdit(
+            applicationContext, song, positionForQueueEdit(), servicePlaylist, serviceCurrentIndex
+        )
+    }
 
     private fun cancelPendingSkips() {
         serviceSkipDebouncer.cancel()
@@ -464,9 +479,11 @@ class AudioPlaybackService : MediaSessionService() {
     private var loadedGeneration = 0L
     private var seekGeneration = 0L
     private var isResolvingSelection = false
+    private var stoppedDuringResolution = false
 
     private fun invalidateStreamResolution(): Long {
         loadGeneration++
+        stoppedDuringResolution = false
         resolveJob?.cancel()
         resolveJob = null
         finishStreamResolution()
@@ -531,21 +548,19 @@ class AudioPlaybackService : MediaSessionService() {
         private set
     var serviceAutoplayEnabled: Boolean = true
         private set
-    private var nextPredictedShuffleIndex: Int = -1
-    private val servicePlayedShuffledIds = mutableSetOf<Long>()
     private val shuffleRandom = java.util.Random()
     var currentQueueStrategy: com.codetrio.spatialflow.player.queue.Queue? = null
 
     fun setServicePlaylist(songs: List<SongItem>, currentIndex: Int = -1, queue: com.codetrio.spatialflow.player.queue.Queue? = null) {
         servicePlaylist = songs
-        originalServicePlaylist = null
+        originalServicePlaylist = viewModel?.originalUnshuffledList
+        if (songs.isEmpty()) serviceCurrentIndex = -1
         if (currentIndex in songs.indices) {
             serviceCurrentIndex = currentIndex
         }
         if (queue != null) {
             currentQueueStrategy = queue
         }
-        nextPredictedShuffleIndex = -1
     }
 
     private fun applyServiceShuffleOrder(enabled: Boolean) {
@@ -569,23 +584,25 @@ class AudioPlaybackService : MediaSessionService() {
         } else {
             val orig = originalServicePlaylist
             if (orig != null) {
-                val restoredIdx = orig.indexOfFirst { it.id == current.id }.takeIf { it >= 0 } ?: 0
+                val restoredIdx = orig.indexOfFirst { it === current }.takeIf { it >= 0 }
+                    ?: orig.indexOfFirst { it.id == current.id }.coerceAtLeast(0)
                 servicePlaylist = orig
                 serviceCurrentIndex = restoredIdx
                 originalServicePlaylist = null
             }
         }
-        nextPredictedShuffleIndex = -1
+        persistServiceQueueEdit()
         refreshNativeQueue()
     }
 
     fun addSongsToServicePlaylist(newSongs: List<SongItem>) {
         if (newSongs.isEmpty()) return
         val current = servicePlaylist.toMutableList()
-        val existingIds = current.map { it.id }.toSet()
-        val unique = newSongs.filter { it.id !in existingIds }
+        val existingIds = current.mapTo(mutableSetOf()) { it.id }
+        val unique = newSongs.filter { existingIds.add(it.id) }
         if (unique.isEmpty()) return
         current.addAll(unique)
+        originalServicePlaylist = originalServicePlaylist?.plus(unique)
         servicePlaylist = current
         viewModel?.let { vm ->
             val vmList = vm.songList.value
@@ -595,6 +612,7 @@ class AudioPlaybackService : MediaSessionService() {
                 vm.addSongsToQueue(forVm)
             }
         }
+        if (viewModel == null) persistServiceQueueEdit()
         refreshNativeQueue()
     }
 
@@ -948,7 +966,7 @@ class AudioPlaybackService : MediaSessionService() {
                     // Only evict stale stream URL on second stalled attempt
                     YouTubeMusic.invalidateStreamCache(watchKey)
                     com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.invalidate(watchKey)
-                    val targetSong = servicePlaylist.find { it.videoId == watchKey || it.id.toString() == watchKey }
+                    val targetSong = servicePlaylist.findQueueSong(watchKey)
                         ?: this@AudioPlaybackService.currentSong
                         ?: viewModel?.currentSong?.value
                     targetSong?.let { queuePreloader.invalidate(it.id) }
@@ -1000,7 +1018,6 @@ class AudioPlaybackService : MediaSessionService() {
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
             serviceShuffleEnabled = shuffleModeEnabled
-            nextPredictedShuffleIndex = -1
             viewModel?.let { vm ->
                 if (vm.isShuffleEnabled.value != shuffleModeEnabled) {
                     vm.setShuffleEnabled(shuffleModeEnabled)
@@ -1238,8 +1255,8 @@ class AudioPlaybackService : MediaSessionService() {
                         setResolvedStreamProvider(fallbackProvider)
 
                         // Crucial: Invalidate QueuePreloader so it doesn't return the stale 403/404 URI!
-                        val targetSong = servicePlaylist.find { it.videoId == videoId || it.id.toString() == videoId }
-                                         ?: viewModel?.songList?.value?.find { it.videoId == videoId || it.id.toString() == videoId }
+                        val targetSong = servicePlaylist.findQueueSong(videoId)
+                                         ?: viewModel?.songList?.value?.findQueueSong(videoId)
                                          ?: this@AudioPlaybackService.currentSong
                                          ?: viewModel?.currentSong?.value
                         targetSong?.let { queuePreloader.invalidate(it.id) }
@@ -1363,22 +1380,16 @@ class AudioPlaybackService : MediaSessionService() {
                 val transitionedMediaId = mediaItem?.mediaId
                 val songs = if (servicePlaylist.isNotEmpty()) servicePlaylist else (viewModel?.songList?.value ?: emptyList())
                 
-                // Find exact match by mediaId (stable song identifier)
-                val matchedIdx = if (!transitionedMediaId.isNullOrEmpty()) {
-                    songs.indexOfFirst { it.id.toString() == transitionedMediaId }
-                } else {
-                    -1
-                }
-                
-                val nextIdx = if (matchedIdx >= 0) matchedIdx else peekNextSongIndex()
+                // A repeated recording can have several entries with the same media ID.
+                val expected = peekNextSongIndex()
+                val matchedIdx = songs.indexOfTransition(transitionedMediaId, expected)
+                val nextIdx = if (matchedIdx >= 0) matchedIdx else expected
                 if (nextIdx >= 0 && nextIdx < songs.size) {
                     serviceCurrentIndex = nextIdx
-                    nextPredictedShuffleIndex = -1
                     val song = songs[nextIdx]
                     this@AudioPlaybackService.currentSong = song
                     currentSongName = song.title
                     currentArtist = song.artist
-                    song.id.let { servicePlayedShuffledIds.add(it) }
 
                     // Resync source URIs to prevent onPlayerError / watchdog from retrying previous song!
                     val activeUri = mediaItem?.localConfiguration?.uri ?: song.contentUri
@@ -1450,7 +1461,7 @@ class AudioPlaybackService : MediaSessionService() {
                 null
             } else {
                 val songs = if (servicePlaylist.isNotEmpty()) servicePlaylist else (viewModel?.songList?.value ?: emptyList())
-                val targetSong = songs.find { it.videoId == videoId || it.id.toString() == videoId }
+                val targetSong = songs.findQueueSong(videoId)
                 val localUri = targetSong?.let { SongDownloader.getDownloadedSongUri(this@AudioPlaybackService, it) }
                 if (localUri != null) {
                     queuePreloader.putResolvedUriByVideoId(videoId, localUri)
@@ -2368,7 +2379,7 @@ class AudioPlaybackService : MediaSessionService() {
         val isDacConnected = com.codetrio.spatialflow.service.dac.UsbDacManager.isDacConnected.value
         if (isDacConnected) {
             val dacDevice = com.codetrio.spatialflow.service.dac.UsbDacManager.activeDacDevice
-            if (dacDevice != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+            if (dacDevice != null) {
                 return dacDevice.encodings.contains(android.media.AudioFormat.ENCODING_PCM_FLOAT)
             }
             return true
@@ -2379,17 +2390,15 @@ class AudioPlaybackService : MediaSessionService() {
         }
 
         val audioManager = getSystemService(AUDIO_SERVICE) as? android.media.AudioManager ?: return false
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-            val devices = audioManager.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)
-            val externalRoute = devices.firstOrNull { dev ->
-                dev.type == android.media.AudioDeviceInfo.TYPE_USB_DEVICE ||
-                dev.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET ||
-                dev.type == android.media.AudioDeviceInfo.TYPE_LINE_DIGITAL ||
-                dev.type == android.media.AudioDeviceInfo.TYPE_HDMI
-            }
-            if (externalRoute != null) {
-                return externalRoute.encodings.contains(android.media.AudioFormat.ENCODING_PCM_FLOAT)
-            }
+        val devices = audioManager.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)
+        val externalRoute = devices.firstOrNull { dev ->
+            dev.type == android.media.AudioDeviceInfo.TYPE_USB_DEVICE ||
+            dev.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET ||
+            dev.type == android.media.AudioDeviceInfo.TYPE_LINE_DIGITAL ||
+            dev.type == android.media.AudioDeviceInfo.TYPE_HDMI
+        }
+        if (externalRoute != null) {
+            return externalRoute.encodings.contains(android.media.AudioFormat.ENCODING_PCM_FLOAT)
         }
         return false
     }
@@ -3273,7 +3282,7 @@ class AudioPlaybackService : MediaSessionService() {
         if (playerInitialized) {
             activeMediaPlayer.shuffleModeEnabled = serviceShuffleEnabled
         }
-        vm.setShuffleEnabled(serviceShuffleEnabled)
+        vm.syncShuffleFromService(serviceShuffleEnabled, originalServicePlaylist)
         vm.setRepeatMode(serviceRepeatMode)
         
         // Single observation tree (Directives #3 & #6)
@@ -3314,7 +3323,6 @@ class AudioPlaybackService : MediaSessionService() {
                             rPlayer.shuffleModeEnabled = enabled
                         }
                     }
-                    nextPredictedShuffleIndex = -1
                     updateMediaSessionCustomLayout()
                 }
             }
@@ -3380,8 +3388,8 @@ class AudioPlaybackService : MediaSessionService() {
             }
 
             // Check if pre-resolved stream or local downloaded file exists
-            val targetSong = servicePlaylist.find { it.videoId == videoId || it.id.toString() == videoId }
-                             ?: viewModel?.songList?.value?.find { it.videoId == videoId || it.id.toString() == videoId }
+            val targetSong = servicePlaylist.findQueueSong(videoId)
+                             ?: viewModel?.songList?.value?.findQueueSong(videoId)
                              ?: this@AudioPlaybackService.currentSong
                              ?: viewModel?.currentSong?.value
             Log.i(TAG, "[PLAYBACK_STEP] resolveAndLoad start videoId=$videoId title=\"${targetSong?.title}\" seekMs=$pendingSeekPos autoPlay=$shouldAutoPlay")
@@ -3760,6 +3768,11 @@ class AudioPlaybackService : MediaSessionService() {
             retryCurrentPlayback()
             return
         }
+        if (stoppedDuringResolution) {
+            // The decoder still has the outgoing item. Resolve the selected source again.
+            originalSourceUri?.let { loadAndPlay(it, pendingSeekPos.coerceAtLeast(0L)) }
+            return
+        }
         if (isCastSessionActive) {
             remoteCastPlayer?.let { rPlayer ->
                 if (rPlayer.currentMediaItem == null) {
@@ -3904,9 +3917,15 @@ class AudioPlaybackService : MediaSessionService() {
 
     fun stop() {
         val selectionWasLoaded = canPersistPlaybackPosition()
+        val selectionNeedsResolution = isResolvingSelection || stoppedDuringResolution
+        val selectedPosition = pendingSeekPos
         cancelPendingSkips()
         cancelInFlightLoads()
         if (selectionWasLoaded) loadedGeneration = loadGeneration
+        if (selectionNeedsResolution) {
+            stoppedDuringResolution = true
+            pendingSeekPos = selectedPosition
+        }
         shouldAutoPlay = false
         transportTransitions.cancel()
         if (isCastSessionActive) {
@@ -3925,8 +3944,9 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     fun seekTo(position: Int) {
-        if (isResolvingSelection) {
+        if (isResolvingSelection || stoppedDuringResolution) {
             pendingSeekPos = position.toLong().coerceAtLeast(0L)
+            PlaybackStateManager.savePosition(applicationContext, pendingSeekPos)
             return
         }
         seekGeneration++
@@ -3979,12 +3999,10 @@ class AudioPlaybackService : MediaSessionService() {
         }
         servicePlaylist = songs
         serviceCurrentIndex = index
-        nextPredictedShuffleIndex = -1
         val song = songs[index]
         currentSong = song
         currentSongName = song.title
         currentArtist = song.artist
-        song.id.let { servicePlayedShuffledIds.add(it) }
 
         if (song.thumbnailUrl != null) {
             setSongMetadataByUrl(song.title, song.thumbnailUrl, song.id.toString(), song.artist)
@@ -5185,7 +5203,7 @@ class AudioPlaybackService : MediaSessionService() {
             val targetSong = songs.getOrNull(index) ?: return null
             val uri = queuePreloader.getResolvedUri(targetSong.id)
                 ?: SongDownloader.getDownloadedSongUri(this@AudioPlaybackService, targetSong)
-                ?: targetSong.path?.let { Uri.parse(it) }
+                ?: targetSong.path?.let { it.toUri() }
                 ?: if (!targetSong.videoId.isNullOrEmpty()) "innertube://${targetSong.videoId}".toUri() else targetSong.contentUri
             return buildMediaItem(uri, targetSong.title, targetSong.artist, targetSong.id.toString(), targetSong.getAlbumArtUri())
         }
@@ -5256,7 +5274,7 @@ class AudioPlaybackService : MediaSessionService() {
                             val bmp: android.graphics.Bitmap? = when (drawable) {
                                 is android.graphics.drawable.BitmapDrawable -> drawable.bitmap
                                 is android.graphics.drawable.Drawable -> {
-                                    val b = android.graphics.Bitmap.createBitmap(80, 80, android.graphics.Bitmap.Config.ARGB_8888)
+                                    val b = createBitmap(80, 80)
                                     val c = android.graphics.Canvas(b)
                                     drawable.setBounds(0, 0, 80, 80)
                                     drawable.draw(c)
@@ -5391,7 +5409,7 @@ class AudioPlaybackService : MediaSessionService() {
 
         override suspend fun lyrics(item: MediaItem): String? = withContext(Dispatchers.IO) {
             val songs = if (servicePlaylist.isNotEmpty()) servicePlaylist else (viewModel?.songList?.value ?: emptyList())
-            val targetSong = songs.find { it.id.toString() == item.mediaId || it.videoId == item.mediaId }
+            val targetSong = songs.findQueueSong(item.mediaId)
                 ?: (if (item.mediaId == currentSong?.id?.toString() || item.mediaId == currentSong?.videoId) currentSong else null)
                 ?: return@withContext null
 
@@ -5465,7 +5483,7 @@ class AudioPlaybackService : MediaSessionService() {
 
         override fun onStartLatencyLearned(ms: Double) {
             val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-            prefs.edit().putFloat("crossmix_start_latency", ms.toFloat()).apply()
+            prefs.edit { putFloat("crossmix_start_latency", ms.toFloat()) }
         }
     }
 
@@ -5531,12 +5549,10 @@ class AudioPlaybackService : MediaSessionService() {
                 val finalIdx = if (nextIdx >= 0) nextIdx else peekNextSongIndex()
                 if (finalIdx in songs.indices) {
                     serviceCurrentIndex = finalIdx
-                    nextPredictedShuffleIndex = -1
                     val song = songs[finalIdx]
                     this@AudioPlaybackService.currentSong = song
                     currentSongName = song.title
                     currentArtist = song.artist
-                    song.id.let { servicePlayedShuffledIds.add(it) }
 
                     originalSourceUri = song.contentUri
                     currentSourceUri = song.contentUri

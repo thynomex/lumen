@@ -65,7 +65,7 @@ internal class PlaybackStateStorage(
         onError = onError, debounceMs = debounceMs
     )
 
-    fun save(song: SongItem?, positionMs: Long, queue: List<SongItem>?, index: Int) {
+    fun save(song: SongItem?, positionMs: Long, queue: List<SongItem>?, index: Int, immediate: Boolean = false) {
         savePosition(positionMs)
         val next = Snapshot(song, queue?.toList() ?: emptyList(), index)
         val previous: Snapshot?
@@ -77,7 +77,7 @@ internal class PlaybackStateStorage(
             if (needsFullWrite) pendingQueueWrite = true
         }
         if (needsFullWrite) {
-            snapshots.save(next)
+            snapshots.save(next, immediate)
         } else {
             val prev = previous!!
             val indexChanged = prev.index != next.index

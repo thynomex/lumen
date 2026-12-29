@@ -73,4 +73,20 @@
         and navigation.</string>
     <string name="widget_large_desc">Music Dashboard - 4x4 immersive dashboard with discovery grid
         and full controls.</string>
+    <string name="source_pool_personal_token">Personal gateway token</string>
+    <string name="source_pool_token_required">A personal token is required to load accounts from this gateway.</string>
+    <string name="source_pool_add_token">Add token</string>
+    <string name="source_pool_manage_token">Manage token</string>
+    <string name="source_pool_token_endpoint">This token will only be sent to %1$s.</string>
+    <string name="source_pool_token_label">Personal token</string>
+    <string name="source_pool_token_invalid">Use a token without spaces or non-ASCII characters.</string>
+    <string name="source_pool_token_save">Save</string>
+    <string name="source_pool_token_remove">Remove token</string>
+    <string name="source_pool_token_updating">Updating gateway access…</string>
+    <string name="source_pool_token_saved">A personal token is saved for this gateway.</string>
+    <string name="source_pool_token_removed">The personal token was removed.</string>
+    <string name="source_pool_token_saved_disabled">Token saved. Enable Source Pool to refresh accounts.</string>
+    <string name="source_pool_token_connected">Token saved and accounts refreshed.</string>
+    <string name="source_pool_token_saved_unavailable">Token saved. No accounts could be loaded. Check the token and your connection.</string>
+    <string name="source_pool_token_store_error">Could not update the saved token. Try again.</string>
 </resources>

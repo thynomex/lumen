@@ -5,6 +5,7 @@
 
 package com.codetrio.spatialflow.ui.player
 
+import androidx.compose.runtime.mutableIntStateOf
 import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -124,7 +125,7 @@ fun CastBottomSheet(
 
     val isPlayingVm by (viewModel?.isPlaying?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(false) })
     val isShuffleEnabled by (viewModel?.isShuffleEnabled?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(false) })
-    val repeatMode by (viewModel?.repeatMode?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(PlayerSharedViewModel.REPEAT_OFF) })
+    val repeatMode by (viewModel?.repeatMode?.collectAsStateWithLifecycle() ?: remember { mutableIntStateOf(PlayerSharedViewModel.REPEAT_OFF) })
 
     // Run active MediaRouter discovery only while this sheet is visible
     DisposableEffect(context) {

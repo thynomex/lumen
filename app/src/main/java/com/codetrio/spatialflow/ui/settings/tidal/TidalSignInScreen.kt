@@ -2,6 +2,8 @@
 
 package com.codetrio.spatialflow.ui.settings.tidal
 
+import androidx.core.net.toUri
+import androidx.core.graphics.toColorInt
 import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import android.annotation.SuppressLint
 import android.content.ClipboardManager
@@ -265,7 +267,7 @@ fun TidalSignInScreen(
                                         android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                                         android.view.ViewGroup.LayoutParams.MATCH_PARENT
                                     )
-                                    setBackgroundColor(android.graphics.Color.parseColor("#000000"))
+                                    setBackgroundColor("#000000".toColorInt())
 
                                     settings.javaScriptEnabled = true
                                     settings.domStorageEnabled = true
@@ -326,7 +328,7 @@ fun TidalSignInScreen(
                                         ): Boolean {
                                             val url = request?.url?.toString().orEmpty()
                                             if (url.startsWith("https://tidal.com/android/login/auth") || url.startsWith("tidal://login/auth")) {
-                                                val uri = Uri.parse(url)
+                                                val uri = url.toUri()
                                                 val code = uri.getQueryParameter("code")
                                                 if (!code.isNullOrBlank()) {
                                                     handleCodeExchange(code)
@@ -349,7 +351,7 @@ fun TidalSignInScreen(
                                             super.onPageFinished(view, url)
                                             val current = url.orEmpty()
                                             if (current.startsWith("https://tidal.com/android/login/auth") || current.startsWith("tidal://login/auth")) {
-                                                val uri = Uri.parse(current)
+                                                val uri = current.toUri()
                                                 val code = uri.getQueryParameter("code")
                                                 if (!code.isNullOrBlank()) {
                                                     handleCodeExchange(code)

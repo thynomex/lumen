@@ -45,9 +45,8 @@ object SourcePoolSecurityHandshake {
     }
 
     fun buildHandshakeHeaders(context: Context): Map<String, String> {
-        val gatewayUrl = BuildConfig.COMMUNITY_GATEWAY_URL
-        val salt = BuildConfig.APP_HANDSHAKE_SALT
-        if (gatewayUrl.isBlank() || salt.isBlank()) {
+        val salt = BuildConfig.APP_HANDSHAKE_SALT.trim()
+        if (salt.isBlank()) {
             return emptyMap()
         }
 

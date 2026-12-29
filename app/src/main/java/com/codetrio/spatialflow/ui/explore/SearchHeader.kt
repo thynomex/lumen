@@ -54,6 +54,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -143,11 +145,11 @@ private val HomeTopFadeMask = Brush.verticalGradient(
  */
 @Composable
 fun HomeTopFadeBlur(
+    modifier: Modifier = Modifier,
     glassState: ExploreGlassState? = null,
     pageColor: Color,
     barHeight: Dp,
     intensityProvider: () -> Float,
-    modifier: Modifier = Modifier,
     layerBackdrop: LayerBackdrop? = null,
     isBlurActive: Boolean = true,
     scrollInvalidator: () -> Int = { 0 },
@@ -498,10 +500,15 @@ fun SearchResultsFilterHeader(
 
         Spacer(modifier = Modifier.height(8.dp))
 
+        val filterScroll = rememberScrollState()
+        val selectedChip = remember { BringIntoViewRequester() }
+        LaunchedEffect(currentFilter, filterScroll.viewportSize) {
+            if (filterScroll.viewportSize > 0) selectedChip.bringIntoView()
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
+                .horizontalScroll(filterScroll)
                 .padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -510,6 +517,7 @@ fun SearchResultsFilterHeader(
                 FilterChip(
                     selected = selected,
                     onClick = { onFilterClick(filter) },
+                    modifier = if (selected) Modifier.bringIntoViewRequester(selectedChip) else Modifier,
                     label = { Text(label, fontWeight = FontWeight.SemiBold) },
                     shape = RoundedCornerShape(8.dp),
                     border = null,

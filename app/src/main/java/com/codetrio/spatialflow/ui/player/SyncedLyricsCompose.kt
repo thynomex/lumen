@@ -39,6 +39,7 @@ internal fun SyncedLyricsCompose(
     currentPositionProvider: () -> Int,
     contentColor: Color,
     dynamicAccentColor: Color,
+    modifier: Modifier = Modifier,
     currentSong: SongItem? = null,
     selectedProvider: String? = null,
     providerResults: Map<String, LyricsResult> = emptyMap(),
@@ -46,7 +47,6 @@ internal fun SyncedLyricsCompose(
     playbackSpeedProvider: () -> Float = { 1.0f },
     onLineLongClick: ((LyricLine) -> Unit)? = null,
     onShareLine: ((LyricLine, ShareFlightSource?) -> Unit)? = null,
-    modifier: Modifier = Modifier
 ) {
     val currentView = LocalView.current
     DisposableEffect(currentView) {

@@ -75,11 +75,11 @@ private val SubtitleLyricsStyle = TextStyle(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BetterLyricsVideoSubtitles(
+    modifier: Modifier = Modifier,
     lyrics: List<LyricLine>? = null,
     plainLyrics: String? = null,
     currentPositionProvider: () -> Int,
     isPlaying: Boolean,
-    modifier: Modifier = Modifier
 ) {
     // ── High-precision Sub-frame Monotonic Clock ──
     var interpolatedPositionMs by remember { mutableFloatStateOf(currentPositionProvider().toFloat()) }

@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.data.sourcepool.extensions
 
+import androidx.core.net.toUri
 import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
@@ -90,7 +91,7 @@ object SpatialAddonEngine {
                 if (response.isSuccessful) {
                     val body = response.body.string()
                     val json = JSONObject(body)
-                    val id = json.optString("id", Uri.parse(cleanUrl).host ?: cleanUrl)
+                    val id = json.optString("id", cleanUrl.toUri().host ?: cleanUrl)
                     val name = json.optString("name").ifBlank { id }
                     val version = json.optString("version", "1.0")
 
@@ -146,7 +147,7 @@ object SpatialAddonEngine {
             httpClient.newCall(probeReq).execute().use { response ->
                 val latencyMs = (SystemClock.elapsedRealtimeNanos() - startProbe) / 1_000_000L
                 if (response.code in 200..299 || response.code == 404) {
-                    val host = Uri.parse(cleanUrl).host ?: cleanUrl
+                    val host = cleanUrl.toUri().host ?: cleanUrl
                     val desc = SpatialAddonDescriptor(
                         id = host,
                         name = host,

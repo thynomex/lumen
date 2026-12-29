@@ -25,8 +25,8 @@ fun RecapStoryStage(
     data: ListeningRecapData,
     palette: RecapPalette,
     timeMs: () -> Long,
+    modifier: Modifier = Modifier,
     isExporting: Boolean = false,
-    modifier: Modifier = Modifier
 ) {
     // Only recomposes when the active scene or transition-active flag actually flips (<= 25× in 46s!)
     val activeBoundary by remember(timeMs) {
@@ -117,9 +117,9 @@ private fun RenderRecapScene(
     palette: RecapPalette,
     timeMs: () -> Long,
     isExporting: Boolean,
+    modifier: Modifier = Modifier,
     showTitleGradient: Boolean = true,
     fadeTitleCardOnExit: Boolean = false,
-    modifier: Modifier = Modifier
 ) {
     when (scene) {
         RecapScene.TumbleIntro -> TumbleIntroScene(data, palette, timeMs, modifier)
@@ -133,7 +133,7 @@ private fun RenderRecapScene(
             modifier = modifier
         )
         RecapScene.AlbumWall -> AlbumWallScene(data, palette, timeMs, modifier)
-        RecapScene.StatementRipple -> StatementRippleScene(data, palette, timeMs, isExporting, modifier)
+        RecapScene.StatementRipple -> StatementRippleScene(data, palette, timeMs, modifier = modifier, isExporting = isExporting)
         RecapScene.SupportingStat -> SupportingStatScene(data, palette, timeMs, modifier)
         RecapScene.TopTrackCards -> TopTrackCardsScene(data, palette, timeMs, modifier)
         RecapScene.OutlineFramePip -> OutlineFramePipScene(data, palette, timeMs, modifier)

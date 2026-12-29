@@ -1,5 +1,7 @@
 package com.codetrio.spatialflow.util
 
+import androidx.core.net.toUri
+import androidx.core.graphics.createBitmap
 import android.app.ActivityManager
 import android.content.ContentValues
 import android.content.Context
@@ -1084,7 +1086,7 @@ object LyricsVideoExporter {
         SongDownloader.getDownloadedSongUri(context, song)?.let { return@withContext it }
 
         // 2. Direct local file/content URI when valid
-        val pathUri = song.path?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+        val pathUri = song.path?.takeIf { it.isNotBlank() }?.let { it.toUri() }
         if (pathUri != null && (pathUri.scheme == "file" || pathUri.scheme == "content" || pathUri.scheme == "android.resource")) {
             return@withContext pathUri
         }
@@ -1110,7 +1112,7 @@ object LyricsVideoExporter {
             }.getOrNull()
             val url = (res as? com.codetrio.spatialflow.domain.error.Result.Success<*>)?.data as? String
             if (!url.isNullOrBlank()) {
-                return@withContext Uri.parse(url)
+                return@withContext url.toUri()
             }
             if (forceRefresh) return@withContext null
         }
@@ -1146,7 +1148,7 @@ object LyricsVideoExporter {
     private fun carrierImage(context: Context): File {
         val file = File(exportDir(context), "carrier.png")
         if (!file.exists()) {
-            val black = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply { eraseColor(AndroidColor.BLACK) }
+            val black = createBitmap(16, 16).apply { eraseColor(AndroidColor.BLACK) }
             file.outputStream().use { black.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
         return file

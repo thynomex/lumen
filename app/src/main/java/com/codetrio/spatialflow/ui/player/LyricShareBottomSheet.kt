@@ -2,6 +2,8 @@
 
 package com.codetrio.spatialflow.ui.player
 
+import androidx.core.graphics.drawable.toDrawable
+import androidx.core.content.edit
 import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import androidx.compose.material3.IconButtonDefaults
 import android.content.ClipData
@@ -310,7 +312,7 @@ fun LyricShareBottomSheet(
                 res.onSuccess { item ->
                     customFontsRefresh++
                     val newKey = "custom_${item.id}"
-                    sharePrefs.edit().putString("share_lyrics_font_key", newKey).apply()
+                    sharePrefs.edit { putString("share_lyrics_font_key", newKey) }
                     shareOptions = shareOptions.copy(fontKey = newKey)
                     SnackbarController.showMessage("Imported font: ${item.displayName}")
                 }.onFailure { err ->
@@ -1147,27 +1149,27 @@ fun LyricShareBottomSheet(
                                                             )
                                                         },
                                                         onBrightnessFinished = {
-                                                            sharePrefs.edit()
-                                                                .putFloat("share_lyrics_video_brightness", shareOptions.videoBrightness)
-                                                                .apply()
+                                                            sharePrefs.edit {
+                                                                putFloat("share_lyrics_video_brightness", shareOptions.videoBrightness)
+                                                            }
                                                         },
                                                         onResetBrightness = {
                                                             val def = ShareVideoBackgroundPolicy.DEFAULT_VIDEO_BRIGHTNESS
                                                             shareOptions = shareOptions.copy(videoBrightness = def)
-                                                            sharePrefs.edit().putFloat("share_lyrics_video_brightness", def).apply()
+                                                            sharePrefs.edit { putFloat("share_lyrics_video_brightness", def) }
                                                         },
                                                         onBlurChange = { v ->
                                                             shareOptions = shareOptions.copy(videoBlur = v.coerceIn(0f, 1f))
                                                         },
                                                         onBlurFinished = {
-                                                            sharePrefs.edit()
-                                                                .putFloat("share_lyrics_video_blur", shareOptions.videoBlur)
-                                                                .apply()
+                                                            sharePrefs.edit {
+                                                                putFloat("share_lyrics_video_blur", shareOptions.videoBlur)
+                                                            }
                                                         },
                                                         onResetBlur = {
                                                             val def = ShareVideoBackgroundPolicy.DEFAULT_VIDEO_BLUR
                                                             shareOptions = shareOptions.copy(videoBlur = def)
-                                                            sharePrefs.edit().putFloat("share_lyrics_video_blur", def).apply()
+                                                            sharePrefs.edit { putFloat("share_lyrics_video_blur", def) }
                                                         }
                                                     )
 
@@ -1178,7 +1180,7 @@ fun LyricShareBottomSheet(
                                                         showArtwork = shareOptions.showArtwork,
                                                         onSelectFont = { key ->
                                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                            sharePrefs.edit().putString("share_lyrics_font_key", key).apply()
+                                                            sharePrefs.edit { putString("share_lyrics_font_key", key) }
                                                             shareOptions = shareOptions.copy(fontKey = key)
                                                         },
                                                         onImportFont = {
@@ -2108,7 +2110,7 @@ private fun EdgeToEdgeDialogWindow() {
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             setDimAmount(0f)
             clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+            setBackgroundDrawable(android.graphics.Color.TRANSPARENT.toDrawable())
             setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
             @Suppress("DEPRECATION")
             clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION)

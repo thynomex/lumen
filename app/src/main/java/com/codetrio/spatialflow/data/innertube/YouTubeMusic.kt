@@ -305,10 +305,44 @@ object YouTubeMusic {
                     var resolvedArtist = artist?.takeIf { it.isNotBlank() }
                     var resolvedDurationSeconds: Long? = durationMs?.takeIf { it > 0 }?.let { it / 1000L }
 
-                    if (resolvedTitle == null && videoId.isNotBlank()) {
-                        kotlinx.coroutines.withTimeoutOrNull(2500L) {
-                            runCatching {
-                                val details = innerTube.player(YouTubeClient.WEB_REMIX, videoId).body<PlayerResponse>().videoDetails
+                    val resStartMs = System.currentTimeMillis()
+                    lastStreamErrors.remove(videoId)
+                    com.codetrio.spatialflow.util.ConsoleLogger.stream("Resolving stream for $videoId (title=${resolvedTitle ?: "unknown"}, isRetry=$isRetry)...")
+                    Log.i(TAG, "[PLAYBACK_STEP] YouTubeMusic.getStreamUrl start videoId=$videoId preferOpus=$preferOpus forceHQ=$forceHighQuality isRetry=$isRetry")
+
+                    val ctx = InnerTubeBase.getAppContext()
+                        ?: runCatching { com.codetrio.spatialflow.SpatialFlowApplication.instance }.getOrNull()
+                    // Only lossless matching uses the extra player metadata. Keep both
+                    // preparations inside this request so cancellation stops both.
+                    val tryLossless = !isRetry && !isDataSaver &&
+                        (ctx == null || com.codetrio.spatialflow.util.QualityModeSelector.isLosslessStreamingEnabled(ctx))
+                    if (tryLossless) {
+                        coroutineScope {
+                            if (!com.codetrio.spatialflow.data.sourcepool.SourcePoolAccountManager.hasAccounts() &&
+                                com.codetrio.spatialflow.data.sourcepool.SourcePoolAccountManager.canAttemptRefresh()
+                            ) {
+                                launch {
+                                    kotlinx.coroutines.withTimeoutOrNull(1500L) {
+                                        try {
+                                            com.codetrio.spatialflow.data.sourcepool.SourcePoolAccountManager.refreshIfNeeded(ctx)
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            Log.w(TAG, "Pool refresh unavailable", e)
+                                        }
+                                    }
+                                }
+                            }
+                            if (resolvedTitle == null && videoId.isNotBlank()) {
+                                val details = kotlinx.coroutines.withTimeoutOrNull(2500L) {
+                                    try {
+                                        innerTube.player(YouTubeClient.WEB_REMIX, videoId).body<PlayerResponse>().videoDetails
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        null
+                                    }
+                                }
                                 if (details != null) {
                                     resolvedTitle = details.title
                                     resolvedArtist = details.author
@@ -319,26 +353,8 @@ object YouTubeMusic {
                             }
                         }
                     }
-
-                    val resStartMs = System.currentTimeMillis()
-                    lastStreamErrors.remove(videoId)
-                    com.codetrio.spatialflow.util.ConsoleLogger.stream("Resolving stream for $videoId (title=\"${resolvedTitle ?: "unknown"}\", isRetry=$isRetry)...")
-                    Log.i(TAG, "[PLAYBACK_STEP] YouTubeMusic.getStreamUrl start videoId=$videoId preferOpus=$preferOpus forceHQ=$forceHighQuality isRetry=$isRetry")
-
-                    val ctx = InnerTubeBase.getAppContext()
-                        ?: runCatching { com.codetrio.spatialflow.SpatialFlowApplication.instance }.getOrNull()
-                    if (!isRetry && !isDataSaver &&
-                        !com.codetrio.spatialflow.data.sourcepool.SourcePoolAccountManager.hasAccounts() &&
-                        com.codetrio.spatialflow.data.sourcepool.SourcePoolAccountManager.canAttemptRefresh()
-                    ) {
-                        kotlinx.coroutines.withTimeoutOrNull(1500L) {
-                            runCatching {
-                                com.codetrio.spatialflow.data.sourcepool.SourcePoolAccountManager.refreshIfNeeded(ctx)
-                            }
-                        }
-                    }
-                    val isPoolHealthy = com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.isLosslessPoolHealthy(ctx)
-                    val losslessEnabled = !isRetry && !isDataSaver && isPoolHealthy && (ctx == null || com.codetrio.spatialflow.util.QualityModeSelector.isLosslessStreamingEnabled(ctx))
+                    val losslessEnabled = tryLossless &&
+                        com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.isLosslessPoolHealthy(ctx)
 
                     if (losslessEnabled && (!resolvedTitle.isNullOrBlank() || videoId.isNotBlank())) {
                         val losslessStartMs = System.currentTimeMillis()

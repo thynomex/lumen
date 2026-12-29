@@ -5,6 +5,8 @@
 
 package com.codetrio.spatialflow.ui.player.video
 
+import androidx.core.graphics.drawable.toDrawable
+import androidx.compose.runtime.mutableIntStateOf
 import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import androidx.compose.material3.IconButtonDefaults
 import android.app.Activity
@@ -176,9 +178,9 @@ fun SpatialVideoPlayer(
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     onTogglePlay: () -> Unit,
+    modifier: Modifier = Modifier,
     backdrop: Backdrop? = null,
     hazeState: HazeState? = null,
-    modifier: Modifier = Modifier,
     artworkDisplayStyle: String = "canvas_only",
     playerTheme: String = "fluid",
     lyrics: List<LyricLine>? = null,
@@ -238,7 +240,7 @@ fun SpatialVideoPlayer(
 
     // Fullscreen Cinema mode
     var isFullscreen by remember { mutableStateOf(false) }
-    var resizeModeIndex by remember { mutableStateOf(0) } // 0: Fit, 1: Crop/Zoom, 2: Fill
+    var resizeModeIndex by remember { mutableIntStateOf(0) } // 0: Fit, 1: Crop/Zoom, 2: Fill
     val contentScale = when (resizeModeIndex) {
         1 -> ContentScale.Crop
         2 -> ContentScale.FillBounds

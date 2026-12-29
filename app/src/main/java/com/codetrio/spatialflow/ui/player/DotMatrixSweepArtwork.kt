@@ -1,5 +1,7 @@
 package com.codetrio.spatialflow.ui.player
 
+import androidx.core.graphics.scale
+import androidx.core.graphics.createBitmap
 import android.content.Context
 import android.graphics.Bitmap
 import android.util.LruCache
@@ -81,11 +83,11 @@ object DotMatrixPixelExtractor {
                         val src = drawable.bitmap
                         if (src != null && !src.isRecycled) {
                             if (src.width == size && src.height == size) src
-                            else Bitmap.createScaledBitmap(src, size, size, true)
+                            else src.scale(size, size)
                         } else null
                     }
                     is android.graphics.drawable.Drawable -> {
-                        val b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                        val b = createBitmap(size, size)
                         val c = android.graphics.Canvas(b)
                         drawable.setBounds(0, 0, size, size)
                         drawable.draw(c)

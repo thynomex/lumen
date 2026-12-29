@@ -686,22 +686,12 @@ class PlayerSharedViewModel @Inject constructor(
     }
 
     fun addSongToLocalPlaylist(playlistId: Long, song: SongItem) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val count = playlistDao.getSongCountForPlaylistSync(playlistId)
-            val entity = song.toPlaylistSongEntity(playlistId, count)
-            playlistDao.insertPlaylistSong(entity)
-        }
+        addSongsToLocalPlaylist(playlistId, listOf(song))
     }
 
     fun addSongsToLocalPlaylist(playlistId: Long, songs: List<SongItem>) {
         viewModelScope.launch(Dispatchers.IO) {
-            var count = playlistDao.getSongCountForPlaylistSync(playlistId)
-            val entities = songs.map { song ->
-                val entity = song.toPlaylistSongEntity(playlistId, count)
-                count++
-                entity
-            }
-            playlistDao.insertPlaylistSongs(entities)
+            playlistDao.appendPlaylistSongs(songs.map { it.toPlaylistSongEntity(playlistId) })
         }
     }
 
@@ -917,7 +907,9 @@ class PlayerSharedViewModel @Inject constructor(
                 val activePlayer = value.activeMediaPlayer
                 val serviceSong = value.currentSong
                 if (serviceSong != null) {
-                    val activeIdx = findSongIndexById(serviceSong.id)
+                    val activeIdx = value.serviceCurrentIndex.takeIf {
+                        _songList.value.getOrNull(it)?.id == serviceSong.id
+                    } ?: findSongIndexById(serviceSong.id)
                     if (activeIdx >= 0) {
                         _currentSongIndex.value = activeIdx
                     }
@@ -990,6 +982,7 @@ class PlayerSharedViewModel @Inject constructor(
         _isProcessing.value = oldVm._isProcessing.value
         _playbackError.value = oldVm._playbackError.value
         _isShuffleEnabled.value = oldVm._isShuffleEnabled.value
+        originalUnshuffledList = oldVm.originalUnshuffledList
         _repeatMode.value = oldVm._repeatMode.value
         _isPlayerExpanded.value = oldVm._isPlayerExpanded.value
         _sleepTimerEndTime.value = oldVm._sleepTimerEndTime.value
@@ -1216,8 +1209,8 @@ class PlayerSharedViewModel @Inject constructor(
     val isPitchMatched: StateFlow<Boolean> = _isPitchMatched.asStateFlow()
 
     init {
-        viewModelScope.launch(Dispatchers.IO) {
-            val loaded = EffectsPreferencesRepository.load(appContext)
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) { EffectsPreferencesRepository.load(appContext) }
             if (!userMutatedEffectsBeforeLoad) {
                 _effectsState.value = loaded
                 syncLegacyFlowsFrom(loaded)
@@ -1709,7 +1702,6 @@ class PlayerSharedViewModel @Inject constructor(
     }
 
     init {
-        com.codetrio.spatialflow.ui.player.canvas.CanvasArtworkPlaybackCache.init(appContext)
         initFavorites(appContext)
         loadLastPlaybackState()
         appSettings.registerOnSharedPreferenceChangeListener(appSettingsPrefListener)
@@ -1789,6 +1781,7 @@ class PlayerSharedViewModel @Inject constructor(
                         _canvasArtwork.value = null
                         if (song != null) {
                             val cacheMediaId = song.videoId ?: "local_${song.id}"
+                            com.codetrio.spatialflow.ui.player.canvas.CanvasArtworkPlaybackCache.init(appContext)
                             com.codetrio.spatialflow.ui.player.canvas.resolveCanvasArtworkForPlayback(
                                 mediaId = cacheMediaId,
                                 songTitleRaw = song.title,
@@ -1837,7 +1830,7 @@ class PlayerSharedViewModel @Inject constructor(
                         } else {
                             val isDownloaded = SongDownloader.isSongDownloaded(appContext, song)
                             SongDownloader.downloadProgress.map { progressMap ->
-                                val progress = progressMap[videoId]
+                                val progress = progressMap[videoId]?.percent
                                 if (progress != null) false to progress
                                 else isDownloaded to null
                             }.distinctUntilChanged()
@@ -2068,23 +2061,26 @@ class PlayerSharedViewModel @Inject constructor(
     /**
      * Prime the player with its last persisted memory.
      */
-    fun loadLastPlaybackState() {
-        val currentSvc = audioService
+    private fun loadLastPlaybackState() {
+        val currentSvc = audioService ?: AudioPlaybackService.currentInstance
         if (currentSvc != null && (currentSvc.player.playbackState != androidx.media3.common.Player.STATE_IDLE && currentSvc.player.playbackState != androidx.media3.common.Player.STATE_ENDED)) {
             Log.d(TAG, "AudioService is actively running, skipping stale disk restore.")
             return
         }
 
         viewModelScope.launch(Dispatchers.IO) {
-            val lastSong = PlaybackStateManager.getLastSong(appContext) ?: return@launch
-            val lastQueue = PlaybackStateManager.getLastQueue(appContext)
-            val lastIndex = PlaybackStateManager.getLastIndex(appContext)
+            val saved = PlaybackStateManager.getLastSelection(appContext) ?: return@launch
+            val lastSong = saved.song ?: return@launch
+            val lastQueue = saved.queue
+            val lastIndex = saved.index
             val lastPos = PlaybackStateManager.getLastPosition(appContext)
 
             Log.d(TAG, "Loading persisted playback state: ${lastSong.title} at pos $lastPos")
 
             withContext(Dispatchers.Main) {
-                val activeSvc = audioService
+                // A selection made while the snapshot was loading takes precedence.
+                if (_currentSong.value != null || _songList.value.isNotEmpty()) return@withContext
+                val activeSvc = audioService ?: AudioPlaybackService.currentInstance
                 if (activeSvc != null && (activeSvc.player.playbackState != androidx.media3.common.Player.STATE_IDLE && activeSvc.player.playbackState != androidx.media3.common.Player.STATE_ENDED)) {
                     Log.d(TAG, "AudioService became active during disk read, skipping disk restore.")
                     return@withContext
@@ -2092,7 +2088,7 @@ class PlayerSharedViewModel @Inject constructor(
 
                 if (lastQueue.isNotEmpty()) {
                     val fullIndex = lastIndex.coerceIn(0, lastQueue.lastIndex)
-                    _songList.value = ArrayList(lastQueue)
+                    _songList.value = lastQueue
                     _currentSongIndex.value = fullIndex
                 } else {
                     _songList.value = listOf(lastSong)
@@ -2112,14 +2108,15 @@ class PlayerSharedViewModel @Inject constructor(
         }
     }
 
-    fun savePlaybackState() {
-        val song = _currentSong.value ?: return
+    private fun persistQueueEdit() {
         val queue = _songList.value
-        val idx = _currentSongIndex.value
-        val pos = _currentPosition.value
-
-        // Capture in selection order. PlaybackStateManager serializes on its own writer.
-        PlaybackStateManager.saveState(appContext, song, pos.toLong(), queue, idx)
+        val index = _currentSongIndex.value
+        val song = queue.getOrNull(index) ?: return
+        if (_currentSong.value?.id != song.id) return
+        skipDebouncer.rebasePendingTarget(index)
+        val position = if (skipDebouncer.hasPendingTarget) 0L
+            else audioService?.positionForQueueEdit() ?: _currentPosition.value.toLong()
+        PlaybackStateManager.saveQueueEdit(appContext, song, position, queue, index)
     }
 
     // ========== SERVICE & MANAGERS ==========
@@ -2737,7 +2734,7 @@ class PlayerSharedViewModel @Inject constructor(
                 val prefs = appContext.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
                 val hiddenFolders = (prefs.getString("hidden_folders", "") ?: "").split("||").filter { it.isNotEmpty() }
                 val ignoreShort = prefs.getBoolean("ignore_short_audio", false)
-                val minDurationMs = if (ignoreShort) prefs.getFloat("ignore_short_audio_duration", 30f).toLong() * 1000L else 0L
+                val minDurationMs = if (ignoreShort) ((prefs.all["ignore_short_audio_duration"] as? Number)?.toLong() ?: 30L) * 1000L else 0L
 
                 appContext.contentResolver.query(
                     android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
@@ -2814,8 +2811,10 @@ class PlayerSharedViewModel @Inject constructor(
             Log.d(TAG, "Injected lazy resolver URI for: ${song.title}")
         }
 
+        skipDebouncer.cancel()
         _currentSongIndex.value = index
         _currentSong.value = song
+        _currentPosition.value = 0
         if (song.duration > 0) {
             _duration.value = song.duration.toInt()
         }
@@ -2855,7 +2854,8 @@ class PlayerSharedViewModel @Inject constructor(
             Log.w(TAG, "AudioService not bound yet, song queued for cold-start playback")
         }
         
-        savePlaybackState()
+        // The previous player's clock can still be advancing during stream resolution.
+        PlaybackStateManager.saveState(appContext, song, 0L, songs, index)
         prefetchNextPredictedSongs()
     }
 
@@ -2906,6 +2906,8 @@ class PlayerSharedViewModel @Inject constructor(
     fun dismissPlayer() {
         _currentSong.value = null
         _songList.value = emptyList()
+        originalUnshuffledList = null
+        _currentSongIndex.value = -1
         _isProcessing.value = false
         _playbackError.value = null
         PlaybackStateManager.clear(appContext)
@@ -2949,6 +2951,8 @@ class PlayerSharedViewModel @Inject constructor(
                     _currentSongIndex.value = targetIndex
                     _currentSong.value = song
                     _songUri.value = song.contentUri
+                    _currentPosition.value = 0
+                    PlaybackStateManager.saveState(appContext, song, 0L, songs, targetIndex)
                 }
             },
             onCancelInFlightLoads = {
@@ -3122,6 +3126,15 @@ class PlayerSharedViewModel @Inject constructor(
         val newList = ArrayList(songs)
         val moved = newList.removeAt(fromIndex)
         newList.add(toIndex, moved)
+        originalUnshuffledList = originalUnshuffledList?.toMutableList()?.apply {
+            val from = indexOfEntry(songs, fromIndex)
+            val target = indexOfEntry(songs, toIndex)
+            if (from >= 0 && target >= 0) {
+                removeAt(from)
+                val anchor = if (from < target) target - 1 else target
+                add(if (fromIndex < toIndex) anchor + 1 else anchor, moved)
+            }
+        }
 
         when (val currentIdx = _currentSongIndex.value) {
             fromIndex -> {
@@ -3134,8 +3147,7 @@ class PlayerSharedViewModel @Inject constructor(
                 _currentSongIndex.value = currentIdx + 1
             }
         }
-        _songList.value = newList
-        audioService?.refreshNativeQueue()
+        publishQueueEdit(newList)
     }
 
     fun removeSongAtIndex(index: Int) {
@@ -3145,14 +3157,22 @@ class PlayerSharedViewModel @Inject constructor(
 
         val newList = ArrayList(songs)
         newList.removeAt(index)
+        originalUnshuffledList = originalUnshuffledList?.toMutableList()?.apply {
+            val originalIndex = indexOfEntry(songs, index)
+            if (originalIndex >= 0) removeAt(originalIndex)
+        }
 
         val currentIdx = _currentSongIndex.value
         when {
             songs.size <= 1 -> {
                 _songList.value = emptyList()
+                originalUnshuffledList = null
+                audioService?.setServicePlaylist(emptyList())
                 _currentSongIndex.value = -1
                 _currentSong.value = null
+                skipDebouncer.cancel()
                 audioService?.stop()
+                PlaybackStateManager.clear(appContext)
                 return
             }
             index == currentIdx -> {
@@ -3165,8 +3185,7 @@ class PlayerSharedViewModel @Inject constructor(
                 _currentSongIndex.value = currentIdx - 1
             }
         }
-        _songList.value = newList
-        audioService?.refreshNativeQueue()
+        publishQueueEdit(newList)
     }
 
     /** Removes all songs scheduled AFTER the currently playing song, keeping history intact. */
@@ -3175,8 +3194,8 @@ class PlayerSharedViewModel @Inject constructor(
         val songs = _songList.value
         if (currentIdx < 0 || currentIdx >= songs.size) return
         val newList = songs.subList(0, currentIdx + 1).toList()
-        _songList.value = newList
-        audioService?.refreshNativeQueue()
+        originalUnshuffledList = originalUnshuffledList?.let { newList }
+        publishQueueEdit(newList)
     }
 
     /** Keeps only the currently playing song; removes all others. */
@@ -3184,69 +3203,50 @@ class PlayerSharedViewModel @Inject constructor(
         val currentIdx = _currentSongIndex.value
         val songs = _songList.value
         val currentSong = songs.getOrNull(currentIdx) ?: return
-        _songList.value = listOf(currentSong)
+        originalUnshuffledList = originalUnshuffledList?.let { listOf(currentSong) }
         _currentSongIndex.value = 0
-        audioService?.refreshNativeQueue()
+        publishQueueEdit(listOf(currentSong))
     }
 
-    fun addToQueue(song: SongItem) {
-        val newList = ArrayList(_songList.value)
-        if (newList.none { it.id == song.id }) {
-            newList.add(song)
-            _songList.value = newList
-            audioService?.refreshNativeQueue()
-        }
-    }
+    fun addToQueue(song: SongItem) = addSongsToQueueEnd(listOf(song))
 
-    fun addToQueueNext(song: SongItem) {
-        val newList = ArrayList(_songList.value)
-        newList.removeAll { it.id == song.id }
-        
-        val currentIdx = _currentSongIndex.value
-        val insertIndex = (if (currentIdx < 0) -1 else currentIdx) + 1
-        newList.add(insertIndex.coerceIn(0, newList.size), song)
-        
-        _songList.value = newList
-        _currentSongIndex.value = findSongIndexById(_currentSong.value?.id ?: -1)
-        audioService?.setServicePlaylist(newList, _currentSongIndex.value, currentQueue)
-        audioService?.refreshNativeQueue()
-    }
+    fun addToQueueNext(song: SongItem) = addSongsToQueueNext(listOf(song))
 
     fun addSongsToQueueEnd(songs: List<SongItem>) {
         if (songs.isEmpty()) return
-        val newList = ArrayList(_songList.value)
-        songs.forEach { song ->
-            if (newList.none { it.id == song.id }) {
-                newList.add(song)
-            }
-        }
-        _songList.value = newList
-        audioService?.refreshNativeQueue()
+        val existing = _songList.value.mapTo(mutableSetOf()) { it.id }
+        val additions = songs.filter { existing.add(it.id) }
+        if (additions.isEmpty()) return
+        originalUnshuffledList = originalUnshuffledList?.plus(additions)
+        publishQueueEdit(_songList.value + additions)
     }
 
     fun addSongsToQueueNext(songs: List<SongItem>) {
         if (songs.isEmpty()) return
-        val newList = ArrayList(_songList.value)
-        val songIds = songs.map { it.id }.toSet()
-        newList.removeAll { songIds.contains(it.id) }
-        
-        val currentIdx = _currentSongIndex.value
-        var insertIndex = (if (currentIdx < 0) -1 else currentIdx) + 1
-        songs.forEach { song ->
-            newList.add(insertIndex.coerceIn(0, newList.size), song)
-            insertIndex++
+        val current = _songList.value
+        val index = _currentSongIndex.value
+        val edit = current.insertAfterCurrent(index, songs)
+        if (edit.songs === current) return
+        originalUnshuffledList = originalUnshuffledList?.let { original ->
+            original.insertAfterCurrent(original.indexOfEntry(current, index), songs).songs
         }
-        _songList.value = newList
-        _currentSongIndex.value = findSongIndexById(_currentSong.value?.id ?: -1)
-        audioService?.setServicePlaylist(newList, _currentSongIndex.value, currentQueue)
+        _currentSongIndex.value = edit.index
+        publishQueueEdit(edit.songs)
+    }
+
+    private fun publishQueueEdit(songs: List<SongItem>) {
+        _songList.value = songs
+        audioService?.setServicePlaylist(songs, _currentSongIndex.value, currentQueue)
+        persistQueueEdit()
         audioService?.refreshNativeQueue()
     }
 
     fun playSongsShuffled(songs: List<SongItem>) {
         if (songs.isEmpty()) return
-        val shuffled = songs.shuffled()
-        setShuffleEnabled(true)
-        setSongList(shuffled)
+        _isShuffleEnabled.value = true
+        audioService?.setShuffleModeEnabled(true)
+        originalUnshuffledList = songs
+        _songList.value = songs.shuffled()
         playSongAtIndex(0)
     }
 
@@ -3268,7 +3268,13 @@ class PlayerSharedViewModel @Inject constructor(
         hapticManager?.setHapticsEnabled(enabled)
     }
 
-    private var originalUnshuffledList: List<SongItem>? = null
+    internal var originalUnshuffledList: List<SongItem>? = null
+        private set
+
+    internal fun syncShuffleFromService(enabled: Boolean, original: List<SongItem>?) {
+        _isShuffleEnabled.value = enabled
+        originalUnshuffledList = if (enabled) original ?: _songList.value else null
+    }
 
     fun setShuffleEnabled(enabled: Boolean) {
         if (_isShuffleEnabled.value != enabled) {
@@ -3297,15 +3303,17 @@ class PlayerSharedViewModel @Inject constructor(
                 } else {
                     val original = originalUnshuffledList
                     if (original != null) {
-                        val restoredIdx = if (currentSong != null) {
-                            original.indexOfFirst { it.id == currentSong.id }.takeIf { it >= 0 } ?: currentIdx
-                        } else currentIdx
+                        val restoredIdx = original.indexOfEntry(currentList, currentIdx)
                         _currentSongIndex.value = restoredIdx
                         _songList.value = original
-                        audioService?.setServicePlaylist(original, restoredIdx, currentQueue)
                         originalUnshuffledList = null
+                        audioService?.setServicePlaylist(original, restoredIdx, currentQueue)
                     }
                 }
+                persistQueueEdit()
+                audioService?.refreshNativeQueue()
+            } else {
+                originalUnshuffledList = null
             }
         }
     }
@@ -3361,6 +3369,7 @@ class PlayerSharedViewModel @Inject constructor(
             try {
                 val status = queue.getInitialStatus()
                 withContext(Dispatchers.Main) {
+                    if (currentQueue !== queue) return@withContext
                     val prevPlayingId = _currentSong.value?.id
                     if (!_isAutoplayEnabled.value && queue is com.codetrio.spatialflow.player.queue.YouTubeQueue) {
                         val singleSong = preload ?: status.items.getOrNull(status.mediaItemIndex)
@@ -3382,7 +3391,6 @@ class PlayerSharedViewModel @Inject constructor(
                             }
                         }
                     } else {
-                        setSongList(status.items)
                         val matchedIndex = if (preload != null) {
                             val idx = status.items.indexOfFirst { it.id == preload.id }
                             if (idx >= 0) idx else status.mediaItemIndex
@@ -3390,6 +3398,7 @@ class PlayerSharedViewModel @Inject constructor(
                             status.mediaItemIndex
                         }
                         
+                        setSongList(status.items, matchedIndex)
                         if (queue is com.codetrio.spatialflow.player.queue.YouTubeQueue) {
                             synchronized(autoAddedMediaIds) {
                                 status.items.forEach { item ->
@@ -3403,7 +3412,6 @@ class PlayerSharedViewModel @Inject constructor(
                         if (matchedIndex in status.items.indices) {
                             if ((preload != null && status.items[matchedIndex].id == preload.id) || prevPlayingId == status.items[matchedIndex].id) {
                                 updateSongIndexOnly(matchedIndex)
-                                audioService?.setServicePlaylist(status.items, matchedIndex, currentQueue)
                                 if (status.position > 0) {
                                     audioService?.seekTo(status.position.toInt())
                                 }
@@ -3532,24 +3540,18 @@ class PlayerSharedViewModel @Inject constructor(
                     }
                 }
                 _songList.value = newList
-                _currentSongIndex.value = newList.indexOfFirst { it.id == currentSong.id }
+                _currentSongIndex.value = newList.indexOfEntry(songs, currentIdx)
             }
-            audioService?.refreshNativeQueue()
+            originalUnshuffledList = originalUnshuffledList?.let { original ->
+                val remaining = _songList.value.mapTo(mutableSetOf()) { it.id }
+                original.filter { it.id in remaining }
+            }
+            publishQueueEdit(_songList.value)
         }
         synchronized(autoAddedMediaIds) { autoAddedMediaIds.clear() }
     }
 
-    fun addSongsToQueue(songs: List<SongItem>) {
-        val newList = ArrayList(_songList.value)
-        val existingIds = newList.map { it.id }.toSet()
-        val uniqueNewSongs = songs.filter { it.id !in existingIds }
-        if (uniqueNewSongs.isEmpty()) return
-        newList.addAll(uniqueNewSongs)
-        _songList.value = newList
-        _currentSongIndex.value = findSongIndexById(_currentSong.value?.id ?: -1)
-        audioService?.addSongsToServicePlaylist(uniqueNewSongs)
-        audioService?.refreshNativeQueue()
-    }
+    fun addSongsToQueue(songs: List<SongItem>) = addSongsToQueueEnd(songs)
 
     fun syncFromService(
         songs: List<SongItem>,
@@ -3584,7 +3586,6 @@ class PlayerSharedViewModel @Inject constructor(
     }
 
     override fun onCleared() {
-        super.onCleared()
         appContext.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
             .unregisterOnSharedPreferenceChangeListener(appSettingsPrefListener)
         audioService?.setViewModel(null)

@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.util
 
+import androidx.core.net.toUri
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -18,9 +19,9 @@ object TelegramHelper {
     fun openTelegram(context: Context, message: String? = null, domain: String? = null) {
         try {
             val tgUri = if (message != null) {
-                Uri.parse("tg://msg?text=${Uri.encode(message)}")
+                "tg://msg?text=${Uri.encode(message)}".toUri()
             } else {
-                Uri.parse("tg://resolve?domain=${domain ?: "SpatialFlow"}")
+                "tg://resolve?domain=${domain ?: "SpatialFlow"}".toUri()
             }
             
             val intent = Intent(Intent.ACTION_VIEW, tgUri).apply {
@@ -30,9 +31,9 @@ object TelegramHelper {
         } catch (e: Exception) {
             // Fallback to https://t.me/
             val fallbackUri = if (message != null) {
-                Uri.parse("https://t.me/share/url?url=&text=${Uri.encode(message)}")
+                "https://t.me/share/url?url=&text=${Uri.encode(message)}".toUri()
             } else {
-                Uri.parse("https://t.me/${domain ?: "SpatialFlow"}")
+                "https://t.me/${domain ?: "SpatialFlow"}".toUri()
             }
             
             try {

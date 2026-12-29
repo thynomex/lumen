@@ -33,7 +33,7 @@ private const val TAG = "SemanticLyrics"
  *  - Invalid LRC with all-zero tags [00:00.00] hello i am lyric
  *  - Lyrics that aren't synced and have no tags at all
  *  - Translations, type 1 (ex: pasting first japanese and then english lrc file into one file)
- *     - This implies multiple [offset:] tags are possible
+ *     - This implies multiple offset tags are possible
  *  - Translations, type 2 (ex: translated line directly under previous non-translated line)
  *  - The timestamps can variate in the following ways: [00:11] [00:11:22] [00:11.22] [00:11.222] [00:11:222]
  *  - Multiline format: This technically isn't part of any listed guidelines, however is allows for
@@ -41,7 +41,7 @@ private const val TAG = "SemanticLyrics"
  *      lyric text of A
  *  - Extended LRC (ref Wikipedia) ex: [00:11.22] <00:11.22> hello <00:12.85> i am <00:13.23> lyric
  *  - iTunes dual speaker extension (v1: / v2: / [bg: ])
- *  - [offset:] tag in header (ref Wikipedia)
+ *  - offset tag in header (ref Wikipedia)
  * We completely ignore all ID3 tags from the header as MediaStore is our source of truth.
  */
 
@@ -443,12 +443,12 @@ fun findBidirectionalBarriers(text: CharSequence): List<Pair<Int, Boolean>> {
  *  - "compressed LRC" with >1 tag for repeating line ex: [00:11.22][00:15.33] hello i am lyric
  *  - Lyrics that aren't synced and have no tags at all
  *  - Translations, type 1 (ex: pasting first japanese and then english lrc file into one file)
- *     - This implies multiple [offset:] tags are possible
+ *     - This implies multiple offset tags are possible
  *  - Translations, type 2 (ex: translated line directly under previous non-translated line)
  *  - Extended LRC (ref Wikipedia) ex: [00:11.22] <00:11.22> hello <00:12.85> i am <00:13.23> lyric
  *  - Extended LRC without sync points ex: <00:11.22> hello <00:12.85> i am <00:13.23> lyric
  *  - iTunes dual speaker extension (v1: / v2: / [bg: ])
- *  - [offset:] tag in header (ref Wikipedia)
+ *  - offset tag in header (ref Wikipedia)
  * We completely ignore all ID3 tags from the header as MediaStore is our source of truth.
  */
 sealed class SemanticLyrics {

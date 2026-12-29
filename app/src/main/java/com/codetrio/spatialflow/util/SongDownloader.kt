@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.util
 
+import androidx.core.content.edit
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -15,13 +16,16 @@ import android.provider.MediaStore
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.codetrio.spatialflow.service.DownloadNotificationReceiver
-import com.arthenica.ffmpegkit.ReturnCode
+import com.antonkarpenko.ffmpegkit.ReturnCode
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.data.innertube.InnerTubeXResolver
 import com.codetrio.spatialflow.data.innertube.YouTubeMusic
 import com.codetrio.spatialflow.model.SongItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -63,68 +67,112 @@ object SongDownloader {
 
     val downloadEvents = kotlinx.coroutines.flow.MutableSharedFlow<DownloadEvent>(extraBufferCapacity = 64)
 
-    data class ActiveDownloadTask(
+    private data class ActiveDownloadTask(
         val videoId: String,
         val song: SongItem,
         val notificationId: Int,
         @Volatile var isPaused: Boolean = false,
         @Volatile var isCancelled: Boolean = false,
-        var job: kotlinx.coroutines.Job? = null,
-        var connection: HttpURLConnection? = null
+        val customSubFolder: String? = null,
+        val overrideFormat: String? = null,
+        val openStream: (() -> HttpURLConnection)? = null,
+        @Volatile var job: kotlinx.coroutines.Job? = null,
+        @Volatile var connection: HttpURLConnection? = null
     )
 
     private val activeTasks = java.util.concurrent.ConcurrentHashMap<String, ActiveDownloadTask>()
     private val downloadSemaphore = kotlinx.coroutines.sync.Semaphore(2)
 
-    private val _downloadProgress = MutableStateFlow<Map<String, Int>>(emptyMap())
-    val downloadProgress: StateFlow<Map<String, Int>> = _downloadProgress.asStateFlow()
+    data class DownloadProgress(val percent: Int, val isPaused: Boolean = false)
 
-    fun pauseDownload(context: Context? = null, videoId: String) {
-        val task = activeTasks[videoId] ?: return
-        task.isPaused = true
-        task.job?.cancel()
-        try {
-            task.connection?.disconnect()
-        } catch (_: Exception) {}
-        val currentPct = _downloadProgress.value[videoId] ?: 0
-        if (context != null) {
-            updatePausedNotification(context, cleanTitle(task.song.title), currentPct, task.notificationId, videoId)
+    private val _downloadProgress = MutableStateFlow<Map<String, DownloadProgress>>(emptyMap())
+    val downloadProgress: StateFlow<Map<String, DownloadProgress>> = _downloadProgress.asStateFlow()
+
+    // An in-flight progress update must not overwrite the pause or cancel notification.
+    private fun ActiveDownloadTask.publishProgress(context: Context, title: String, percent: Int, notify: Boolean) {
+        synchronized(this) {
+            if (isPaused || isCancelled || activeTasks[videoId] !== this) return
+            _downloadProgress.update { it + (videoId to DownloadProgress(percent)) }
+            if (notify) updateNotification(context, title, percent, notificationId, videoId)
         }
-        Log.d(TAG, "pauseDownload: videoId=$videoId (progress=$currentPct%)")
     }
 
-    fun pauseDownload(videoId: String) = pauseDownload(null, videoId)
+    private fun ActiveDownloadTask.fail(context: Context): Boolean = synchronized(this) {
+        if (isPaused || isCancelled || !activeTasks.remove(videoId, this)) return@synchronized false
+        _downloadProgress.update { it - videoId }
+        cancelNotification(context, notificationId)
+        true
+    }
+
+    private fun ActiveDownloadTask.interrupt() {
+        job?.cancel()
+        // HttpURLConnection.disconnect can block on a read. Leave the caller free to resume or cancel.
+        scope.launch { disconnect() }
+    }
+
+    private fun ActiveDownloadTask.disconnect() {
+        try {
+            connection?.disconnect()
+        } catch (failure: RuntimeException) {
+            Log.w(TAG, "Could not interrupt download connection", failure)
+        }
+    }
+
+    private fun File.deleteTemporary() {
+        try {
+            if (!delete() && exists()) Log.w(TAG, "Could not remove temporary file $name")
+        } catch (failure: SecurityException) {
+            Log.w(TAG, "Cannot access temporary file $name", failure)
+        }
+    }
+
+    fun pauseDownload(context: Context, videoId: String) {
+        val task = activeTasks[videoId] ?: return
+        synchronized(task) {
+            if (task.isPaused || task.isCancelled || activeTasks[videoId] !== task) return
+            task.isPaused = true
+            val progress = _downloadProgress.value[videoId] ?: DownloadProgress(0)
+            _downloadProgress.update { it + (videoId to progress.copy(isPaused = true)) }
+            updatePausedNotification(context, cleanTitle(task.song.title), progress.percent, task.notificationId, videoId)
+        }
+        task.interrupt()
+    }
 
     fun resumeDownload(context: Context, videoId: String) {
-        val task = activeTasks[videoId]
-        if (task != null) {
-            task.isPaused = false
-            task.isCancelled = false
-            downloadSong(context, task.song)
+        val task = activeTasks[videoId] ?: return
+        if (!task.isPaused || task.isCancelled) return
+        // The previous writer must be finished before a resumed request opens its partial file.
+        scope.launch {
+            task.job?.join()
+            synchronized(task) {
+                if (!task.isCancelled && activeTasks.remove(videoId, task)) {
+                    enqueueDownload(context.applicationContext, task.song, task.customSubFolder, task.overrideFormat, task.openStream)
+                }
+            }
         }
-        Log.d(TAG, "resumeDownload: videoId=$videoId")
     }
 
     fun cancelDownload(context: Context, videoId: String) {
         val task = activeTasks[videoId]
         if (task != null) {
-            task.isCancelled = true
-            task.job?.cancel()
-            try {
-                task.connection?.disconnect()
-            } catch (_: Exception) {}
-            activeTasks.remove(videoId)
+            synchronized(task) {
+                if (activeTasks[videoId] !== task || task.isCancelled) return
+                task.isCancelled = true
+                _downloadProgress.update { it - videoId }
+                cancelNotification(context, task.notificationId)
+            }
+            task.interrupt()
+        } else {
+            cancelNotification(context, videoId.hashCode() and 0x7FFFFFFF)
         }
-        _downloadProgress.value -= videoId
-        val notifId = task?.notificationId ?: (videoId.hashCode() and 0x7FFFFFFF)
-        cancelNotification(context, notifId)
-        try {
-            File(context.cacheDir, "temp_download_${videoId}.tmp").delete()
-        } catch (_: Exception) {}
-        try {
-            File(context.cacheDir, "temp_art_${videoId}.jpg").delete()
-        } catch (_: Exception) {}
-        Log.d(TAG, "cancelDownload: videoId=$videoId")
+        scope.launch {
+            task?.job?.join()
+            if (activeTasks[videoId] === task) {
+                File(context.cacheDir, "temp_download_${videoId}.tmp").deleteTemporary()
+                File(context.cacheDir, "temp_art_${videoId}.jpg").deleteTemporary()
+                if (task != null) activeTasks.remove(videoId, task)
+            }
+        }
     }
 
     fun cancelOrphanedNotifications(context: Context) {
@@ -141,7 +189,7 @@ object SongDownloader {
                 manager.cancelAll()
             }
             context.cacheDir.listFiles { _, name -> name.startsWith("temp_download_") || name.startsWith("temp_art_") }?.forEach {
-                try { it.delete() } catch (_: Exception) {}
+                it.deleteTemporary()
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error cleaning orphaned notifications: ${e.message}")
@@ -194,16 +242,10 @@ object SongDownloader {
 
     fun isWifiConnected(context: Context): Boolean {
         val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val activeNetwork = connectivityManager?.activeNetwork ?: return false
-            val capabilities = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return false
-            return capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
-                    capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
-        } else {
-            @Suppress("DEPRECATION")
-            val networkInfo = connectivityManager?.activeNetworkInfo
-            return networkInfo != null && networkInfo.type == android.net.ConnectivityManager.TYPE_WIFI
-        }
+        val activeNetwork = connectivityManager?.activeNetwork ?: return false
+        val capabilities = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return false
+        return capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+                capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
     }
 
     @JvmOverloads
@@ -212,6 +254,17 @@ object SongDownloader {
         song: SongItem, 
         customSubFolder: String? = null, 
         overrideFormat: String? = null
+    ) = enqueueDownload(context.applicationContext, song, customSubFolder, overrideFormat)
+
+    internal fun downloadFromConnection(context: Context, song: SongItem, openStream: () -> HttpURLConnection) =
+        enqueueDownload(context.applicationContext, song, null, "MP3", openStream)
+
+    private fun enqueueDownload(
+        context: Context,
+        song: SongItem,
+        customSubFolder: String?,
+        overrideFormat: String?,
+        openStream: (() -> HttpURLConnection)? = null
     ) {
         val videoId = song.videoId
         if (videoId.isNullOrEmpty()) {
@@ -220,6 +273,11 @@ object SongDownloader {
         }
 
         val notificationId = song.id.toInt().coerceAtLeast(1)
+        val task = ActiveDownloadTask(
+            videoId, song, notificationId, customSubFolder = customSubFolder,
+            overrideFormat = overrideFormat, openStream = openStream
+        )
+        if (activeTasks.putIfAbsent(videoId, task) != null) return
         val cleanTitleStr = cleanTitle(song.title)
         val cleanArtistStr = cleanArtist(song.artist)
 
@@ -232,23 +290,14 @@ object SongDownloader {
             )
         }
 
-        val job = scope.launch {
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             downloadSemaphore.withPermit {
-                val task = activeTasks.getOrPut(videoId) {
-                    ActiveDownloadTask(videoId, song, notificationId)
-                }
-                task.job = coroutineContext[kotlinx.coroutines.Job]
-                task.isPaused = false
-                task.isCancelled = false
-
-                _downloadProgress.value += (videoId to 0)
+                if (task.isPaused || task.isCancelled) return@withPermit
                 try {
                     val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
                     val wifiOnly = prefs.getBoolean("wifi_only_download", false)
                     if (wifiOnly && !isWifiConnected(context)) {
-                        cancelNotification(context, notificationId)
-                        _downloadProgress.value -= videoId
-                        activeTasks.remove(videoId)
+                        if (!task.fail(context)) return@withPermit
                         withContext(Dispatchers.Main) {
                             com.codetrio.spatialflow.ui.SnackbarController.showMessage("Download paused: Wi-Fi only mode enabled")
                         }
@@ -259,15 +308,16 @@ object SongDownloader {
                     val preferredQuality = prefs.getString("download_audio_quality", "High") ?: "High"
                     val offlineLyrics = prefs.getBoolean("offline_lyrics", true)
 
-                    // Initialize/Update download notification
-                    updateNotification(context, cleanTitleStr, 0, notificationId, videoId)
+                    task.publishProgress(context, cleanTitleStr, _downloadProgress.value[videoId]?.percent ?: 0, notify = true)
+                    currentCoroutineContext().ensureActive()
 
+                    val suppliedConnection = task.openStream?.invoke()
                     var isFlacSource = false
-                    var streamUrl: String? = null
+                    var streamUrl = suppliedConnection?.url?.toString()
 
                     // If user prefers FLAC (Lossless) or specified FLAC override, resolve lossless stream
                     val isFlacRequested = preferredFormat.equals("FLAC", ignoreCase = true)
-                    if (isFlacRequested) {
+                    if (isFlacRequested && streamUrl == null) {
                         try {
                             ConsoleLogger.stream("Attempting Lossless FLAC download for: $cleanTitleStr")
                             val preferHiRes = preferredQuality.equals("Highest", ignoreCase = true)
@@ -290,24 +340,25 @@ object SongDownloader {
                                 ConsoleLogger.stream("Lossless stream not matched for download, falling back to YouTube Opus/AAC")
                             }
                         } catch (e: Throwable) {
+                            if (e is kotlinx.coroutines.CancellationException) throw e
                             ConsoleLogger.stream("Lossless download resolution failed: ${e.message}")
                         }
                     }
 
-                    val itxStream = if (!isFlacSource) {
+                    val itxStream = if (!isFlacSource && suppliedConnection == null) {
                         runCatching {
                             InnerTubeXResolver.extractAudio(videoId = videoId, preferOpus = true, isDataSaver = false)
                         }.getOrNull()
                     } else null
 
+                    currentCoroutineContext().ensureActive()
                     if (streamUrl == null) {
                         streamUrl = itxStream?.url ?: YouTubeMusic.getStreamUrl(videoId, forceHighQuality = true).getOrNull()
                     }
 
+                    currentCoroutineContext().ensureActive()
                     if (streamUrl == null) {
-                        cancelNotification(context, notificationId)
-                        _downloadProgress.value -= videoId
-                        activeTasks.remove(videoId)
+                        if (!task.fail(context)) return@withPermit
                         withContext(Dispatchers.Main) {
                             com.codetrio.spatialflow.ui.SnackbarController.showMessage("Failed to extract download URL for $cleanTitleStr")
                         }
@@ -330,12 +381,12 @@ object SongDownloader {
                     val tempDownloadFile = File(context.cacheDir, "temp_download_${videoId}.tmp")
                     var downloadedBytes = if (tempDownloadFile.exists()) tempDownloadFile.length() else 0L
 
-                    val url = URL(streamUrl)
-                    val connection = (url.openConnection() as HttpURLConnection).apply {
+                    val connection = (suppliedConnection ?: URL(streamUrl).openConnection() as HttpURLConnection).apply {
                         connectTimeout = 15000
                         readTimeout = 30000
                     }
                     task.connection = connection
+                    currentCoroutineContext().ensureActive()
 
                     if (downloadedBytes > 0L) {
                         connection.setRequestProperty("Range", "bytes=$downloadedBytes-")
@@ -348,9 +399,7 @@ object SongDownloader {
                     val isOk = responseCode == HttpURLConnection.HTTP_OK
 
                     if (!isPartial && !isOk) {
-                        cancelNotification(context, notificationId)
-                        _downloadProgress.value -= videoId
-                        activeTasks.remove(videoId)
+                        if (!task.fail(context)) return@withPermit
                         withContext(Dispatchers.Main) {
                             com.codetrio.spatialflow.ui.SnackbarController.showMessage("Download server error: HTTP $responseCode")
                         }
@@ -360,7 +409,7 @@ object SongDownloader {
                     val append = isPartial && downloadedBytes > 0L
                     if (!append && downloadedBytes > 0L) {
                         downloadedBytes = 0L
-                        try { tempDownloadFile.delete() } catch (_: Exception) {}
+                        tempDownloadFile.deleteTemporary()
                     }
 
                     val serverLength = connection.contentLengthLong
@@ -373,35 +422,26 @@ object SongDownloader {
                             var lastProgressUpdate = 0L
 
                             while (input.read(buffer).also { bytesRead = it } != -1) {
-                                if (task.isCancelled) {
-                                    try { tempDownloadFile.delete() } catch (_: Exception) {}
-                                    cancelNotification(context, notificationId)
-                                    return@withPermit
-                                }
-                                if (task.isPaused) {
-                                    val currentPct = if (totalBytes > 0) ((downloadedBytes.toFloat() / totalBytes) * 100).toInt() else 0
-                                    updatePausedNotification(context, cleanTitleStr, currentPct, notificationId, videoId)
-                                    return@withPermit
-                                }
+                                currentCoroutineContext().ensureActive()
+                                if (task.isPaused || task.isCancelled) return@withPermit
 
                                 output.write(buffer, 0, bytesRead)
                                 downloadedBytes += bytesRead
 
                                 if (totalBytes > 0) {
                                     val progress = ((downloadedBytes.toFloat() / totalBytes) * 100).toInt()
-                                    if (_downloadProgress.value[videoId] != progress) {
-                                        _downloadProgress.value += (videoId to progress)
-                                    }
                                     val now = System.currentTimeMillis()
-                                    if (now - lastProgressUpdate > 400) { // Throttle updates to every 400ms for fluid CPU performance
-                                        lastProgressUpdate = now
-                                        updateNotification(context, cleanTitleStr, progress, notificationId, videoId)
+                                    val notify = now - lastProgressUpdate > 400
+                                    if (notify) lastProgressUpdate = now
+                                    if (notify || _downloadProgress.value[videoId]?.percent != progress) {
+                                        task.publishProgress(context, cleanTitleStr, progress, notify)
                                     }
                                 }
                             }
                         }
                     }
 
+                    currentCoroutineContext().ensureActive()
                     // Load, auto-crop 1:1, and compress thumbnail to a temp file
                     var artworkFile: File? = null
                     val artworkUrl = song.getAlbumArtUri()?.toString()
@@ -563,28 +603,19 @@ object SongDownloader {
                         }
                     }
 
-                    if (task.isCancelled) {
-                        try { tempDownloadFile.delete() } catch (_: Exception) {}
-                        try { artworkFile?.delete() } catch (_: Exception) {}
-                        cancelNotification(context, notificationId)
-                        return@withPermit
-                    }
-                    if (task.isPaused) {
-                        val currentPct = _downloadProgress.value[videoId] ?: 0
-                        updatePausedNotification(context, cleanTitleStr, currentPct, notificationId, videoId)
-                        return@withPermit
-                    }
+                    currentCoroutineContext().ensureActive()
+                    if (task.isPaused || task.isCancelled) return@withPermit
 
                     Log.d(TAG, "Executing FFmpeg packaging (${ffmpegArgs.size} args, embeddedLyrics=${embeddedLyricsText.isNotEmpty()})")
-                    val session = com.arthenica.ffmpegkit.FFmpegKit.executeWithArguments(ffmpegArgs)
+                    val session = com.antonkarpenko.ffmpegkit.FFmpegKit.executeWithArguments(ffmpegArgs)
                     val success = ReturnCode.isSuccess(session.returnCode)
 
                     // Clean up temp files
-                    try { tempDownloadFile.delete() } catch (_: Exception) {}
-                    try { artworkFile?.delete() } catch (_: Exception) {}
+                    tempDownloadFile.deleteTemporary()
+                    artworkFile?.deleteTemporary()
 
                     if (task.isCancelled) {
-                        try { outputFile.delete() } catch (_: Exception) {}
+                        outputFile.deleteTemporary()
                         cancelNotification(context, notificationId)
                         return@withPermit
                     }
@@ -597,15 +628,14 @@ object SongDownloader {
                     // Save the exact published URI so legacy downloads and new files share the same index.
                     val uri = AudioFileManager.scanFile(context, outputFile, targetSubFolder)
                     if (!videoId.startsWith("__")) {
-                        context.getSharedPreferences(DOWNLOAD_PREFS, Context.MODE_PRIVATE)
-                            .edit().putString(videoId, uri.toString()).apply()
+                        context.getSharedPreferences(DOWNLOAD_PREFS, Context.MODE_PRIVATE).edit { putString(videoId, uri.toString()) }
                     }
 
-                    // Show completion status
-                    showFinishedNotification(context, cleanTitleStr, cleanArtistStr, notificationId)
-
-                    activeTasks.remove(videoId)
-                    _downloadProgress.value -= videoId
+                    synchronized(task) {
+                        if (!task.isCancelled) showFinishedNotification(context, cleanTitleStr, cleanArtistStr, notificationId)
+                        _downloadProgress.update { it - videoId }
+                        activeTasks.remove(videoId, task)
+                    }
                     downloadEvents.tryEmit(DownloadEvent.Completed(song))
 
                     val formatLabel = if (isFlac) "Lossless FLAC" else ext.uppercase()
@@ -617,35 +647,24 @@ object SongDownloader {
                     }
 
                 } catch (e: Exception) {
-                    val wasPaused = activeTasks[videoId]?.isPaused == true
-                    val wasCancelled = activeTasks[videoId]?.isCancelled == true || e is kotlinx.coroutines.CancellationException
-                    if (wasCancelled) {
-                        try { File(context.cacheDir, "temp_download_${videoId}.tmp").delete() } catch (_: Exception) {}
-                        try { File(context.cacheDir, "temp_art_${videoId}.jpg").delete() } catch (_: Exception) {}
-                        activeTasks.remove(videoId)
-                        _downloadProgress.value -= videoId
-                        cancelNotification(context, notificationId)
-                        Log.d(TAG, "Download cleanly cancelled for $cleanTitleStr")
+                    if (task.isCancelled || task.isPaused || e is kotlinx.coroutines.CancellationException) {
+                        // The command that stopped the task owns cleanup. Pausing retains partial bytes.
+                        if (e is kotlinx.coroutines.CancellationException) throw e
                         return@withPermit
                     }
-                    if (wasPaused) {
-                        val currentPct = _downloadProgress.value[videoId] ?: 0
-                        updatePausedNotification(context, cleanTitleStr, currentPct, notificationId, videoId)
-                        Log.d(TAG, "Download cleanly paused for $cleanTitleStr at $currentPct%")
-                        return@withPermit
-                    }
-                    activeTasks.remove(videoId)
-                    _downloadProgress.value -= videoId
+                    if (!task.fail(context)) return@withPermit
                     Log.e(TAG, "Download failed for ${song.title}", e)
-                    cancelNotification(context, notificationId)
                     withContext(Dispatchers.Main) {
                         com.codetrio.spatialflow.ui.SnackbarController.showMessage("Download failed: ${e.message}")
                     }
+                } finally {
+                    task.disconnect()
+                    task.connection = null
                 }
             }
         }
-        val currentTask = activeTasks.getOrPut(videoId) { ActiveDownloadTask(videoId, song, notificationId) }
-        currentTask.job = job
+        task.job = job
+        job.start()
     }
 
     fun downloadPlaylist(context: Context, songs: List<SongItem>) {
@@ -1001,7 +1020,7 @@ object SongDownloader {
         }
         val saved = context.getSharedPreferences(DOWNLOAD_PREFS, Context.MODE_PRIVATE)
         song.videoId?.takeUnless { it.startsWith("__") }?.let { id ->
-            if (saved.getString(id, null) == uri.toString()) saved.edit().remove(id).apply()
+            if (saved.getString(id, null) == uri.toString()) saved.edit { remove(id) }
         }
         downloadEvents.tryEmit(DownloadEvent.Deleted(song))
         com.codetrio.spatialflow.ui.SnackbarController.showMessage("Deleted: ${song.title}")

@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.ui.player
 
+import androidx.core.graphics.createBitmap
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -31,7 +32,7 @@ object BitmapResolver {
         val yOffset = (originalHeight - size) / 2
         val dstSize = minOf(size, px).coerceAtLeast(1)
 
-        val out = Bitmap.createBitmap(dstSize, dstSize, Bitmap.Config.ARGB_8888)
+        val out = createBitmap(dstSize, dstSize)
         val canvas = Canvas(out)
         val srcRect = Rect(xOffset, yOffset, xOffset + size, yOffset + size)
         val dstRect = Rect(0, 0, dstSize, dstSize)

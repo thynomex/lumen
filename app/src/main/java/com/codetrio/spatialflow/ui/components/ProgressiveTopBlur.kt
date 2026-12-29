@@ -316,11 +316,11 @@ private fun Modifier.downscaledTopLayout(downscale: Int, full: FullSizeHolder): 
  */
 @Composable
 fun ProgressiveTopBlurSurface(
+    modifier: Modifier = Modifier,
     glassState: ExploreGlassState? = null,
     maxBlurRadiusPx: Float,
     pageColor: Color,
     mask: Brush,
-    modifier: Modifier = Modifier,
     layerBackdrop: LayerBackdrop? = null,
     isActive: Boolean = true,
     scrollInvalidator: () -> Int = { 0 }

@@ -3,6 +3,8 @@
 
 package com.codetrio.spatialflow.ui.player
 
+import androidx.core.content.edit
+import androidx.compose.runtime.mutableIntStateOf
 import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.IconButtonDefaults
@@ -586,11 +588,11 @@ fun PlayerOptionsBottomSheet(
                         parsedArtists = parsedArtists,
                         playerTheme = playerTheme,
                         onPlayerThemeChange = { newTheme ->
-                            prefs.edit().putString("player_theme", newTheme).apply()
+                            prefs.edit { putString("player_theme", newTheme) }
                         },
                         isSwipeToSkipEnabled = isSwipeToSkipEnabled,
                         onSwipeToSkipChange = { enabled ->
-                            prefs.edit().putBoolean("swipe_to_skip", enabled).apply()
+                            prefs.edit { putBoolean("swipe_to_skip", enabled) }
                         },
                         onDismissRequest = onDismissRequest,
                         onOpenEqualizer = onOpenEqualizer,
@@ -767,7 +769,7 @@ private fun MainOptionsView(
                 val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
                 val maxVol = remember { audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 100 }
                 var currentVol by remember {
-                    mutableStateOf(audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: (maxVol / 2))
+                    mutableIntStateOf(audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: (maxVol / 2))
                 }
                 val volPercent = ((currentVol.toFloat() / maxVol.coerceAtLeast(1)) * 100).toInt()
 
@@ -1359,7 +1361,7 @@ private fun TrackInfoView(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val dacLiveState by UsbDacManager.liveState.collectAsStateWithLifecycle()
-    var selectedTab by remember { mutableStateOf(0) } // 0 = Overview, 1 = Audio Specs
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Overview, 1 = Audio Specs
 
     Column(
         modifier = Modifier

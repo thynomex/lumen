@@ -2,6 +2,7 @@
  
 package com.codetrio.spatialflow.ui.explore
  
+import androidx.core.net.toUri
 import androidx.compose.animation.animateContentSize
 import com.codetrio.spatialflow.data.innertube.toSongItem
 import androidx.compose.animation.core.Animatable
@@ -1351,14 +1352,17 @@ private fun SearchResultItemContent(
                             "${item.song.artist}${dur?.let { " • $it" } ?: ""}"
                         }
                         is SearchItem.Album -> "Album • ${item.album.artists.joinToString { it.name }}${item.album.year?.let { " • $it" } ?: ""}"
-                        is SearchItem.Artist -> "Artist${item.artist.subscriberCount?.let { count ->
-                            val clean = if (count.contains("Spotify", ignoreCase = true) || count.contains("Monthly", ignoreCase = true)) {
-                                count.replace("Spotify", "", ignoreCase = true)
-                                    .replace("Monthly Monthly Listeners", "Monthly Listeners", ignoreCase = true)
-                                    .trim()
-                            } else count.trim()
-                            if (clean.isNotEmpty()) " • $clean" else ""
-                        } ?: ""}"
+                        is SearchItem.Artist -> {
+                            val subtitle = item.artist.subscriberCount.orEmpty()
+                                .replace("Spotify", "", ignoreCase = true)
+                                .replace("Monthly Monthly Listeners", "Monthly Listeners", ignoreCase = true)
+                                .trim()
+                            when {
+                                subtitle.isEmpty() -> "Artist"
+                                subtitle.substringBefore('•').trim().equals("Artist", ignoreCase = true) -> subtitle
+                                else -> "Artist • $subtitle"
+                            }
+                        }
                         is SearchItem.Playlist -> "Playlist${item.playlist.songCount?.let { " • $it songs" } ?: ""}"
                     },
                     maxLines = 1,
@@ -1488,8 +1492,8 @@ fun TopResultCardSkeleton(modifier: Modifier = Modifier) {
 
 @Composable
 fun SearchResultItemSkeleton(
+    modifier: Modifier = Modifier,
     isCircle: Boolean = false,
-    modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier
@@ -2211,11 +2215,11 @@ private fun CarouselPlayingOverlay(
 @Composable
 fun HomeCarouselItem(
     item: SearchItem,
+    modifier: Modifier = Modifier,
     isPlaying: Boolean = false,
     sectionTitle: String? = null,
     onTouchDown: () -> Unit = {},
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
     isPlayingProvider: (() -> Boolean)? = null
 ) {
     val isCircle = item is SearchItem.Artist
@@ -2481,7 +2485,7 @@ fun OnlineSongBottomSheet(
 
     val onlineSongItem = remember(song.videoId) {
         song.toSongItem().apply {
-            contentUri = android.net.Uri.parse("https://music.youtube.com/watch?v=${song.videoId}")
+            contentUri = "https://music.youtube.com/watch?v=${song.videoId}".toUri()
         }
     }
 

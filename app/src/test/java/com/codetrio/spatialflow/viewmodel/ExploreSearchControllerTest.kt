@@ -76,7 +76,8 @@ class ExploreSearchControllerTest {
     @Test
     fun clearDiscardsAnInFlightSearchAndItsContinuationWithoutClearingHomeState() = runTest {
         val fixture = Fixture(this)
-        fixture.state.value = ExploreUiState(error = "Home unavailable", searchHistory = listOf("saved"))
+        val initial = ExploreUiState(homeError = "Home unavailable", searchHistory = listOf("saved"))
+        fixture.state.value = initial
         fixture.search = { _, _ -> late(100, page("old", "more")) }
         fixture.controller.setFilter(SearchFilter.SONGS)
         fixture.controller.search("old")
@@ -85,7 +86,7 @@ class ExploreSearchControllerTest {
         advanceUntilIdle()
         fixture.controller.loadMore()
         advanceUntilIdle()
-        assertEquals(ExploreUiState(error = "Home unavailable", searchHistory = listOf("saved")), fixture.ui)
+        assertEquals(initial, fixture.ui)
         assertTrue(fixture.pages.isEmpty())
         assertTrue(fixture.prefetched.isEmpty())
         fixture.controller.search("old")

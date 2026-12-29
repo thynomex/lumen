@@ -26,7 +26,7 @@ internal class AsyncSnapshotFile<T : Any>(
     private var pending: ScheduledFuture<*>? = null
     private var revision = 0L
 
-    fun save(value: T) = synchronized(lock) {
+    fun save(value: T, immediate: Boolean = false) = synchronized(lock) {
         loaded = true
         snapshot = value
         val version = ++revision
@@ -39,7 +39,7 @@ internal class AsyncSnapshotFile<T : Any>(
                     migrated()
                 }
             } catch (error: Exception) { onError(error) }
-        }, debounceMs, TimeUnit.MILLISECONDS)
+        }, if (immediate) 0L else debounceMs, TimeUnit.MILLISECONDS)
     }
 
     /** Disk restoration is called from IO. Pending snapshots are visible before their debounce expires. */

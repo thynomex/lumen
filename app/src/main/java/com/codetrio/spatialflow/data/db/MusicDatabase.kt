@@ -31,9 +31,7 @@ abstract class MusicDatabase : RoomDatabase() {
 
         fun getDatabase(context: Context): MusicDatabase {
             return INSTANCE ?: synchronized(this) {
-                val instance = open(context, "spatialflow_music_database")
-                INSTANCE = instance
-                instance
+                INSTANCE ?: open(context, "spatialflow_music_database").also { INSTANCE = it }
             }
         }
 

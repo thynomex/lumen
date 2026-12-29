@@ -2,6 +2,8 @@
 
 package com.codetrio.spatialflow.ui.settings.deezer
 
+import androidx.core.net.toUri
+import androidx.core.graphics.toColorInt
 import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import android.annotation.SuppressLint
 import android.content.ClipboardManager
@@ -387,7 +389,7 @@ fun DeezerSignInScreen(
                                     android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                                     android.view.ViewGroup.LayoutParams.MATCH_PARENT
                                 )
-                                setBackgroundColor(android.graphics.Color.parseColor("#121212"))
+                                setBackgroundColor("#121212".toColorInt())
 
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
@@ -469,7 +471,7 @@ fun DeezerSignInScreen(
                                             "window.chrome = window.chrome || { runtime: {} };",
                                             null
                                         )
-                                        val parsedUri = url?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
+                                        val parsedUri = url?.let { runCatching { it.toUri() }.getOrNull() }
                                         if (!hasCapturedArlAtomic.get() && isDeezerHost(parsedUri?.host)) {
                                             inspectAllDomainCookies()
                                         }

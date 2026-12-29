@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -239,9 +240,9 @@ fun TitleRingScene(
     data: ListeningRecapData,
     palette: RecapPalette,
     timeMs: () -> Long,
+    modifier: Modifier = Modifier,
     showGradientBackdrop: Boolean = true,
     fadeCardOnExit: Boolean = false,
-    modifier: Modifier = Modifier
 ) {
     Box(modifier = modifier.fillMaxSize()) {
         if (showGradientBackdrop) {
@@ -845,8 +846,8 @@ fun StatementRippleScene(
     data: ListeningRecapData,
     palette: RecapPalette,
     timeMs: () -> Long,
+    modifier: Modifier = Modifier,
     isExporting: Boolean = false,
-    modifier: Modifier = Modifier
 ) {
     val abEnd = RecapMotion.S5_RIPPLE_START_MS + RecapMotion.S5_AB_OVERLAP_MS
     val showPartA by remember(timeMs) {
@@ -1127,7 +1128,7 @@ fun SupportingStatScene(
             contentAlignment = Alignment.Center
         ) {
             val summaryLine = if (data.uniqueSongCount > 0) {
-                "${String.format("%,d", data.totalMinutes)} min · ${data.uniqueSongCount} songs"
+                "${String.format(LocalLocale.current.platformLocale, "%,d", data.totalMinutes)} min · ${data.uniqueSongCount} songs"
             } else {
                 data.supportingLine
             }

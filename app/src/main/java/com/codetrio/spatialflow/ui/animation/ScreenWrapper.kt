@@ -43,8 +43,8 @@ val LocalNavController = compositionLocalOf<NavController?> { null }
 
 @Composable
 fun ScreenWrapper(
-    navController: NavController? = LocalNavController.current,
     modifier: Modifier = Modifier,
+    navController: NavController? = LocalNavController.current,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     enableBlur: Boolean = true,
     content: @Composable () -> Unit

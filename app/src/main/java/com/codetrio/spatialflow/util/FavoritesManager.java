@@ -38,6 +38,11 @@ public class FavoritesManager {
         prefs.edit().putStringSet(KEY_FAVORITES, favorites).apply();
     }
 
+    /** Restore from the IO dispatcher and report persistence errors to the caller. */
+    public boolean replaceFavoriteIds(Set<String> ids) {
+        return prefs.edit().putStringSet(KEY_FAVORITES, new HashSet<>(ids)).commit();
+    }
+
     public Set<String> getFavoriteIds() {
         return new HashSet<>(prefs.getStringSet(KEY_FAVORITES, new HashSet<>()));
     }

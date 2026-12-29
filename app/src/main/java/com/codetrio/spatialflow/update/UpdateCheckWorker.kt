@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.update
 
+import androidx.core.content.edit
 import android.content.Context
 import android.util.Log
 import androidx.work.Constraints
@@ -48,7 +49,7 @@ class UpdateCheckWorker(
                 Log.d(TAG, "App is up to date (current: $currentVersion, latest: ${release.tagName})")
             }
 
-            prefs.edit().putLong("last_update_check", System.currentTimeMillis()).apply()
+            prefs.edit { putLong("last_update_check", System.currentTimeMillis()) }
             Result.success()
         } catch (e: Exception) {
             Log.e(TAG, "Error during periodic update check", e)

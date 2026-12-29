@@ -1,5 +1,7 @@
 package com.codetrio.spatialflow.ui.player.share.export
 
+import androidx.core.graphics.get
+import androidx.core.graphics.createBitmap
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -203,7 +205,7 @@ internal class VideoFrameRenderer(
             existing
         } else {
             existing?.recycle()
-            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { gpuFramesBuf[gpuTurn] = it }
+            createBitmap(width, height).also { gpuFramesBuf[gpuTurn] = it }
         }
         val ok = runCatching {
             val canvas = target.renderNode.beginRecording(width, height)
@@ -299,7 +301,7 @@ internal class VideoFrameRenderer(
             existing
         } else {
             existing?.recycle()
-            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { softwareFrames[softwareTurn] = it }
+            createBitmap(width, height).also { softwareFrames[softwareTurn] = it }
         }
         val frame = runCatching {
             bitmap.eraseColor(Color.TRANSPARENT)
@@ -357,7 +359,7 @@ private fun RenderedVideoFrame.isBlank(): Boolean {
         val y = (row * height + height / 2) / BLANK_CHECK_ROWS
         for (column in 0 until BLANK_CHECK_COLS) {
             val x = (column * width + width / 2) / BLANK_CHECK_COLS
-            if (Color.alpha(bitmap.getPixel(x, y)) != 0) return false
+            if (Color.alpha(bitmap[x, y]) != 0) return false
         }
     }
     return true

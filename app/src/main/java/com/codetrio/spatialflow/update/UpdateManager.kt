@@ -1,5 +1,7 @@
 package com.codetrio.spatialflow.update
 
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import com.codetrio.spatialflow.BuildConfig
 import android.app.Activity
 import android.app.DownloadManager
@@ -31,10 +33,9 @@ class UpdateManager(private val context: Context) {
 
         fun markDownloadHandled(context: Context, downloadId: Long) {
             if (downloadId <= 0L) return
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putLong(KEY_HANDLED_DOWNLOAD_ID, downloadId)
-                .apply()
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+                putLong(KEY_HANDLED_DOWNLOAD_ID, downloadId)
+            }
         }
     }
 
@@ -106,7 +107,7 @@ class UpdateManager(private val context: Context) {
         if (BuildConfig.BUILD_TYPE != "release") return -1L
         if (apkUrl.isBlank()) {
             try {
-                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES_LATEST_URL)).apply {
+                val browserIntent = Intent(Intent.ACTION_VIEW, RELEASES_LATEST_URL.toUri()).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(browserIntent)
@@ -147,7 +148,7 @@ class UpdateManager(private val context: Context) {
                 Log.w(TAG, "Failed to clean old update file before download", e)
             }
 
-            val uri = Uri.parse(apkUrl)
+            val uri = apkUrl.toUri()
             val request = DownloadManager.Request(uri).apply {
                 setTitle("Lumen Update")
                 setDescription("Downloading latest version...")
@@ -157,11 +158,11 @@ class UpdateManager(private val context: Context) {
 
             val downloadId = dm.enqueue(request)
 
-            prefs.edit()
-                .putLong(KEY_DOWNLOAD_ID, downloadId)
-                .putLong(KEY_HANDLED_DOWNLOAD_ID, -1L)
-                .putString("download_filename", "Lumen-update.apk")
-                .apply()
+            prefs.edit {
+                putLong(KEY_DOWNLOAD_ID, downloadId)
+                putLong(KEY_HANDLED_DOWNLOAD_ID, -1L)
+                putString("download_filename", "Lumen-update.apk")
+            }
 
             runOnUi {
                 val sb = Snackbar.make(rootView, "Downloading update...", Snackbar.LENGTH_LONG)

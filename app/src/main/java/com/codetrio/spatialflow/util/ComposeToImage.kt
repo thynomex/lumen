@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.util
 
+import androidx.core.graphics.scale
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -104,13 +105,13 @@ object ComposeToImage {
                 val scale = maxOf(width.toFloat() / srcW, height.toFloat() / srcH)
                 val scaledW = (srcW * scale).toInt().coerceAtLeast(1)
                 val scaledH = (srcH * scale).toInt().coerceAtLeast(1)
-                val scaledBitmap = Bitmap.createScaledBitmap(coverBitmap, scaledW, scaledH, true)
+                val scaledBitmap = coverBitmap.scale(scaledW, scaledH)
 
                 // Downscale for balanced smooth ambient blur
                 val downscaleFactor = 10
                 val blurW = (scaledW / downscaleFactor).coerceAtLeast(60)
                 val blurH = (scaledH / downscaleFactor).coerceAtLeast(60)
-                val smallBitmap = Bitmap.createScaledBitmap(scaledBitmap, blurW, blurH, true)
+                val smallBitmap = scaledBitmap.scale(blurW, blurH)
 
                 val effectiveRadius = (options.blurRadius * 1.15f).toInt().coerceIn(20, 55)
                 val blurredSmallBitmap = stackBlur(smallBitmap, effectiveRadius)
@@ -436,12 +437,12 @@ object ComposeToImage {
             val scale = maxOf(width.toFloat() / srcW, height.toFloat() / srcH)
             val scaledW = (srcW * scale).toInt().coerceAtLeast(1)
             val scaledH = (srcH * scale).toInt().coerceAtLeast(1)
-            val scaledBitmap = Bitmap.createScaledBitmap(coverBitmap, scaledW, scaledH, true)
+            val scaledBitmap = coverBitmap.scale(scaledW, scaledH)
 
             val downscaleFactor = 10
             val blurW = (scaledW / downscaleFactor).coerceAtLeast(60)
             val blurH = (scaledH / downscaleFactor).coerceAtLeast(60)
-            val smallBitmap = Bitmap.createScaledBitmap(scaledBitmap, blurW, blurH, true)
+            val smallBitmap = scaledBitmap.scale(blurW, blurH)
             val blurredSmallBitmap = stackBlur(smallBitmap, 38)
 
             val filterPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply {

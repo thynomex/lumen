@@ -2,6 +2,7 @@
 
 package com.codetrio.spatialflow.ui.settings.telegram
 
+import androidx.core.net.toUri
 import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import android.content.Context
 import android.content.Intent
@@ -177,7 +178,7 @@ fun TelegramBotChatScreen(
         if (button.callbackData == null) {
             button.url?.let { url ->
                 runCatching {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    val intent = Intent(Intent.ACTION_VIEW, url.toUri())
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     context.startActivity(intent)
                 }
@@ -237,7 +238,7 @@ fun TelegramBotChatScreen(
                     uniqueKey = track.fileUniqueId.ifEmpty { "${track.chatId}-${track.messageId}" },
                     data = track.albumCoverMinithumbnail,
                 )
-                dao.insertPlaylistSong(
+                dao.appendPlaylistSongs(listOf(
                     com.codetrio.spatialflow.data.db.PlaylistSongEntity(
                         playlistId = playlistId,
                         songId = track.mediaId,
@@ -247,8 +248,8 @@ fun TelegramBotChatScreen(
                         duration = track.durationSeconds * 1000L,
                         thumbnailUrl = artwork,
                         addedAt = System.currentTimeMillis(),
-                    ),
-                )
+                    )
+                ))
             }
             SnackbarController.showMessage("Added to \"${bot.title} Tracks\" playlist")
         }

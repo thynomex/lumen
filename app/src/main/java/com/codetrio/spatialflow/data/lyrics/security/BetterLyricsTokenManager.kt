@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.data.lyrics.security
 
+import androidx.core.content.edit
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -113,7 +114,7 @@ object BetterLyricsTokenManager {
         cachedJwt = null
         cachedExpiresAt = 0L
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().clear().apply()
+        prefs.edit { clear() }
     }
 
     fun getTokenStatus(context: Context): TokenStatus {
@@ -150,10 +151,10 @@ object BetterLyricsTokenManager {
         cachedJwt = token
         cachedExpiresAt = expiresAtSec
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
-            .putString(KEY_JWT, token)
-            .putLong(KEY_EXPIRES_AT, expiresAtSec)
-            .apply()
+        prefs.edit {
+            putString(KEY_JWT, token)
+            putLong(KEY_EXPIRES_AT, expiresAtSec)
+        }
         Log.i(TAG, "New unified JWT stored, expires in ${expiresAtSec - System.currentTimeMillis() / 1000}s")
     }
 

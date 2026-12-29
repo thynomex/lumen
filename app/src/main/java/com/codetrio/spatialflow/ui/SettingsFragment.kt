@@ -136,6 +136,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.NavGraphBuilder
 import com.codetrio.spatialflow.BuildConfig
+import com.codetrio.spatialflow.data.backup.BackupSelection
+import com.codetrio.spatialflow.data.backup.backupDirectories
+import com.codetrio.spatialflow.data.backup.backupWriter
+import com.codetrio.spatialflow.data.backup.readBackup
+import com.codetrio.spatialflow.data.backup.restore
 import com.codetrio.spatialflow.MainActivity
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.SpatialFlowApplication
@@ -168,7 +173,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -548,7 +554,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun onCleared() {
-        super.onCleared()
         prefs.unregisterOnSharedPreferenceChangeListener(preferenceListener)
     }
 
@@ -749,7 +754,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val _ignoreShortAudio = MutableStateFlow(prefs.getBoolean(KEY_IGNORE_SHORT_AUDIO, false))
     val ignoreShortAudio: StateFlow<Boolean> = _ignoreShortAudio.asStateFlow()
 
-    private val _ignoreShortAudioDuration = MutableStateFlow(prefs.getFloat(KEY_IGNORE_SHORT_AUDIO_DURATION, 30f))
+    private fun readShortAudioDuration(): Float =
+        (prefs.all[KEY_IGNORE_SHORT_AUDIO_DURATION] as? Number)?.toFloat() ?: 30f
+
+    private val _ignoreShortAudioDuration = MutableStateFlow(readShortAudioDuration())
     val ignoreShortAudioDuration: StateFlow<Float> = _ignoreShortAudioDuration.asStateFlow()
 
     fun setIgnoreShortAudio(enabled: Boolean) {
@@ -1209,7 +1217,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             val currentPaths = libraryPaths.value
             currentPaths.forEach { pathUriStr ->
                 try {
-                    val uri = Uri.parse(pathUriStr)
+                    val uri = pathUriStr.toUri()
                     val absolutePath = getPathFromUri(uri)
                     val file = File(absolutePath)
                     if (file.exists() && file.isDirectory) {
@@ -1310,7 +1318,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val songsCount: Int,
         val historyCount: Int,
         val downloadsManifestCount: Int,
-        val rawJsonObject: com.google.gson.JsonObject
+        val sections: Set<String>,
+        val fingerprint: List<Byte>
     )
 
     enum class RestoreMode {
@@ -1327,12 +1336,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun dismissDiscoveredBackupPrompt() {
-        prefs.edit().putBoolean("dismissed_restore_prompt", true).apply()
+        prefs.edit { putBoolean("dismissed_restore_prompt", true) }
         discoveredBackupPrompt.value = null
     }
 
     fun setAutoBackupEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean("auto_backup_enabled", enabled).apply()
+        prefs.edit { putBoolean("auto_backup_enabled", enabled) }
         autoBackupEnabled.value = enabled
         com.codetrio.spatialflow.data.backup.AutoBackupWorker.schedule(
             context = context,
@@ -1343,7 +1352,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setAutoBackupFreq(freq: String) {
-        prefs.edit().putString("auto_backup_freq", freq).apply()
+        prefs.edit { putString("auto_backup_freq", freq) }
         autoBackupFreq.value = freq
         com.codetrio.spatialflow.data.backup.AutoBackupWorker.schedule(
             context = context,
@@ -1353,27 +1362,30 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    fun getBackupsDir(): File {
-        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Lumen/Backups")
-        if (!dir.exists()) dir.mkdirs()
-        return dir
+    private fun inspectBackup(context: Context, uri: Uri): BackupSummaryData {
+        val file = if (uri.scheme == "file") uri.path?.let(::File) else null
+        val info = requireNotNull(context.contentResolver.openInputStream(uri)) { "Cannot read backup" }.readBackup()
+        return BackupSummaryData(
+            uri = uri,
+            fileName = file?.name ?: "External Backup",
+            fileSizeBytes = file?.length() ?: 0L,
+            version = info.version,
+            timestamp = info.timestamp ?: file?.lastModified() ?: 0L,
+            device = info.device,
+            settingsCount = info.counts["settings"] ?: 0,
+            favoritesCount = info.counts["favorites"] ?: 0,
+            playlistsCount = info.counts["playlists"] ?: 0,
+            songsCount = info.counts["playlist_songs"] ?: 0,
+            historyCount = info.counts["history"] ?: 0,
+            downloadsManifestCount = info.counts["downloads_manifest"] ?: 0,
+            sections = info.counts.keys,
+            fingerprint = info.fingerprint
+        )
     }
 
     fun scanLocalBackups(context: Context) {
         viewModelScope.launch(Dispatchers.IO) {
-            val candidateDirs = listOf(
-                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Lumen/Backups"),
-                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SpatialFlow/Backups"),
-                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Lumen"),
-                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SpatialFlow"),
-                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "Lumen/Backups"),
-                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "SpatialFlow/Backups"),
-                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "Lumen"),
-                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "SpatialFlow"),
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
-            )
-
+            val candidateDirs = context.backupDirectories()
             val foundFiles = mutableSetOf<File>()
             candidateDirs.forEach { dir ->
                 try {
@@ -1394,50 +1406,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             }
 
             val list = mutableListOf<BackupSummaryData>()
-            val gson = com.google.gson.Gson()
             foundFiles.forEach { file ->
+                ensureActive()
                 try {
-                    val jsonString = file.readText()
-                    val backupObj = gson.fromJson(jsonString, com.google.gson.JsonObject::class.java) ?: return@forEach
-
-                    val hasBackupMarkers = backupObj.has("settings") ||
-                        backupObj.has("favorites") ||
-                        backupObj.has("playlists") ||
-                        backupObj.has("playlist_songs") ||
-                        backupObj.has("version") ||
-                        backupObj.has("downloads_manifest") ||
-                        file.name.equals("backup.json", ignoreCase = true)
-
-                    if (!hasBackupMarkers) return@forEach
-
-                    val version = if (backupObj.has("version")) backupObj.get("version").asInt else 1
-                    val timestamp = if (backupObj.has("timestamp")) backupObj.get("timestamp").asLong else file.lastModified()
-                    val device = if (backupObj.has("device")) backupObj.get("device").asString else null
-
-                    val settingsCount = if (backupObj.has("settings")) backupObj.getAsJsonObject("settings")?.size() ?: 0 else 0
-                    val favoritesCount = if (backupObj.has("favorites")) backupObj.getAsJsonArray("favorites")?.size() ?: 0 else 0
-                    val playlistsCount = if (backupObj.has("playlists")) backupObj.getAsJsonArray("playlists")?.size() ?: 0 else 0
-                    val songsCount = if (backupObj.has("playlist_songs")) backupObj.getAsJsonArray("playlist_songs")?.size() ?: 0 else 0
-                    val historyCount = if (backupObj.has("history")) backupObj.getAsJsonArray("history")?.size() ?: 0 else 0
-                    val downloadsManifestCount = if (backupObj.has("downloads_manifest")) backupObj.getAsJsonArray("downloads_manifest")?.size() ?: 0 else 0
-
-                    list.add(
-                        BackupSummaryData(
-                            uri = Uri.fromFile(file),
-                            fileName = file.name,
-                            fileSizeBytes = file.length(),
-                            version = version,
-                            timestamp = timestamp,
-                            device = device,
-                            settingsCount = settingsCount,
-                            favoritesCount = favoritesCount,
-                            playlistsCount = playlistsCount,
-                            songsCount = songsCount,
-                            historyCount = historyCount,
-                            downloadsManifestCount = downloadsManifestCount,
-                            rawJsonObject = backupObj
-                        )
-                    )
+                    if (file.isFile) list.add(inspectBackup(context, Uri.fromFile(file)))
                 } catch (e: Exception) {
                     android.util.Log.w("SettingsViewModel", "Skipping invalid backup file ${file.name}", e)
                 }
@@ -1447,9 +1419,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 localBackups.value = sorted
                 val hasRestored = prefs.getBoolean("has_restored_backup", false)
                 val dismissedPrompt = prefs.getBoolean("dismissed_restore_prompt", false)
-                if (!hasRestored && !dismissedPrompt && sorted.isNotEmpty()) {
-                    discoveredBackupPrompt.value = sorted.firstOrNull()
-                }
+                discoveredBackupPrompt.value = sorted.firstOrNull()?.takeUnless { hasRestored || dismissedPrompt }
             }
         }
     }
@@ -1477,8 +1447,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 scanLocalBackups(context)
 
                 withContext(Dispatchers.Main) {
-                    onResult(true, "Saved to Lumen/Backups/${destFile.name}", Uri.fromFile(destFile))
+                    onResult(true, "Saved to ${destFile.absolutePath}", Uri.fromFile(destFile))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.e("SettingsViewModel", "Failed to export backup to default folder", e)
                 withContext(Dispatchers.Main) {
@@ -1496,6 +1468,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     if (file.exists()) file.delete()
                 }
                 scanLocalBackups(context)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.e("SettingsViewModel", "Failed to delete backup file", e)
             }
@@ -1505,45 +1479,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun inspectBackupFile(context: Context, uri: Uri, onResult: (BackupSummaryData?, String?) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val jsonString = context.contentResolver.openInputStream(uri)?.use { inputStream ->
-                    inputStream.bufferedReader().use { it.readText() }
-                } ?: throw Exception("Could not read file stream")
-
-                val gson = com.google.gson.Gson()
-                val backupObj = gson.fromJson(jsonString, com.google.gson.JsonObject::class.java)
-
-                val version = if (backupObj.has("version")) backupObj.get("version").asInt else 1
-                val timestamp = if (backupObj.has("timestamp")) backupObj.get("timestamp").asLong else 0L
-                val device = if (backupObj.has("device")) backupObj.get("device").asString else null
-
-                val settingsCount = if (backupObj.has("settings")) backupObj.getAsJsonObject("settings").size() else 0
-                val favoritesCount = if (backupObj.has("favorites")) backupObj.getAsJsonArray("favorites").size() else 0
-                val playlistsCount = if (backupObj.has("playlists")) backupObj.getAsJsonArray("playlists").size() else 0
-                val songsCount = if (backupObj.has("playlist_songs")) backupObj.getAsJsonArray("playlist_songs").size() else 0
-                val historyCount = if (backupObj.has("history")) backupObj.getAsJsonArray("history").size() else 0
-                val downloadsManifestCount = if (backupObj.has("downloads_manifest")) backupObj.getAsJsonArray("downloads_manifest").size() else 0
-
-                val fileName = if (uri.scheme == "file") File(uri.path ?: "").name else "External Backup"
-                val fileSizeBytes = if (uri.scheme == "file") File(uri.path ?: "").length() else 0L
-
-                val summary = BackupSummaryData(
-                    uri = uri,
-                    fileName = fileName,
-                    fileSizeBytes = fileSizeBytes,
-                    version = version,
-                    timestamp = timestamp,
-                    device = device,
-                    settingsCount = settingsCount,
-                    favoritesCount = favoritesCount,
-                    playlistsCount = playlistsCount,
-                    songsCount = songsCount,
-                    historyCount = historyCount,
-                    downloadsManifestCount = downloadsManifestCount,
-                    rawJsonObject = backupObj
-                )
+                val summary = inspectBackup(context, uri)
                 withContext(Dispatchers.Main) {
                     onResult(summary, null)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.e("SettingsViewModel", "Failed to inspect backup file", e)
                 withContext(Dispatchers.Main) {
@@ -1565,66 +1506,17 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val db = com.codetrio.spatialflow.data.db.MusicDatabase.getDatabase(context)
-                val playlistDao = db.playlistDao()
-
-                val backupObject = com.google.gson.JsonObject().apply {
-                    addProperty("version", 2)
-                    addProperty("timestamp", System.currentTimeMillis())
-                    addProperty("app_version", "1.0.0")
-                    addProperty("device", "${Build.MANUFACTURER} ${Build.MODEL}")
-
-                    if (includeSettings) {
-                        val settingsObj = com.google.gson.JsonObject()
-                        prefs.all.forEach { (key, value) ->
-                            when (value) {
-                                is Boolean -> settingsObj.addProperty(key, value)
-                                is Float -> settingsObj.addProperty(key, value)
-                                is Int -> settingsObj.addProperty(key, value)
-                                is Long -> settingsObj.addProperty(key, value)
-                                is String -> settingsObj.addProperty(key, value)
-                            }
-                        }
-                        add("settings", settingsObj)
-                    }
-
-                    if (includeFavorites) {
-                        val favManager = com.codetrio.spatialflow.util.FavoritesManager(context)
-                        val favArray = com.google.gson.JsonArray()
-                        favManager.favoriteIds.forEach { favArray.add(it) }
-                        add("favorites", favArray)
-                    }
-
-                    val gson = com.google.gson.Gson()
-                    if (includePlaylists) {
-                        val playlists = playlistDao.getAllPlaylists().first()
-                        val playlistSongsList = mutableListOf<com.codetrio.spatialflow.data.db.PlaylistSongEntity>()
-                        playlists.forEach { playlist ->
-                            val songs = playlistDao.getSongsForPlaylist(playlist.id).first()
-                            playlistSongsList.addAll(songs)
-                        }
-                        add("playlists", gson.toJsonTree(playlists))
-                        add("playlist_songs", gson.toJsonTree(playlistSongsList))
-                    }
-
-                    if (includeHistory) {
-                        val historyList = playlistDao.getAllHistoryEventsSync()
-                        add("history", gson.toJsonTree(historyList))
-                    }
-
-                    if (includeDownloadsManifest) {
-                        val downloadedSongs = com.codetrio.spatialflow.util.SongDownloader.getAllDownloadedSongs(context)
-                        add("downloads_manifest", gson.toJsonTree(downloadedSongs))
-                    }
-                }
-
-                context.contentResolver.openOutputStream(uri)?.use { outputStream ->
-                    outputStream.write(backupObject.toString().toByteArray())
-                }
+                val include = BackupSelection(
+                    includeSettings, includeFavorites, includePlaylists, includeHistory, includeDownloadsManifest
+                )
+                val write = context.backupWriter(prefs, include)
+                requireNotNull(context.contentResolver.openOutputStream(uri, "wt")) { "Cannot open backup output" }.use(write)
 
                 withContext(Dispatchers.Main) {
                     onResult(true, "Backup exported successfully")
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.e("SettingsViewModel", "Failed to export backup", e)
                 withContext(Dispatchers.Main) {
@@ -1647,41 +1539,21 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val backupObject = summary.rawJsonObject
-                val gson = com.google.gson.Gson()
-                val db = com.codetrio.spatialflow.data.db.MusicDatabase.getDatabase(context)
-                val playlistDao = db.playlistDao()
-                val favManager = com.codetrio.spatialflow.util.FavoritesManager(context)
-
-                if (restoreMode == RestoreMode.OVERWRITE) {
-                    if (restoreHistory) playlistDao.clearAllHistory()
-                }
-
-                if (restoreSettings && backupObject.has("settings")) {
-                    val settingsObj = backupObject.getAsJsonObject("settings")
-                    prefs.edit {
-                        settingsObj.entrySet().forEach { (key, jsonElement) ->
-                            if (jsonElement.isJsonPrimitive) {
-                                val prim = jsonElement.asJsonPrimitive
-                                if (prim.isBoolean) putBoolean(key, prim.asBoolean)
-                                else if (prim.isNumber) {
-                                    val num = prim.asNumber
-                                    when (key) {
-                                        KEY_VIBRATION_STRENGTH, KEY_CROSSFADE_DURATION, KEY_TARGET_LUFS -> putFloat(key, num.toFloat())
-                                        else -> {
-                                            try {
-                                                putInt(key, num.toInt())
-                                            } catch (_: Exception) {
-                                                putFloat(key, num.toFloat())
-                                            }
-                                        }
-                                    }
-                                }
-                                else if (prim.isString) putString(key, prim.asString)
-                            }
-                        }
-                    }
-
+                val selection = BackupSelection(
+                    restoreSettings, restoreFavorites, restorePlaylists, restoreHistory, restoreDownloadsManifest
+                )
+                val backup = requireNotNull(context.contentResolver.openInputStream(summary.uri)) {
+                    "Cannot reopen backup"
+                }.readBackup(selection)
+                require(backup.fingerprint == summary.fingerprint) { "Backup changed. Inspect it again before restoring." }
+                ensureActive()
+                backup.restore(
+                    com.codetrio.spatialflow.data.db.MusicDatabase.getDatabase(context), prefs,
+                    com.codetrio.spatialflow.util.FavoritesManager(context), restoreMode == RestoreMode.OVERWRITE
+                )
+                if (backup.settings != null) {
+                    _ignoreShortAudio.value = prefs.getBoolean(KEY_IGNORE_SHORT_AUDIO, false)
+                    _ignoreShortAudioDuration.value = readShortAudioDuration()
                     _darkMode.value = prefs.getBoolean(KEY_DARK_MODE, true)
                     _amoledBlack.value = prefs.getBoolean(KEY_AMOLED_BLACK, false)
                     _showAnimatedArt.value = prefs.getBoolean("show_animated_art", true)
@@ -1746,57 +1618,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     _seekBarStyle.value = prefs.getString(KEY_SEEKBAR_STYLE, "apple") ?: "apple"
                 }
 
-                if (restoreFavorites && backupObject.has("favorites")) {
-                    val favArray = backupObject.getAsJsonArray("favorites")
-                    favArray.forEach { element ->
-                        val idStr = element.asString
-                        idStr.toLongOrNull()?.let { idLong ->
-                            favManager.setFavorite(idLong, true)
-                        }
-                    }
-                }
-
-                if (restorePlaylists && backupObject.has("playlists")) {
-                    val typeTokenPlaylists = object :
-                        com.google.gson.reflect.TypeToken<List<com.codetrio.spatialflow.data.db.PlaylistEntity>>() {}.type
-                    val playlistsList: List<com.codetrio.spatialflow.data.db.PlaylistEntity> =
-                        gson.fromJson(backupObject.get("playlists"), typeTokenPlaylists)
-
-                    playlistsList.forEach { playlist ->
-                        playlistDao.insertPlaylist(playlist)
-                    }
-                }
-
-                if (restorePlaylists && backupObject.has("playlist_songs")) {
-                    val typeTokenSongs = object : com.google.gson.reflect.TypeToken<List<com.codetrio.spatialflow.data.db.PlaylistSongEntity>>() {}.type
-                    val songsList: List<com.codetrio.spatialflow.data.db.PlaylistSongEntity> = gson.fromJson(backupObject.get("playlist_songs"), typeTokenSongs)
-
-                    songsList.forEach { song ->
-                        playlistDao.insertPlaylistSong(song)
-                    }
-                }
-
-                if (restoreHistory && backupObject.has("history")) {
-                    val typeTokenHistory = object : com.google.gson.reflect.TypeToken<List<com.codetrio.spatialflow.data.db.HistoryEventEntity>>() {}.type
-                    val historyEvents: List<com.codetrio.spatialflow.data.db.HistoryEventEntity> = gson.fromJson(backupObject.get("history"), typeTokenHistory)
-
-                    historyEvents.forEach { event ->
-                        playlistDao.insertHistoryEvent(event)
-                    }
-                }
-
-                val manifestSongs = mutableListOf<com.codetrio.spatialflow.model.SongItem>()
-                if (restoreDownloadsManifest && backupObject.has("downloads_manifest")) {
-                    val typeTokenManifest = object : com.google.gson.reflect.TypeToken<List<com.codetrio.spatialflow.model.SongItem>>() {}.type
-                    val items: List<com.codetrio.spatialflow.model.SongItem> = gson.fromJson(backupObject.get("downloads_manifest"), typeTokenManifest)
-                    manifestSongs.addAll(items)
-                }
-
                 withContext(Dispatchers.Main) {
-                    prefs.edit().putBoolean("has_restored_backup", true).apply()
                     discoveredBackupPrompt.value = null
-                    onResult(true, "Backup imported successfully", manifestSongs)
+                    onResult(true, "Backup imported successfully", backup.downloads)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.e("SettingsViewModel", "Failed to import backup", e)
                 withContext(Dispatchers.Main) {

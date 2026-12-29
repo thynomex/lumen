@@ -26,11 +26,14 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
     <uses-permission android:name="android.permission.BLUETOOTH" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
-    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" tools:targetApi="s" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" tools:targetApi="tiramisu" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
+    <uses-feature android:name="android.hardware.wifi" android:required="false" />
 
     <!-- Android TV & Google TV Hardware Compatibility Flags -->
     <uses-feature
@@ -75,7 +78,7 @@
         android:theme="@style/Theme.SpatialFlow.Splash"
         android:networkSecurityConfig="@xml/network_security_config"
         android:enableOnBackInvokedCallback="true"
-        tools:targetApi="31">
+        tools:targetApi="33">
 
         <!-- Google Cast Jetpack Media3 Options Provider -->
         <meta-data
@@ -91,7 +94,6 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|density"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"
-            android:label="@string/app_name"
             android:theme="@style/Theme.SpatialFlow.Splash">
             <!-- Fallback intent filter for direct intent launches without duplicating launcher icon -->
             <intent-filter>
@@ -142,8 +144,10 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="spatialflowshare.vercel.app" android:pathPrefix="/s/" />
-                <data android:scheme="http" android:host="spatialflowshare.vercel.app" android:pathPrefix="/s/" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="spatialflowshare.vercel.app" />
+                <data android:pathPrefix="/s/" />
             </intent-filter>
 
             <!-- SpatialFlow Song Share Fallback Scheme -->
@@ -151,8 +155,9 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="spatialflow" android:host="song" />
-                <data android:scheme="lumen" android:host="song" />
+                <data android:scheme="spatialflow" />
+                <data android:scheme="lumen" />
+                <data android:host="song" />
             </intent-filter>
 
             <!-- Accept existing shared links. -->
@@ -174,7 +179,6 @@
             android:icon="@mipmap/ic_launcher"
             android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/app_name"
-            android:theme="@style/Theme.SpatialFlow.Splash"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -191,7 +195,6 @@
             android:icon="@mipmap/ic_launcher_filled_dark"
             android:roundIcon="@mipmap/ic_launcher_filled_dark"
             android:label="@string/app_name"
-            android:theme="@style/Theme.SpatialFlow.Splash"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -206,7 +209,6 @@
             android:icon="@mipmap/ic_launcher_filled_light"
             android:roundIcon="@mipmap/ic_launcher_filled_light"
             android:label="@string/app_name"
-            android:theme="@style/Theme.SpatialFlow.Splash"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -221,7 +223,6 @@
             android:icon="@mipmap/ic_launcher_nobg"
             android:roundIcon="@mipmap/ic_launcher_nobg"
             android:label="@string/app_name"
-            android:theme="@style/Theme.SpatialFlow.Splash"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -236,7 +237,6 @@
             android:icon="@mipmap/ic_launcher_stroked_dark"
             android:roundIcon="@mipmap/ic_launcher_stroked_dark"
             android:label="@string/app_name"
-            android:theme="@style/Theme.SpatialFlow.Splash"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -251,7 +251,6 @@
             android:icon="@mipmap/ic_launcher_stroked_light"
             android:roundIcon="@mipmap/ic_launcher_stroked_light"
             android:label="@string/app_name"
-            android:theme="@style/Theme.SpatialFlow.Splash"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

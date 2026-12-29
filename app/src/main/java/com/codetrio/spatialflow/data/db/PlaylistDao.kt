@@ -9,6 +9,16 @@ interface PlaylistDao {
     @Query("SELECT * FROM playlists ORDER BY createdAt DESC")
     fun getAllPlaylists(): Flow<List<PlaylistEntity>>
 
+    @Query("SELECT * FROM playlists ORDER BY createdAt DESC")
+    suspend fun backupPlaylists(): List<PlaylistEntity>
+
+    @Query("""
+        SELECT songs.* FROM playlist_songs AS songs
+        INNER JOIN playlists ON playlists.id = songs.playlistId
+        ORDER BY songs.playlistId, songs.position, songs.addedAt, songs.id
+    """)
+    suspend fun backupEntries(): List<PlaylistSongEntity>
+
     @Query("SELECT * FROM playlists WHERE id = :id LIMIT 1")
     suspend fun getPlaylistById(id: Long): PlaylistEntity?
 
@@ -39,8 +49,80 @@ interface PlaylistDao {
     @Query("DELETE FROM playlist_songs WHERE playlistId = :playlistId")
     suspend fun deleteAllSongsInPlaylist(playlistId: Long)
 
-    @Query("SELECT COUNT(*) FROM playlist_songs WHERE playlistId = :playlistId")
-    suspend fun getSongCountForPlaylistSync(playlistId: Long): Int
+    @Query("SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_songs WHERE playlistId = :playlistId")
+    suspend fun nextPosition(playlistId: Long): Int
+
+    @Transaction
+    suspend fun appendPlaylistSongs(songs: List<PlaylistSongEntity>) {
+        val playlistId = songs.firstOrNull()?.playlistId ?: return
+        val start = nextPosition(playlistId)
+        insertPlaylistSongs(songs.mapIndexed { index, song ->
+            require(song.playlistId == playlistId)
+            song.copy(id = 0, position = start + index)
+        })
+    }
+
+    @Query("SELECT * FROM playlists WHERE title = :title AND createdAt = :createdAt LIMIT 1")
+    suspend fun findPlaylist(title: String, createdAt: Long): PlaylistEntity?
+
+    @Query("SELECT * FROM playlist_songs WHERE playlistId = :playlistId ORDER BY position, addedAt, id")
+    suspend fun playlistEntries(playlistId: Long): List<PlaylistSongEntity>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM history_events WHERE songId = :songId AND timestamp = :timestamp AND duration = :duration)")
+    suspend fun hasPlay(songId: String, timestamp: Long, duration: Long): Boolean
+
+    @Query("DELETE FROM playlists")
+    suspend fun clearPlaylists()
+
+    @Query("DELETE FROM playlist_songs")
+    suspend fun clearPlaylistEntries()
+
+    @Transaction
+    suspend fun restoreLibrary(
+        playlists: List<PlaylistEntity>?,
+        songs: List<PlaylistSongEntity>,
+        history: List<HistoryEventEntity>?,
+        overwrite: Boolean
+    ) {
+        // Backup row IDs belong to the source database. Keep them only when unoccupied.
+        val byPlaylist = songs.groupBy { it.playlistId }
+        val ids = playlists.orEmpty().map { it.id }.toSet()
+        require(ids.size == playlists.orEmpty().size && ids.containsAll(byPlaylist.keys)) {
+            "Invalid playlist references in backup"
+        }
+        if (playlists != null && overwrite) {
+            clearPlaylistEntries()
+            clearPlaylists()
+        }
+        for (playlist in playlists.orEmpty()) {
+            val match = if (overwrite) null else findPlaylist(playlist.title, playlist.createdAt)
+            val target = match?.id ?: insertPlaylist(
+                if (getPlaylistById(playlist.id) == null) playlist else playlist.copy(id = 0)
+            )
+            val entries = byPlaylist[playlist.id].orEmpty()
+                .sortedWith(compareBy({ it.position }, { it.addedAt }))
+            if (match == null) {
+                insertPlaylistSongs(entries.map { it.copy(id = 0, playlistId = target) })
+            } else {
+                // Preserve intentional repeats while making repeated imports idempotent.
+                val existing = playlistEntries(target).groupingBy { it.songId to it.addedAt }
+                    .eachCount().toMutableMap()
+                val additions = entries.filter { song ->
+                    val key = song.songId to song.addedAt
+                    val count = existing[key] ?: 0
+                    if (count > 0) existing[key] = count - 1
+                    count == 0
+                }
+                appendPlaylistSongs(additions.map { it.copy(playlistId = target) })
+            }
+        }
+        if (history != null && overwrite) clearAllHistory()
+        for (event in history.orEmpty()) {
+            if (overwrite || !hasPlay(event.songId, event.timestamp, event.duration)) {
+                insertHistoryEvent(event.copy(eventId = 0))
+            }
+        }
+    }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertHistoryEvent(event: HistoryEventEntity): Long

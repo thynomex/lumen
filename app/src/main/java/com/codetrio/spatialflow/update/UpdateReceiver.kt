@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.update
 
+import androidx.core.net.toUri
 import android.app.DownloadManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -43,7 +44,7 @@ class UpdateReceiver : BroadcastReceiver() {
                     val uriString = if (uriIndex >= 0) cursor.getString(uriIndex) else null
 
                     if (uriString != null) {
-                        val path = Uri.parse(uriString).path
+                        val path = uriString.toUri().path
                         if (path != null) {
                             val apkFile = File(path)
                             if (apkFile.exists() && apkFile.length() > 0L) {
@@ -61,15 +62,11 @@ class UpdateReceiver : BroadcastReceiver() {
 
     private fun installApk(context: Context, apkFile: File) {
         try {
-            val apkUri: Uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                FileProvider.getUriForFile(
-                    context,
-                    context.packageName + ".fileprovider",
-                    apkFile
-                )
-            } else {
-                Uri.fromFile(apkFile)
-            }
+            val apkUri: Uri = FileProvider.getUriForFile(
+                context,
+                context.packageName + ".fileprovider",
+                apkFile
+            )
 
             val installIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(apkUri, "application/vnd.android.package-archive")

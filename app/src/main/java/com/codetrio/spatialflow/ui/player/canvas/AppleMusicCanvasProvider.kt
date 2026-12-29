@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.ui.player.canvas
 
+import androidx.core.content.edit
 import android.content.Context
 import android.util.Base64
 import android.util.Log
@@ -173,11 +174,10 @@ internal object AppleMusicCanvasProvider {
                             activeToken = tokenCandidate
                             tokenExpiryMs = exp
                             runCatching {
-                                SpatialFlowApplication.instance.getSharedPreferences("AppleMusicCache", Context.MODE_PRIVATE)
-                                    .edit()
-                                    .putString("cached_amp_token", tokenCandidate)
-                                    .putLong("cached_amp_token_exp", exp)
-                                    .apply()
+                                SpatialFlowApplication.instance.getSharedPreferences("AppleMusicCache", Context.MODE_PRIVATE).edit {
+                                    putString("cached_amp_token", tokenCandidate)
+                                    putLong("cached_amp_token_exp", exp)
+                                }
                             }
                         }
                         return@withContext tokenCandidate

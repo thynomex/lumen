@@ -98,20 +98,18 @@ object DolbyAtmosManager {
         val am = audioManager ?: return
 
         // 1. Audio device routing listener (API 23+)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            audioDeviceCallback = object : AudioDeviceCallback() {
-                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
-                    Log.d(TAG, "Audio device added, re-evaluating Atmos route...")
-                    refreshCapabilities()
-                }
-
-                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
-                    Log.d(TAG, "Audio device removed, re-evaluating Atmos route...")
-                    refreshCapabilities()
-                }
+        audioDeviceCallback = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                Log.d(TAG, "Audio device added, re-evaluating Atmos route...")
+                refreshCapabilities()
             }
-            am.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                Log.d(TAG, "Audio device removed, re-evaluating Atmos route...")
+                refreshCapabilities()
+            }
         }
+        am.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
 
         // 2. Spatializer state listener (API 32+)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2) {
@@ -259,7 +257,7 @@ object DolbyAtmosManager {
         val context = appContext ?: return
         val am = audioManager
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && audioDeviceCallback != null && am != null) {
+        if (audioDeviceCallback != null && am != null) {
             am.unregisterAudioDeviceCallback(audioDeviceCallback)
             audioDeviceCallback = null
         }

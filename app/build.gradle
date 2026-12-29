@@ -31,11 +31,11 @@ def myKeyPassword = localProps.getProperty('KEY_PASSWORD') ?: System.getenv("AND
 def isReleaseSigningReady = myKeystoreFile != null && myKeystorePassword != null && myKeyAlias != null && myKeyPassword != null
 
 android {
-    namespace 'com.codetrio.spatialflow'
+    namespace = 'com.codetrio.spatialflow'
     compileSdk 37
     def localSdkDir = localProps.getProperty('sdk.dir') ?: System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT")
     if (localSdkDir != null && new File(localSdkDir, "ndk/30.0.15729638").exists()) {
-        ndkVersion "30.0.15729638"
+        ndkVersion = "30.0.15729638"
     }
 
     // Fix for "App not installed" errors when sharing debug APKs
@@ -46,8 +46,8 @@ android {
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         minSdk 25
         targetSdk 37
-        versionCode 16
-        versionName "2.0.0"
+        versionCode 17
+        versionName "2.0.1"
 
         def gatewayUrl = (localProps.getProperty('COMMUNITY_GATEWAY_URL') ?: System.getenv("COMMUNITY_GATEWAY_URL") ?: "").trim()
         def handshakeSalt = (localProps.getProperty('APP_HANDSHAKE_SALT') ?: System.getenv("APP_HANDSHAKE_SALT") ?: "").trim()
@@ -155,7 +155,7 @@ android {
     externalNativeBuild {
         cmake {
             path file("src/main/cpp/CMakeLists.txt")
-            version "3.22.1"
+            version = "3.22.1"
         }
     }
 
@@ -178,9 +178,9 @@ android {
     }
 
     buildFeatures {
-        viewBinding true
-        buildConfig true
-        compose true
+        viewBinding = true
+        buildConfig = true
+        compose = true
     }
 
     testOptions {
@@ -194,7 +194,7 @@ android {
     buildTypes {
         release {
             minifyEnabled true
-            shrinkResources true
+            shrinkResources = true
             if (isReleaseSigningReady) {
                 signingConfig signingConfigs.release
             }
@@ -206,7 +206,7 @@ android {
             initWith release
             applicationIdSuffix '.perf'
             matchingFallbacks = ['release']
-            signingConfig signingConfigs.debug
+            signingConfig = signingConfigs.debug
         }
 
         debug {
@@ -216,17 +216,17 @@ android {
     }
 
     compileOptions {
-        coreLibraryDesugaringEnabled true
+        coreLibraryDesugaringEnabled = true
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
 
     splits {
         abi {
-            enable true
+            enable = true
             reset()
             include "armeabi-v7a", "arm64-v8a", "x86_64", "x86"
-            universalApk true
+            universalApk = true
         }
     }
 
@@ -264,7 +264,8 @@ configurations {
 
 dependencies {
     coreLibraryDesugaring libs.desugar.jdk.libs.nio
-    implementation fileTree(dir: 'libs', include: ['*.aar', '*.jar'])
+    implementation fileTree(dir: 'libs', include: ['*.aar'])
+    implementation libs.ffmpeg.kit
     implementation libs.androidx.compose.foundation
 
     implementation libs.kotlin.stdlib

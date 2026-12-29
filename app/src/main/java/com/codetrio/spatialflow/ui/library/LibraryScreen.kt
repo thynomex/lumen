@@ -487,17 +487,15 @@ fun LibraryScreen(
                             selectedGroupFilter = null
                         }
 
-                        val hasSdCard = remember(context, localSongs) {
-                            val externalDirs = androidx.core.content.ContextCompat.getExternalFilesDirs(context, null)
-                            val hasRemovableVolume = externalDirs.any { dir ->
+                        val songsSnapshot = localSongs
+                        val storage = rememberDeviceResult(context, songsSnapshot) {
+                            val removable = context.getExternalFilesDirs(null).any { dir ->
                                 dir != null && android.os.Environment.isExternalStorageRemovable(dir)
                             }
-                            val hasSdSongs = localSongs.any { song ->
-                                val p = song.path ?: song.data ?: ""
-                                p.startsWith("/storage/") && !p.startsWith("/storage/emulated")
-                            }
-                            hasRemovableVolume || hasSdSongs
+                            songsSnapshot.splitByStorage(removable)
                         }
+                        val hasSdCard = storage?.hasCard == true
+                        val storageSongs = if (hasSdCard && storageFilter == "SD_CARD") storage?.card else storage?.phone
 
                         PullToRefreshBox(
                             isRefreshing = isRefreshing,
@@ -585,11 +583,7 @@ fun LibraryScreen(
                                     // Shuffle Button (Left)
                                     Surface(
                                         onClick = {
-                                            val shuffled = localSongs.shuffled()
-                                            if (shuffled.isNotEmpty()) {
-                                                viewModel.setSongList(shuffled)
-                                                viewModel.playSong(shuffled.first())
-                                            }
+                                            viewModel.playSongsShuffled(localSongs)
                                         },
                                         shape = RoundedCornerShape(20.dp),
                                         color = MaterialTheme.colorScheme.primaryContainer
@@ -628,11 +622,7 @@ fun LibraryScreen(
                                                 onClick = {
                                                     if (hasSdCard) {
                                                         storageFilter = if (storageFilter == "PHONE") "SD_CARD" else "PHONE"
-                                                        val count = localSongs.count { s ->
-                                                            val p = s.path ?: s.data ?: ""
-                                                            if (storageFilter == "SD_CARD") p.startsWith("/storage/") && !p.startsWith("/storage/emulated")
-                                                            else !p.startsWith("/storage/") || p.startsWith("/storage/emulated")
-                                                        }
+                                                        val count = if (storageFilter == "SD_CARD") storage?.card?.size else storage?.phone?.size
                                                         val storageName = if (storageFilter == "SD_CARD") "SD Card" else "Internal Phone"
                                                         com.codetrio.spatialflow.ui.SnackbarController.showMessage("Switched to $storageName Storage ($count songs)")
                                                     } else {
@@ -688,29 +678,10 @@ fun LibraryScreen(
 
                                 Spacer(modifier = Modifier.height(4.dp))
 
-                                // Filter local songs by Storage Location & Search Query
-                                val storageFilteredSongs = remember(localSongs, storageFilter, hasSdCard) {
-                                    if (!hasSdCard) localSongs
-                                    else when (storageFilter) {
-                                        "SD_CARD" -> localSongs.filter { song ->
-                                            val p = song.path ?: song.data ?: ""
-                                            p.startsWith("/storage/") && !p.startsWith("/storage/emulated")
-                                        }
-                                        "PHONE" -> localSongs.filter { song ->
-                                            val p = song.path ?: song.data ?: ""
-                                            !p.startsWith("/storage/") || p.startsWith("/storage/emulated")
-                                        }
-                                        else -> localSongs
-                                    }
-                                }
-
-                                val filteredSongs = remember(storageFilteredSongs, searchQuery) {
-                                    if (searchQuery.isBlank()) storageFilteredSongs
-                                    else storageFilteredSongs.filter {
-                                        it.title.contains(searchQuery, ignoreCase = true) || it.artist.contains(searchQuery, ignoreCase = true)
-                                    }
-                                }
-
+                                val query = searchQuery
+                                val sortKey = deviceSortKey
+                                val ascending = sortAscending
+                                val tab = deviceSubTab
                                 if (selectedGroupFilter != null) {
                                     // Render Drilled-down songs list for selected Album/Artist/Folder
                                     val groupSongs = selectedGroupFilter!!.second
@@ -743,19 +714,23 @@ fun LibraryScreen(
                                             )
                                         }
                                     }
-                                } else if (deviceSubTab == "Songs") {
-                                    // ── SONGS SUB-TAB ──────────────────────────────────────
-                                    val sortedSongs = remember(filteredSongs, deviceSortKey, sortAscending) {
-                                        val list = when (deviceSortKey) {
-                                            "DATE_ADDED" -> filteredSongs.sortedByDescending { it.dateAdded }
-                                            "ARTIST" -> filteredSongs.sortedBy { it.artist.lowercase() }
-                                            "DURATION" -> filteredSongs.sortedByDescending { it.duration }
-                                            else -> filteredSongs.sortedBy { it.title.lowercase() }
-                                        }
-                                        if (sortAscending) list else list.reversed()
+                                } else if (storageSongs == null) {
+                                    Box(Modifier.fillMaxSize().weight(1f), contentAlignment = Alignment.Center) {
+                                        LoadingIndicator()
+                                    }
+                                } else if (tab == "Songs") {
+                                    val orderedSongs = rememberDeviceResult(storageSongs, sortKey, ascending) {
+                                        storageSongs.orderedSongs(sortKey, ascending)
+                                    }
+                                    val sortedSongs = if (orderedSongs == null || query.isBlank()) orderedSongs else {
+                                        rememberDeviceResult(orderedSongs, query) { orderedSongs.matchingSongs(query) }
                                     }
 
-                                    if (sortedSongs.isEmpty()) {
+                                    if (sortedSongs == null) {
+                                        Box(Modifier.fillMaxSize().weight(1f), contentAlignment = Alignment.Center) {
+                                            LoadingIndicator()
+                                        }
+                                    } else if (sortedSongs.isEmpty()) {
                                         Box(modifier = Modifier.fillMaxSize().weight(1f), contentAlignment = Alignment.Center) {
                                             Text(if (searchQuery.isNotEmpty()) "No matching songs found" else "No local songs found", color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
@@ -809,9 +784,10 @@ fun LibraryScreen(
                                     }
                                 } else {
                                     // ── ALBUMS / ARTISTS / FOLDERS SUB-TABS ─────────────────
-                                    val groupedItems = remember(filteredSongs, deviceSubTab, deviceSortKey, sortAscending) {
+                                    val groupedItems = rememberDeviceResult(storageSongs, query, tab, sortKey, ascending) {
+                                        val filteredSongs = storageSongs.matchingSongs(query)
                                         val map = LinkedHashMap<String, MutableList<SongItem>>()
-                                        when (deviceSubTab) {
+                                        when (tab) {
                                             "Albums" -> {
                                                 for (s in filteredSongs) {
                                                     val key = s.albumName?.trim()?.takeIf { it.isNotBlank() && !it.equals("<unknown>", ignoreCase = true) }
@@ -839,19 +815,23 @@ fun LibraryScreen(
                                             val firstSong = songs.firstOrNull()
                                             val art = firstSong?.getAlbumArtUri()
                                             val subtitle = "${songs.size} ${if (songs.size == 1) "song" else "songs"}"
-                                            DeviceGroupItem(name, subtitle, songs, art, isCircle = deviceSubTab == "Artists")
+                                            DeviceGroupItem(name, subtitle, songs, art, isCircle = tab == "Artists")
                                         }
 
-                                        val sortedList = when (deviceSortKey) {
+                                        val sortedList = when (sortKey) {
                                             "COUNT" -> list.sortedByDescending { it.songs.size }
                                             "ARTIST" -> list.sortedBy { it.songs.firstOrNull()?.artist?.lowercase() ?: "" }
                                             "PATH" -> list.sortedBy { it.title.lowercase() }
                                             else -> list.sortedBy { it.title.lowercase() }
                                         }
-                                        if (sortAscending) sortedList else sortedList.reversed()
+                                        if (ascending) sortedList else sortedList.reversed()
                                     }
 
-                                    if (groupedItems.isEmpty()) {
+                                    if (groupedItems == null) {
+                                        Box(Modifier.fillMaxSize().weight(1f), contentAlignment = Alignment.Center) {
+                                            LoadingIndicator()
+                                        }
+                                    } else if (groupedItems.isEmpty()) {
                                         Box(modifier = Modifier.fillMaxSize().weight(1f), contentAlignment = Alignment.Center) {
                                             Text("No ${deviceSubTab.lowercase()} found", color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
@@ -2091,11 +2071,7 @@ private fun LocalPlaylistDetailsBottomSheet(
 
                     OutlinedButton(
                         onClick = {
-                            val shuffled = songs.shuffled()
-                            viewModel.setSongList(shuffled)
-                            if (shuffled.isNotEmpty()) {
-                                viewModel.playSong(shuffled.first())
-                            }
+                            viewModel.playSongsShuffled(songs)
                             onDismiss()
                         },
                         modifier = Modifier.weight(1f),
@@ -2939,6 +2915,16 @@ private fun rememberAdaptiveGridCells(minSize: androidx.compose.ui.unit.Dp = 170
 }
 
 // ─── Device Files Helpers & Segmented View Toggle ──────────────────────────────────────
+
+// A new request gets its own state so a late search cannot replace a newer queue.
+@Composable
+private fun <T> rememberDeviceResult(vararg keys: Any?, compute: () -> T): T? {
+    val result = remember(*keys) { mutableStateOf<T?>(null) }
+    LaunchedEffect(result) {
+        result.value = withContext(Dispatchers.Default) { compute() }
+    }
+    return result.value
+}
 
 private data class DeviceGroupItem(
     val title: String,

@@ -64,8 +64,8 @@ import dev.chrisbanes.haze.HazeState
 fun VideoSongSwitchPill(
     isVideoModeEnabled: Boolean,
     onVideoModeChanged: (Boolean) -> Unit,
-    contentColor: Color = Color.Unspecified,
     modifier: Modifier = Modifier,
+    contentColor: Color = Color.Unspecified,
     backdrop: Backdrop? = null,
     hazeState: HazeState? = null
 ) {
@@ -121,6 +121,7 @@ fun VideoSongSwitchPill(
 @Composable
 fun PlayerHeaderBar(
     isLyricsModeEnabled: Boolean,
+    modifier: Modifier = Modifier,
     hasImmersiveArt: Boolean = false,
     currentSong: SongItem?,
     lyricsProgressAnim: Animatable<Float, AnimationVector1D>,
@@ -130,7 +131,6 @@ fun PlayerHeaderBar(
     onLyricsModeChanged: (Boolean) -> Unit,
     onShowPlayerOptions: () -> Unit,
     onShowLyricsOptions: () -> Unit,
-    modifier: Modifier = Modifier,
     isVideoModeEnabled: Boolean = false,
     onVideoModeChanged: ((Boolean) -> Unit)? = null,
     backdrop: Backdrop? = null,

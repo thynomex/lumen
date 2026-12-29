@@ -5,9 +5,11 @@
 
 package com.codetrio.spatialflow.ui.settings
 
+import androidx.compose.runtime.mutableIntStateOf
 import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import androidx.compose.material3.IconButtonDefaults
 import android.content.Intent
+import com.codetrio.spatialflow.data.backup.BackupSelection
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -100,7 +102,7 @@ fun BackupRestoreScreen(
     var showAutoBackupSheet by remember { mutableStateOf(false) }
     var inspectedSummary by remember { mutableStateOf<SettingsViewModel.BackupSummaryData?>(null) }
     var missingSongsList by remember { mutableStateOf<List<SongItem>?>(null) }
-    var totalManifestCount by remember { mutableStateOf(0) }
+    var totalManifestCount by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
         viewModel.scanLocalBackups(context)
@@ -291,7 +293,7 @@ fun BackupRestoreScreen(
                             content = {
                                 Column {
                                     Text("Create Local Backup", style = MaterialTheme.typography.bodyLarge)
-                                    Text("Save JSON backup directly to Downloads/Lumen/Backups/", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("Save to Downloads or app storage if unavailable", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             },
                             leadingContent = {
@@ -428,6 +430,7 @@ fun ExportOptionsBottomSheet(
     var incPlaylists by remember { mutableStateOf(true) }
     var incHistory by remember { mutableStateOf(true) }
     var incDownloads by remember { mutableStateOf(true) }
+    val selection = BackupSelection(incSettings, incFavorites, incPlaylists, incHistory, incDownloads)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -446,7 +449,7 @@ fun ExportOptionsBottomSheet(
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "Select elements to include in JSON backup (saved directly to Downloads/Lumen/Backups):",
+                text = "Choose what to include in the local JSON backup.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -520,8 +523,16 @@ fun ExportOptionsBottomSheet(
 
             Spacer(Modifier.height(12.dp))
 
+            if (!selection.hasSections) {
+                Text(
+                    text = "Select at least one section to back up.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Button(
                 onClick = { onConfirmExport(incSettings, incFavorites, incPlaylists, incHistory, incDownloads) },
+                enabled = selection.hasSections,
                 modifier = Modifier.fillMaxWidth(),
                 shapes = ExpressiveButtonTokens.shapes()
             ) {
@@ -617,7 +628,7 @@ fun BackupPreviewBottomSheet(
                 Spacer(Modifier.width(8.dp))
                 Column {
                     Text("Overwrite", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error)
-                    Text("Clean replace existing records", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Replace selected favorites, playlists and history. Apply saved preferences and offer to download missing tracks.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
@@ -632,7 +643,7 @@ fun BackupPreviewBottomSheet(
                     Text("Preferences (${summary.settingsCount} keys)", style = MaterialTheme.typography.bodyLarge)
                 }
             }
-            if (summary.favoritesCount > 0) {
+            if ("favorites" in summary.sections) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { resFavorites = !resFavorites }) {
                     Checkbox(checked = resFavorites, onCheckedChange = { resFavorites = it })
                     Icon(Icons.Rounded.Favorite, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
@@ -640,7 +651,7 @@ fun BackupPreviewBottomSheet(
                     Text("Favorites (${summary.favoritesCount} tracks)", style = MaterialTheme.typography.bodyLarge)
                 }
             }
-            if (summary.playlistsCount > 0) {
+            if ("playlists" in summary.sections) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { resPlaylists = !resPlaylists }) {
                     Checkbox(checked = resPlaylists, onCheckedChange = { resPlaylists = it })
                     Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
@@ -648,7 +659,7 @@ fun BackupPreviewBottomSheet(
                     Text("Playlists (${summary.playlistsCount} playlists, ${summary.songsCount} items)", style = MaterialTheme.typography.bodyLarge)
                 }
             }
-            if (summary.historyCount > 0) {
+            if ("history" in summary.sections) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { resHistory = !resHistory }) {
                     Checkbox(checked = resHistory, onCheckedChange = { resHistory = it })
                     Icon(Icons.Rounded.History, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
@@ -668,6 +679,7 @@ fun BackupPreviewBottomSheet(
             Spacer(Modifier.height(12.dp))
 
             Button(
+                enabled = resSettings || resFavorites || resPlaylists || resHistory || resDownloads,
                 onClick = { onConfirmRestore(restoreMode, resSettings, resFavorites, resPlaylists, resHistory, resDownloads) },
                 colors = if (restoreMode == SettingsViewModel.RestoreMode.OVERWRITE) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error) else ButtonDefaults.buttonColors(),
                 modifier = Modifier.fillMaxWidth(),
@@ -702,7 +714,7 @@ fun AutoBackupSettingsBottomSheet(
         ) {
             Text("Auto-Backup Schedule", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Text(
-                "Automatically generate local backups saved into Lumen/Backups/",
+                "Save backups to Downloads or app storage if unavailable",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

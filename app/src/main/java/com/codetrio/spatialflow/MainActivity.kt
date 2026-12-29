@@ -3,8 +3,8 @@
 
 package com.codetrio.spatialflow
 
+import androidx.compose.runtime.mutableFloatStateOf
 import android.Manifest
-import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
@@ -188,6 +188,7 @@ class MainActivity : AppCompatActivity() {
     private var isNavigating = false
 
     var audioService: AudioPlaybackService? = null
+    private var bindingRequested = false
     var isServiceBound = false
     lateinit var updateManager: UpdateManager
 
@@ -217,6 +218,15 @@ class MainActivity : AppCompatActivity() {
             Log.d(TAG, "Service disconnected")
             isServiceBound = false
             audioService = null
+            playerViewModel.audioService = null
+        }
+
+        override fun onBindingDied(name: ComponentName?) {
+            releaseAudioBinding()
+            playerViewModel.audioService = null
+            if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                ensureServiceRunning()
+            }
         }
     }
 
@@ -234,11 +244,6 @@ class MainActivity : AppCompatActivity() {
 
         setupSystemBars()
 
-        val runningService = AudioPlaybackService.currentInstance
-        if (runningService == null || runningService.player.playbackState == androidx.media3.common.Player.STATE_IDLE || runningService.player.playbackState == androidx.media3.common.Player.STATE_ENDED) {
-            playerViewModel.loadLastPlaybackState()
-        }
-
         // Request the highest refresh rate the display supports (90Hz / 120Hz / VRR).
         // Without this, Android's default rate selector stays at 60Hz for most apps.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -248,7 +253,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        startAudioService()
         // Permissions are now handled in Onboarding Screen
 
         systemScaleObserver = AppMotion.followSystemScale(this)
@@ -376,7 +380,7 @@ class MainActivity : AppCompatActivity() {
 
                 var editingSong by remember { mutableStateOf<SongItem?>(null) }
 
-                val playerExpansionFractionState = remember { mutableStateOf(0f) }
+                val playerExpansionFractionState = remember { mutableFloatStateOf(0f) }
                 LaunchedEffect(playerViewModel) {
                     playerViewModel.playerExpansionFraction.collect {
                         playerExpansionFractionState.value = it
@@ -1250,23 +1254,25 @@ class MainActivity : AppCompatActivity() {
         return currentTime - lastCheck > oneDayMillis
     }
 
-    private fun startAudioService() {
+    private fun ensureServiceRunning() {
+        if (bindingRequested || isDestroyed) return
         val serviceIntent = Intent(this, AudioPlaybackService::class.java)
         try {
             startService(serviceIntent)
         } catch (e: Exception) {
             Log.w(TAG, "startService failed, relying on bind: ${e.message}")
         }
-        bindService(serviceIntent, serviceConnection, BIND_AUTO_CREATE)
-        Log.d(TAG, "Audio service started and bound")
+        bindingRequested = bindService(serviceIntent, serviceConnection, BIND_AUTO_CREATE)
+        if (!bindingRequested) Log.w(TAG, "Audio service binding failed")
     }
 
-    private fun ensureServiceRunning() {
-        val manager = getSystemService(ACTIVITY_SERVICE) as? ActivityManager ?: return
-        val isRunning = manager.getRunningServices(Int.MAX_VALUE).any {
-            it.service.className == AudioPlaybackService::class.java.name
-        }
-        if (!isRunning) startAudioService()
+    // A successful bind must be released even before onServiceConnected arrives.
+    private fun releaseAudioBinding() {
+        if (!bindingRequested) return
+        unbindService(serviceConnection)
+        bindingRequested = false
+        isServiceBound = false
+        audioService = null
     }
 
     private fun checkAudioPermission() {
@@ -1353,15 +1359,9 @@ class MainActivity : AppCompatActivity() {
         systemScaleObserver?.let { contentResolver.unregisterContentObserver(it) }
         systemScaleObserver = null
         super.onDestroy()
-        if (isServiceBound) {
-            try {
-                unbindService(serviceConnection)
-            } catch (_: Exception) {
-                Log.d(TAG, "Service not bound, skipping unbind")
-            }
-            isServiceBound = false
-        }
+        releaseAudioBinding()
     }
+
     fun showSnackbar(message: String, duration: Int) {
         com.codetrio.spatialflow.ui.SnackbarController.showMessage(message)
     }

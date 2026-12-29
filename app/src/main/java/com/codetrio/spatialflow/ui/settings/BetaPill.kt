@@ -18,8 +18,8 @@ import androidx.compose.ui.unit.dp
  */
 @Composable
 fun BetaPill(
-    text: String = "Beta",
     modifier: Modifier = Modifier,
+    text: String = "Beta",
     containerColor: Color = MaterialTheme.colorScheme.tertiaryContainer,
     contentColor: Color = MaterialTheme.colorScheme.onTertiaryContainer,
 ) {

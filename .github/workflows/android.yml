@@ -34,3 +34,6 @@ jobs:
 
       - name: Build and check debug
         run: bash ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+
+      - name: Check 16 KiB native library alignment
+        run: python3 scripts/check_apk_alignment.py app/build/outputs/apk/debug/app-universal-debug.apk

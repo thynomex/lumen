@@ -32,6 +32,12 @@ class SkipDebouncer(
         return true
     }
 
+    // Queue edits move the selected entry without changing the deadline or transport intent.
+    fun rebasePendingTarget(index: Int) {
+        if (pendingTargetIndex == null) return
+        if (index < 0) cancel() else pendingTargetIndex = index
+    }
+
     fun skipTo(targetIndex: Int, maxQueueSize: Int) {
         if (maxQueueSize <= 0) return
         val validIndex = targetIndex.coerceIn(0, maxQueueSize - 1)

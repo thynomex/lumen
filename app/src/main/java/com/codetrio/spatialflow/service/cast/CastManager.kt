@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.service.cast
 
+import androidx.core.content.edit
 import android.annotation.SuppressLint
 import android.content.Context
 import android.net.ConnectivityManager
@@ -721,10 +722,9 @@ object CastManager {
 
     fun setStopReceiverOnDisconnect(context: Context, stopReceiver: Boolean) {
         try {
-            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putBoolean(KEY_STOP_RECEIVER_ON_DISCONNECT, stopReceiver)
-                .apply()
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+                putBoolean(KEY_STOP_RECEIVER_ON_DISCONNECT, stopReceiver)
+            }
         } catch (_: Throwable) {}
         _liveState.update { it.copy(stopReceiverOnDisconnect = stopReceiver) }
     }
@@ -881,16 +881,11 @@ object CastManager {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             if (cm == null) {
                 true
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            } else {
                 val network = cm.activeNetwork
                 val caps = cm.getNetworkCapabilities(network)
                 caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true ||
                     caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
-            } else {
-                @Suppress("DEPRECATION")
-                val info = cm.activeNetworkInfo
-                @Suppress("DEPRECATION")
-                info?.type == ConnectivityManager.TYPE_WIFI && info.isConnected
             }
         } catch (_: Throwable) {
             true

@@ -97,7 +97,7 @@ object TelegramChannelSync {
         val db = MusicDatabase.getDatabase(context)
         val dao = db.playlistDao()
         val insertedUniqueIds = mutableSetOf<String>()
-        var currentPosition = 0
+        var insertedCount = 0
 
         val filters = listOf(TelegramMessageFilter.AUDIO, TelegramMessageFilter.DOCUMENT)
         for (filter in filters) {
@@ -140,7 +140,6 @@ object TelegramChannelSync {
                                 album = title,
                                 duration = track.durationSeconds * 1000L,
                                 thumbnailUrl = artwork,
-                                position = currentPosition++,
                                 addedAt = track.dateSeconds.toLong() * 1000L,
                             ),
                         )
@@ -148,7 +147,8 @@ object TelegramChannelSync {
                 }
 
                 if (toInsert.isNotEmpty()) {
-                    dao.insertPlaylistSongs(toInsert)
+                    dao.appendPlaylistSongs(toInsert)
+                    insertedCount += toInsert.size
                 }
 
                 if (page.nextFromMessageId == 0L || page.nextFromMessageId == fromMessageId) {
@@ -157,7 +157,7 @@ object TelegramChannelSync {
                 fromMessageId = page.nextFromMessageId
             }
         }
-        Log.i(TAG, "sync($chatId): finished. Inserted $currentPosition tracks into playlist $targetPlaylistId")
+        Log.i(TAG, "sync($chatId): finished. Inserted $insertedCount tracks into playlist $targetPlaylistId")
     }
 
     private suspend fun fetchWithRetry(

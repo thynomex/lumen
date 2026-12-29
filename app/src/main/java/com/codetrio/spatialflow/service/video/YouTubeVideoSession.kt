@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.service.video
 
+import androidx.core.net.toUri
 import android.content.Context
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
@@ -61,7 +62,7 @@ private const val MaxBufferMs = 45_000
 private const val BufferToStartMs = 1_200
 private const val BufferToResumeMs = 2_000
 
-private val ManifestUri: Uri = Uri.parse("https://www.youtube.com/spatialflow-video.mpd")
+private val ManifestUri: Uri = "https://www.youtube.com/spatialflow-video.mpd".toUri()
 
 /**
  * Dedicated thread for video decoding operations.

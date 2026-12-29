@@ -10,7 +10,7 @@ pluginManagement {
         mavenCentral()
         mavenLocal()
         gradlePluginPortal()
-        maven { url 'https://jitpack.io' }
+        maven { url = 'https://jitpack.io' }
     }
 }
 plugins {
@@ -24,17 +24,17 @@ android {
             high {
                 r8 {
                     jvmOptions += ["-Xms1024m", "-Xmx4096m", "-XX:+UseParallelGC", "-XX:+HeapDumpOnOutOfMemoryError"]
-                    runInSeparateProcess true
+                    runInSeparateProcess = true
                 }
             }
             low {
                 r8 {
                     jvmOptions += ["-Xms512m", "-Xmx2048m", "-XX:+UseParallelGC"]
-                    runInSeparateProcess true
+                    runInSeparateProcess = true
                 }
             }
         }
-        defaultProfile "high"
+        defaultProfile = "high"
     }
 }
 
@@ -44,9 +44,9 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
-        maven { url 'https://jitpack.io' } 
-        maven { url "https://repo1.maven.org/maven2/" }
-        maven { url 'https://central.sonatype.com/repository/maven-snapshots/' }
+        maven { url = 'https://jitpack.io' }
+        maven { url = "https://repo1.maven.org/maven2/" }
+        maven { url = 'https://central.sonatype.com/repository/maven-snapshots/' }
     }
 }
 

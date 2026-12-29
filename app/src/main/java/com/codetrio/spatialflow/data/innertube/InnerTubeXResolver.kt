@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.data.innertube
 
+import androidx.core.net.toUri
 import android.util.LruCache
 import com.codetrio.spatialflow.data.innertube.BitChordCompat.nowMs
 import com.metrolist.innertubex.extraction.AudioQuality
@@ -224,7 +225,7 @@ object InnerTubeXResolver {
                 extractAudio(videoId = videoId)
             }
         } ?: return null
-        return android.net.Uri.parse(refreshed.url) to refreshed.headers
+        return refreshed.url.toUri() to refreshed.headers
     }
 
     private fun findMintedByNormalizedUrl(url: String): Extracted? {

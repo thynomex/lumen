@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.ui.library.recap.story.audio
 
+import androidx.core.net.toUri
 import android.content.Context
 import android.net.Uri
 import androidx.annotation.OptIn
@@ -206,16 +207,16 @@ internal class RecapSnippetController(
     private suspend fun resolveMedia(rawUri: String): Pair<MediaItem, DataSource.Factory?>? {
         val factory = dataSourceFactory
         if (factory != null) {
-            return MediaItem.fromUri(Uri.parse(rawUri)) to factory
+            return MediaItem.fromUri(rawUri.toUri()) to factory
         }
-        val parsed = Uri.parse(rawUri)
+        val parsed = rawUri.toUri()
         if (parsed.scheme.equals("innertube", ignoreCase = true)) {
             val videoId = parsed.host?.takeIf { it.isNotBlank() }
                 ?: parsed.schemeSpecificPart.removePrefix("//").substringBefore('?').substringBefore('/')
             val resolvedUrl = withContext(Dispatchers.IO) {
                 YouTubeMusic.getStreamUrl(videoId = videoId).getOrNull()
             } ?: return null
-            return MediaItem.fromUri(Uri.parse(resolvedUrl)) to null
+            return MediaItem.fromUri(resolvedUrl.toUri()) to null
         }
         return MediaItem.fromUri(parsed) to null
     }

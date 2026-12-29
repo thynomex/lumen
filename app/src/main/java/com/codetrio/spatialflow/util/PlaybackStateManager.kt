@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.util
 
+import androidx.core.content.edit
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
@@ -14,19 +15,17 @@ object PlaybackStateManager {
 
     private class Preferences(private val load: () -> SharedPreferences) : PlaybackPreferences {
         override fun string(key: String): String? = load().getString(key, null)
-        override fun putString(key: String, value: String): Boolean { load().edit().putString(key, value).apply(); return true }
+        override fun putString(key: String, value: String): Boolean { load().edit { putString(key, value) }; return true }
         override fun number(key: String, default: Long): Long = try { load().getLong(key, default) }
             catch (_: ClassCastException) { load().getInt(key, default.toInt()).toLong() }
         override fun contains(key: String): Boolean = load().contains(key)
-        override fun putLong(key: String, value: Long): Boolean { load().edit().putLong(key, value).apply(); return true }
+        override fun putLong(key: String, value: Long): Boolean { load().edit { putLong(key, value) }; return true }
         override fun remove(vararg keys: String) {
             val prefs = load()
             if (keys.none(prefs::contains)) return
-            val editor = prefs.edit()
-            keys.forEach(editor::remove)
-            editor.apply()
+            prefs.edit { keys.forEach(::remove) }
         }
-        override fun clear() { load().edit().clear().apply() }
+        override fun clear() { load().edit { clear() } }
     }
 
     @Synchronized
@@ -44,6 +43,10 @@ object PlaybackStateManager {
     @JvmStatic
     fun saveState(context: Context, currentSong: SongItem?, positionMs: Long, queue: List<SongItem>?, currentIndex: Int) {
         store(context).save(currentSong, positionMs, queue, currentIndex)
+    }
+
+    internal fun saveQueueEdit(context: Context, song: SongItem, positionMs: Long, queue: List<SongItem>, index: Int) {
+        store(context).save(song, positionMs, queue, index, immediate = true)
     }
 
     @JvmStatic fun savePosition(context: Context, positionMs: Long) = store(context).savePosition(positionMs)

@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.service.live
 
+import androidx.core.content.edit
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
@@ -114,7 +115,7 @@ class SpatialFlowLiveManager(private val context: Context) {
 
         fun setPresenceEnabled(context: Context, enabled: Boolean) {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit().putBoolean(KEY_ENABLED, enabled).apply()
+            prefs.edit { putBoolean(KEY_ENABLED, enabled) }
             activeInstance?.onPresenceSettingChanged(enabled) ?: run {
                 _liveStatus.value = if (enabled) LivePresenceStatus.IDLE else LivePresenceStatus.DISABLED
             }
@@ -489,7 +490,7 @@ class SpatialFlowLiveManager(private val context: Context) {
         var id = prefs.getString(KEY_INSTALLATION_ID, null)
         if (id == null || !isValidUUID(id)) {
             id = UUID.randomUUID().toString()
-            prefs.edit().putString(KEY_INSTALLATION_ID, id).apply()
+            prefs.edit { putString(KEY_INSTALLATION_ID, id) }
         }
         return id
     }
@@ -508,7 +509,7 @@ class SpatialFlowLiveManager(private val context: Context) {
                 id = UUID.randomUUID().toString()
             }
             currentSessionId = id
-            prefs.edit().putString(KEY_SESSION_ID, id).apply()
+            prefs.edit { putString(KEY_SESSION_ID, id) }
         }
         return id
     }
@@ -517,6 +518,6 @@ class SpatialFlowLiveManager(private val context: Context) {
         currentSessionId = null
         lastHeartbeatTimestampMs = 0L
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().remove(KEY_SESSION_ID).apply()
+        prefs.edit { remove(KEY_SESSION_ID) }
     }
 }

@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.data.lyrics
 
+import androidx.core.content.edit
 import android.content.Context
 import android.util.Log
 import com.codetrio.spatialflow.model.SongItem
@@ -37,7 +38,7 @@ object CustomLyricsStorage {
             
             // Mark in SharedPreferences for fast lookup
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit().putBoolean(getStorageKey(song), true).apply()
+            prefs.edit { putBoolean(getStorageKey(song), true) }
             Log.d(TAG, "Saved custom lyrics for track ${song.title}")
         } catch (e: Exception) {
             Log.e(TAG, "Error saving custom lyrics for ${song.title}", e)
@@ -68,7 +69,7 @@ object CustomLyricsStorage {
         try {
             val key = getStorageKey(song)
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit().remove(key).apply()
+            prefs.edit { remove(key) }
             val file = getLyricsFile(context, song)
             if (file.exists()) {
                 file.delete()

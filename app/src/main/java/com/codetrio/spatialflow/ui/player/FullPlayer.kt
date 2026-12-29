@@ -2,6 +2,7 @@
 
 package com.codetrio.spatialflow.ui.player
 
+import androidx.compose.runtime.mutableLongStateOf
 import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import android.app.Activity
 import android.content.ContextWrapper
@@ -150,12 +151,12 @@ fun FullPlayerScreen(
     accentColor: Color,
     context: Context,
     onCollapse: () -> Unit,
+    modifier: Modifier = Modifier,
     dragModifier: Modifier = Modifier,
     lyricsArtworkAnim: Animatable<Float, androidx.compose.animation.core.AnimationVector1D>,
     isPreparingLyrics: Boolean = false,
     allowCanvas: Boolean = true,
     allowRealtimeUpdates: Boolean = true,
-    modifier: Modifier = Modifier
 ) {
     val view = LocalView.current
     val isLyricsModeEnabled by viewModel.isLyricsModeEnabled.collectAsStateWithLifecycle()
@@ -462,6 +463,7 @@ fun FullPlayer(
     currentPositionProvider: () -> Int,
     onCollapse: () -> Unit,
     onPlayPauseClick: () -> Unit,
+    modifier: Modifier = Modifier,
     onRetryClick: () -> Unit = {},
     onPreviousClick: () -> Unit,
     onNextClick: () -> Unit,
@@ -488,7 +490,6 @@ fun FullPlayer(
     isPreparingLyrics: Boolean = false,
     allowCanvas: Boolean = true,
     allowRealtimeUpdates: Boolean = true,
-    modifier: Modifier = Modifier
 ) {
     val isDark = isSystemInDarkTheme()
     val canvasArtwork by viewModel.canvasArtwork.collectAsStateWithLifecycle()
@@ -683,7 +684,7 @@ fun FullPlayer(
     val isShuffleEnabled by viewModel.isShuffleEnabled.collectAsStateWithLifecycle()
     val repeatMode by viewModel.repeatMode.collectAsStateWithLifecycle()
     val currentSongIndex by viewModel.currentSongIndex.collectAsStateWithLifecycle()
-    val queuePeekOffset = remember { mutableStateOf(0f) }
+    val queuePeekOffset = remember { mutableFloatStateOf(0f) }
     val animatedPeekOffset = animateFloatAsState(
         targetValue = if (isQueueExpanded) 0f else queuePeekOffset.value,
         animationSpec = spring(
@@ -724,7 +725,7 @@ fun FullPlayer(
     var showPlayerOptionsSheet by remember { mutableStateOf(false) }
     var showCastBottomSheet by remember { mutableStateOf(false) }
     var showLyricsOptionsSheet by remember { mutableStateOf(false) }
-    var syncOffsetMs by remember { mutableStateOf(0L) }
+    var syncOffsetMs by remember { mutableLongStateOf(0L) }
     var selectedLyricForShare by remember { mutableStateOf<LyricLine?>(null) }
     var flightSourceForShare by remember { mutableStateOf<ShareFlightSource?>(null) }
     val sleepTimerMode by viewModel.sleepTimerMode.collectAsStateWithLifecycle()
@@ -1194,7 +1195,7 @@ fun FullPlayer(
                                 onProviderSelected = onProviderSelected,
                                 onOpenCastSheet = { showCastBottomSheet = true },
                                 placeholderSize = albumArtSize,
-                                videoModifier = Modifier
+                                modifier = Modifier
                                     .widthIn(max = albumArtSize)
                                     .heightIn(max = albumArtSize)
                             )
@@ -1430,7 +1431,7 @@ fun FullPlayer(
                                         onProviderSelected = onProviderSelected,
                                         onOpenCastSheet = { showCastBottomSheet = true },
                                         placeholderSize = albumArtSize,
-                                        videoModifier = Modifier.fillMaxSize()
+                                        modifier = Modifier.fillMaxSize()
                                     )
 
                                     Spacer(modifier = Modifier.height(16.dp))
@@ -1777,7 +1778,7 @@ private fun PlayerVideoOrCastStage(
     onProviderSelected: (String) -> Unit,
     onOpenCastSheet: () -> Unit,
     placeholderSize: Dp,
-    videoModifier: Modifier
+    modifier: Modifier
 ) {
     when {
         isCastingVideoToTv -> {
@@ -1841,7 +1842,7 @@ private fun PlayerVideoOrCastStage(
                         selectedLyricsProvider = selectedProvider,
                         onSelectLyricsProvider = onProviderSelected,
                         isVisible = isVisible,
-                        modifier = videoModifier
+                        modifier = modifier
                     )
                 }
             }

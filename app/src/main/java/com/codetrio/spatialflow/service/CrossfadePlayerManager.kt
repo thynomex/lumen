@@ -472,30 +472,38 @@ class CrossfadePlayerManager(
         }
     }
 
-    private fun releaseAudioEffectsOnly() {
-        try { equalizerEffect?.enabled = false; equalizerEffect?.release() } catch (_: Exception) {}
-        equalizerEffect = null
-        try { bassBoostEffect?.enabled = false; bassBoostEffect?.release() } catch (_: Exception) {}
-        bassBoostEffect = null
+    private fun releaseEffect(effect: android.media.audiofx.AudioEffect?) {
+        if (effect == null) return
         try {
-            loudnessEnhancer?.enabled = false
-            loudnessEnhancer?.setTargetGain(0)
-            loudnessEnhancer?.release()
-        } catch (_: Exception) {}
+            effect.enabled = false
+            if (effect is LoudnessEnhancer) effect.setTargetGain(0)
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "Could not reset audio effect", error)
+        } finally {
+            try {
+                effect.release()
+            } catch (error: RuntimeException) {
+                Log.w(TAG, "Could not release audio effect", error)
+            }
+        }
+    }
+
+    private fun releaseAudioEffectsOnly() {
+        releaseEffect(equalizerEffect)
+        equalizerEffect = null
+        releaseEffect(bassBoostEffect)
+        bassBoostEffect = null
+        releaseEffect(loudnessEnhancer)
         loudnessEnhancer = null
         mainReverbProcessor.clearBuffers()
     }
 
     private fun releaseNextAudioEffectsOnly() {
-        try { nextEqualizerEffect?.enabled = false; nextEqualizerEffect?.release() } catch (_: Exception) {}
+        releaseEffect(nextEqualizerEffect)
         nextEqualizerEffect = null
-        try { nextBassBoostEffect?.enabled = false; nextBassBoostEffect?.release() } catch (_: Exception) {}
+        releaseEffect(nextBassBoostEffect)
         nextBassBoostEffect = null
-        try {
-            nextLoudnessEnhancer?.enabled = false
-            nextLoudnessEnhancer?.setTargetGain(0)
-            nextLoudnessEnhancer?.release()
-        } catch (_: Exception) {}
+        releaseEffect(nextLoudnessEnhancer)
         nextLoudnessEnhancer = null
         nextReverbProcessor?.clearBuffers()
     }

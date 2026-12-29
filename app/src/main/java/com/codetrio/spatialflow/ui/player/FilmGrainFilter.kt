@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.ui.player
 
+import androidx.core.graphics.createBitmap
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.RuntimeShader
@@ -52,7 +53,7 @@ internal object NoiseTileCache {
         return synchronized(this) {
             cachedShader ?: run {
                 val size = 128
-                val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                val bitmap = createBitmap(size, size)
                 val pixels = IntArray(size * size)
                 val rng = Random(1337L)
                 for (i in pixels.indices) {

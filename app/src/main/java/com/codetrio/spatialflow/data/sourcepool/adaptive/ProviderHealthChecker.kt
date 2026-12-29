@@ -5,6 +5,7 @@ import androidx.annotation.DrawableRes
 import com.codetrio.spatialflow.BuildConfig
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.data.network.FastFallbackDns
+import com.codetrio.spatialflow.data.sourcepool.SourcePoolAccounts
 import com.codetrio.spatialflow.data.sourcepool.extensions.SpatialAddonRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -198,17 +199,19 @@ object ProviderHealthChecker {
         )
 
         // 5. Platform & Metadata Services Group
-        list.add(
-            ProviderEndpoint(
-                id = "community_gateway",
-                providerId = "gateway",
-                groupName = "Platform & Metadata",
-                displayName = "Community Gateway",
-                qualityLabel = "Live Source Discovery Feed",
-                rawUrl = BuildConfig.COMMUNITY_GATEWAY_URL.trim(),
-                iconRes = R.drawable.ic_archivetune
+        if (SourcePoolAccounts.gatewayBase().isNotBlank()) {
+            list.add(
+                ProviderEndpoint(
+                    id = "community_gateway",
+                    providerId = "gateway",
+                    groupName = "Platform & Metadata",
+                    displayName = "Community Gateway",
+                    qualityLabel = "Live Source Discovery Feed",
+                    rawUrl = SourcePoolAccounts.gatewayBase(),
+                    iconRes = R.drawable.ic_archivetune
+                )
             )
-        )
+        }
         if (BuildConfig.SOURCE_PROVIDER_URL.isNotBlank()) {
             list.add(
                 ProviderEndpoint(

@@ -77,7 +77,6 @@ import com.codetrio.spatialflow.ui.animation.animationSpeedLabel
 import com.codetrio.spatialflow.ui.theme.FontManager
 import com.codetrio.spatialflow.ui.theme.observeKey
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -86,6 +85,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.ui.account.AppIconPickerBottomSheet
+import com.codetrio.spatialflow.ui.account.AppIconPreview
 import androidx.compose.material.icons.rounded.GraphicEq
 import com.codetrio.spatialflow.ui.player.NavStyleBottomSheet
 import com.codetrio.spatialflow.ui.player.PlayerThemeBottomSheet
@@ -484,7 +484,7 @@ private fun NowPlayingSectionContent(
                 ListItem(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        prefs.edit().putBoolean("community_playlist_canvas", !communityCanvasEnabled).apply()
+                        prefs.edit { putBoolean("community_playlist_canvas", !communityCanvasEnabled) }
                     },
                     content = {
                         Column {
@@ -512,7 +512,7 @@ private fun NowPlayingSectionContent(
                             checked = communityCanvasEnabled,
                             onCheckedChange = { enabled ->
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                prefs.edit().putBoolean("community_playlist_canvas", enabled).apply()
+                                prefs.edit { putBoolean("community_playlist_canvas", enabled) }
                             }
                         )
                     },
@@ -586,7 +586,7 @@ private fun NowPlayingSectionContent(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clickable {
-                                                prefs.edit().putString("artwork_transition", value).apply()
+                                                prefs.edit { putString("artwork_transition", value) }
                                                 showTransitionDialog = false
                                             }
                                             .padding(vertical = 12.dp, horizontal = 8.dp),
@@ -595,7 +595,7 @@ private fun NowPlayingSectionContent(
                                         RadioButton(
                                             selected = (transition == value || (transition.isBlank() && value == "shuffle")),
                                             onClick = {
-                                                prefs.edit().putString("artwork_transition", value).apply()
+                                                prefs.edit { putString("artwork_transition", value) }
                                                 showTransitionDialog = false
                                             }
                                         )
@@ -632,11 +632,11 @@ private fun NowPlayingSectionContent(
                     trailingContent = {
                         Switch(
                             checked = filmGrainEnabled,
-                            onCheckedChange = { prefs.edit().putBoolean("lyrics_film_grain_enabled", it).apply() }
+                            onCheckedChange = { prefs.edit { putBoolean("lyrics_film_grain_enabled", it) } }
                         )
                     },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    modifier = Modifier.clickable { prefs.edit().putBoolean("lyrics_film_grain_enabled", !filmGrainEnabled).apply() }
+                    modifier = Modifier.clickable { prefs.edit { putBoolean("lyrics_film_grain_enabled", !filmGrainEnabled) } }
                 )
             }
         })
@@ -1389,10 +1389,8 @@ fun AppIconRow() {
             }
         },
         leadingContent = {
-            Icon(
-                painter = painterResource(id = currentIconOption.previewResId),
-                contentDescription = "App Icon",
-                tint = Color.Unspecified,
+            AppIconPreview(
+                icon = currentIconOption,
                 modifier = Modifier
                     .size(24.dp)
                     .clip(RoundedCornerShape(6.dp))
@@ -1461,7 +1459,7 @@ fun SplashAnimationShapeRow() {
             onDismissRequest = { showShapeBottomSheet = false },
             currentShapeId = currentShapeId,
             onShapeSelect = { shape ->
-                prefs.edit().putString("splash_animation_shape", shape.id).apply()
+                prefs.edit { putString("splash_animation_shape", shape.id) }
             }
         )
     }

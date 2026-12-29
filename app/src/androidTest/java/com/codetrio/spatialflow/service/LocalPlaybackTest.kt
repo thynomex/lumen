@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.service
 
+import android.app.Application
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -13,10 +14,16 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.codetrio.spatialflow.data.db.MusicDatabase
+import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import com.codetrio.spatialflow.domain.error.DataError
 import com.codetrio.spatialflow.domain.error.Result
 import com.codetrio.spatialflow.domain.repository.StreamRepository
 import com.codetrio.spatialflow.model.SongItem
+import com.antonkarpenko.ffmpegkit.FFmpegKit
+import com.antonkarpenko.ffmpegkit.FFprobeKit
+import com.antonkarpenko.ffmpegkit.ReturnCode
+import com.codetrio.spatialflow.util.FFmpegCommandBuilder
 import com.codetrio.spatialflow.util.PlaybackStateManager
 import com.google.common.util.concurrent.ListenableFuture
 import java.io.File
@@ -38,6 +45,111 @@ class LocalPlaybackTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
     private lateinit var service: AudioPlaybackService
+
+    @Test fun nativeAudioPackagingPreservesTagsForAllDownloadFormats() {
+        val input = File.createTempFile("lumen audio ", ".wav", context.cacheDir)
+        val marker = "test metadata marker"
+        try {
+            writeSilence(input, 500)
+            for (format in listOf("opus", "flac", "mp3")) {
+                val output = File(context.cacheDir, "${input.name}.$format")
+                try {
+                    val args = with(FFmpegCommandBuilder) {
+                        when (format) {
+                            "opus" -> buildOpusPackageArgs(input.path, output.path, false, lyrics = marker)
+                            "flac" -> buildFlacPackageArgs(input.path, output.path, lyrics = marker)
+                            else -> buildMp3PackageArgs(input.path, output.path, lyrics = marker)
+                        }
+                    }
+                    val session = FFmpegKit.executeWithArguments(args.toTypedArray())
+                    assertTrue("$format conversion failed", ReturnCode.isSuccess(session.returnCode))
+                    val info = FFprobeKit.getMediaInformation(output.path).mediaInformation
+                    assertTrue("$format metadata missing", info.allProperties.toString().contains(marker))
+                } finally {
+                    output.delete()
+                }
+            }
+        } finally {
+            input.delete()
+        }
+    }
+
+    @Test fun playNextAndShuffleEditsKeepTheSelectedTrackAndTheEditedQueue() {
+        val songs = (1L..7L).map { SongItem(it, "Track $it", "", 0, null, 0, 0, null) }
+        main {
+            val app = context.applicationContext as Application
+            val vm = PlayerSharedViewModel(app, MusicDatabase.getDatabase(app).playlistDao())
+            vm.setSongList(songs.take(5), 2)
+            vm.addToQueueNext(songs.first())
+            assertEquals(listOf(2L, 3L, 1L, 4L, 5L), vm.songList.value.map { it.id })
+            assertEquals(1, vm.currentSongIndex.value)
+            vm.setShuffleEnabled(true)
+            vm.addSongsToQueueNext(listOf(songs[1], songs[2], songs[5]))
+            vm.addToQueue(songs[6])
+            vm.removeSongAtIndex(vm.songList.value.indexOf(songs[3]))
+            vm.setShuffleEnabled(false)
+            assertEquals(listOf(3L, 2L, 6L, 1L, 5L, 7L), vm.songList.value.map { it.id })
+            assertEquals(0, vm.currentSongIndex.value)
+            vm.setShuffleEnabled(true)
+            vm.clearUpcomingQueue()
+            vm.setShuffleEnabled(false)
+            assertEquals(listOf(songs[2]), vm.songList.value)
+        }
+    }
+
+    @Test fun pausedQueueEditsPersistAndPendingSkipFollowsMovedDuplicate() {
+        val before = PlaybackStateManager.getLastSelection(context)
+        val position = PlaybackStateManager.getLastPosition(context)
+        val app = context.applicationContext as Application
+        val songs = listOf(1L, 2L, 1L, 4L).mapIndexed { index, id ->
+            SongItem(id, "Entry $index", "", 0, null, 0, 0, null)
+        }
+        val vm = main { PlayerSharedViewModel(app, MusicDatabase.getDatabase(app).playlistDao()) }
+        try {
+            main {
+                vm.setSongList(songs, 1)
+                vm.setCurrentSong(songs[1])
+                vm.setCurrentPosition(1700)
+                vm.reorderQueue(0, 3)
+            }
+            PlaybackStateManager.flush(context)
+            fun snapshot() = org.json.JSONObject(File(context.filesDir, "playback_queue.json").readText())
+            val edited = snapshot()
+            assertEquals(0, edited.getInt("index"))
+            assertEquals(4, edited.getJSONArray("queue").length())
+            assertEquals(2L, edited.getJSONArray("queue").getJSONObject(0).getLong("id"))
+            assertEquals(1700L, PlaybackStateManager.getLastPosition(context))
+            main {
+                vm.skipDebouncer.skipTo(3, 4)
+                vm.reorderQueue(3, 2)
+                assertTrue(vm.skipDebouncer.setPendingAutoPlay(false))
+                assertEquals(2, PlaybackStateManager.getLastIndex(context))
+                assertEquals(0L, PlaybackStateManager.getLastPosition(context))
+            }
+            SystemClock.sleep(350)
+            main {
+                assertFalse(vm.skipDebouncer.hasPendingTarget)
+                assertEquals(2, vm.currentSongIndex.value)
+                org.junit.Assert.assertSame(songs[0], vm.currentSong.value)
+            }
+            PlaybackStateManager.flush(context)
+            val saved = snapshot()
+            assertEquals(2, saved.getInt("index"))
+            assertEquals("Entry 0", saved.getJSONArray("queue").getJSONObject(2).getString("title"))
+            assertEquals("Entry 0", saved.getJSONObject("song").getString("title"))
+            main {
+                vm.clearAllExceptCurrent()
+                vm.removeSongAtIndex(0)
+            }
+            PlaybackStateManager.flush(context)
+            assertFalse(File(context.filesDir, "playback_queue.json").exists())
+        } finally {
+            main { vm.skipDebouncer.cancel() }
+            if (before == null) PlaybackStateManager.clear(context)
+            else PlaybackStateManager.saveState(context, before.song, position, before.queue, before.index)
+            PlaybackStateManager.flush(context)
+        }
+    }
 
     @Test fun rapidSkipsKeepTheFinalLocalTrackThroughSeekPauseAndResume() {
         val settings = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
@@ -271,7 +383,28 @@ class LocalPlaybackTest {
                 assertEquals(Player.STATE_IDLE, player.playbackState)
                 assertFalse(player.playWhenReady)
                 assertEquals(songs[3].id.toString(), player.currentMediaItem?.mediaId)
+                assertEquals(incoming.id, service.currentSong?.id)
             }
+
+            val restarted = ControlledResolver()
+            main {
+                service.streamRepository = restarted
+                controller.play()
+            }
+            restarted.awaitRequest()
+            main {
+                val player = service.getPlayerInstance()
+                assertEquals(songs[3].id.toString(), player.currentMediaItem?.mediaId)
+                assertFalse("Play restarted the outgoing track", player.playWhenReady)
+            }
+            restarted.result.complete(Result.Success(songs[2].contentUri.toString()))
+            await("Play after Stop did not start the selected track") {
+                it.currentMediaItem?.mediaId == incoming.id.toString() && it.isPlaying && it.currentPosition >= 200
+            }
+            main { assertTrack(queue, 2) }
+            PlaybackStateManager.flush(context)
+            assertEquals(incoming.id, PlaybackStateManager.getLastSong(context)?.id)
+            assertEquals(2, PlaybackStateManager.getLastIndex(context))
         } finally {
             main { service.streamRepository = originalRepository }
         }

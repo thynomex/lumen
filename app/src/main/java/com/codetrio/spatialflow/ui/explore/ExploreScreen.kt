@@ -38,9 +38,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -125,7 +127,17 @@ fun ExploreScreen(
     val homeListState = rememberLazyListState(
         prefetchStrategy = remember { LazyListPrefetchStrategy(nestedPrefetchItemCount = 2) }
     )
-    val searchListState = rememberLazyListState()
+    val search = viewModel.searchState.collectAsStateWithLifecycle()
+    val searchIdentity by remember(search) {
+        derivedStateOf { search.value.let { it.searchQuery to it.searchFilter } }
+    }
+    val hasSearchResults by remember(search) {
+        derivedStateOf { search.value.searchResults.isNotEmpty() }
+    }
+    // Keep the scroll position through paging and detail navigation, but start a new list
+    // when a different query or filter replaces the results, including on a cache hit.
+    val searchListState = key(searchIdentity) { rememberLazyListState() }
+    val latestSearchListState by rememberUpdatedState(searchListState)
 
     var isSearchActive by rememberSaveable { mutableStateOf(false) }
 
@@ -134,12 +146,9 @@ fun ExploreScreen(
         viewModel = viewModel,
         playerSharedViewModel = playerSharedViewModel,
         onScrollToTop = {
+            val list = latestSearchListState
             scope.launch {
-                try {
-                    searchListState.animateScrollToItem(0)
-                } catch (_: Exception) {
-                    searchListState.scrollToItem(0)
-                }
+                list.animateScrollToItem(0)
             }
         },
         onOpenSearch = {
@@ -192,15 +201,6 @@ fun ExploreScreen(
         }
     }
 
-    val searchResults by remember(viewModel) {
-        viewModel.searchState.map { it.searchResults }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(emptyList())
-
-    val searchQuery by remember(viewModel) {
-        viewModel.searchState.map { it.searchQuery }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle("")
-
-    val hasSearchResults = searchResults.isNotEmpty()
     val isSearchScrolledDown by remember(hasSearchResults, searchListState) {
         derivedStateOf {
             hasSearchResults && (searchListState.firstVisibleItemIndex > 0 || searchListState.firstVisibleItemScrollOffset > 50)
@@ -234,13 +234,13 @@ fun ExploreScreen(
         }
     }
 
+    val hasSearch = searchIdentity.first.isNotBlank() || hasSearchResults
     val hasActiveBackTarget = !isPlayerExpanded && (
         showCreditsForSong != null ||
         isAccountVisible ||
         isSearchActive ||
         detailScreenActive ||
-        searchQuery.isNotBlank() ||
-        searchResults.isNotEmpty()
+        hasSearch
     )
     androidx.activity.compose.BackHandler(enabled = hasActiveBackTarget) {
         when {
@@ -248,7 +248,7 @@ fun ExploreScreen(
             isAccountVisible -> isAccountVisible = false
             isSearchActive -> isSearchActive = false
             detailScreenActive -> handleDetailBack()
-            searchQuery.isNotBlank() || searchResults.isNotEmpty() -> viewModel.clearSearch()
+            hasSearch -> viewModel.clearSearch()
         }
     }
 

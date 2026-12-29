@@ -1,5 +1,7 @@
 package com.codetrio.spatialflow.discord
 
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import android.content.Context
 import android.net.Uri
 import android.util.Base64
@@ -115,7 +117,7 @@ object DiscordOAuthRepository {
         val challenge = sha256Base64Url(verifier)
         val scopes = "openid identify sdk.social_layer_presence"
 
-        val uri = Uri.parse(AUTHORIZATION_ENDPOINT)
+        val uri = AUTHORIZATION_ENDPOINT.toUri()
             .buildUpon()
             .appendQueryParameter("client_id", BuildConfig.DISCORD_APPLICATION_ID)
             .appendQueryParameter("response_type", "code")
@@ -136,11 +138,11 @@ object DiscordOAuthRepository {
     fun beginAuthorization(context: Context): DiscordAuthorizationSession {
         val session = createAuthorizationSession()
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
-            .putString(KEY_PENDING_STATE, session.state)
-            .putString(KEY_PENDING_VERIFIER, session.codeVerifier)
-            .putLong(KEY_PENDING_STARTED_AT, System.currentTimeMillis())
-            .apply()
+        prefs.edit {
+            putString(KEY_PENDING_STATE, session.state)
+            putString(KEY_PENDING_VERIFIER, session.codeVerifier)
+            putLong(KEY_PENDING_STARTED_AT, System.currentTimeMillis())
+        }
         return session
     }
 
@@ -218,11 +220,11 @@ object DiscordOAuthRepository {
         } else null
 
         if (verifier != null) {
-            prefs.edit()
-                .remove(KEY_PENDING_STATE)
-                .remove(KEY_PENDING_VERIFIER)
-                .remove(KEY_PENDING_STARTED_AT)
-                .apply()
+            prefs.edit {
+                remove(KEY_PENDING_STATE)
+                remove(KEY_PENDING_VERIFIER)
+                remove(KEY_PENDING_STARTED_AT)
+            }
         }
 
         return verifier
@@ -308,15 +310,15 @@ object DiscordOAuthRepository {
 
     fun clearSession(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
-            .remove(KEY_TOKEN)
-            .remove(KEY_REFRESH_TOKEN)
-            .remove(KEY_TOKEN_EXPIRES_AT)
-            .remove(KEY_USER_ID)
-            .remove(KEY_USERNAME)
-            .remove(KEY_DISPLAY_NAME)
-            .remove(KEY_AVATAR_URL)
-            .apply()
+        prefs.edit {
+            remove(KEY_TOKEN)
+            remove(KEY_REFRESH_TOKEN)
+            remove(KEY_TOKEN_EXPIRES_AT)
+            remove(KEY_USER_ID)
+            remove(KEY_USERNAME)
+            remove(KEY_DISPLAY_NAME)
+            remove(KEY_AVATAR_URL)
+        }
     }
 
     private fun exchangeAuthorizationCode(code: String, codeVerifier: String): TokenResponse =

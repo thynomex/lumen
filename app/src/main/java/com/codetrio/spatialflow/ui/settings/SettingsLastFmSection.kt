@@ -5,6 +5,7 @@
 
 package com.codetrio.spatialflow.ui.settings
 
+import androidx.core.net.toUri
 import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import androidx.compose.material3.IconButtonDefaults
 import android.content.Intent
@@ -201,7 +202,7 @@ private fun ScopedLastFmProfileHeroCard(viewModel: LastFmViewModel) {
         onOpenProfile = {
             val profileUrl = "https://www.last.fm/user/$username"
             runCatching {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(profileUrl)))
+                context.startActivity(Intent(Intent.ACTION_VIEW, profileUrl.toUri()))
             }.onFailure {
                 com.codetrio.spatialflow.ui.SnackbarController.showMessage("No browser app found to open link")
             }
@@ -307,7 +308,7 @@ private fun ScopedRecentTracksTab(viewModel: LastFmViewModel) {
                             onClick = {
                                 if (track.url.isNotBlank()) {
                                     runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(track.url)))
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, track.url.toUri()))
                                     }.onFailure {
                                         com.codetrio.spatialflow.ui.SnackbarController.showMessage("No browser app found to open link")
                                     }
@@ -396,7 +397,7 @@ private fun ScopedTopTracksTab(viewModel: LastFmViewModel) {
                                 onClick = {
                                     if (track.url.isNotBlank()) {
                                         runCatching {
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(track.url)))
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, track.url.toUri()))
                                         }.onFailure {
                                             com.codetrio.spatialflow.ui.SnackbarController.showMessage("No browser app found to open link")
                                         }
@@ -456,7 +457,7 @@ private fun ScopedLovedTracksTab(viewModel: LastFmViewModel) {
                             onClick = {
                                 if (track.url.isNotBlank()) {
                                     runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(track.url)))
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, track.url.toUri()))
                                     }.onFailure {
                                         com.codetrio.spatialflow.ui.SnackbarController.showMessage("No browser app found to open link")
                                     }

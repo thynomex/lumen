@@ -2,8 +2,6 @@ package com.codetrio.spatialflow.data.backup
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.os.Build
-import android.os.Environment
 import android.util.Log
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -11,19 +9,10 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import com.codetrio.spatialflow.data.db.MusicDatabase
-import com.codetrio.spatialflow.data.db.PlaylistSongEntity
-import com.codetrio.spatialflow.util.FavoritesManager
-import com.codetrio.spatialflow.util.SongDownloader
-import com.google.gson.Gson
-import com.google.gson.JsonArray
-import com.google.gson.JsonObject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -46,6 +35,8 @@ class AutoBackupWorker(
             val dest = writeBackupJson(applicationContext, prefs)
             Log.d(TAG, "Scheduled backup saved to ${dest.absolutePath}")
             Result.success()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Scheduled auto-backup failed: ${e.message}")
             Result.retry()
@@ -56,28 +47,6 @@ class AutoBackupWorker(
         private const val TAG = "AutoBackupWorker"
         const val WORK_NAME = "spatialflow_periodic_auto_backup"
 
-        fun resolveBackupsDir(context: Context): File {
-            val publicDir = File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                "Lumen/Backups"
-            )
-            return try {
-                if (publicDir.exists() || publicDir.mkdirs()) {
-                    if (publicDir.canWrite()) publicDir else fallbackDir(context)
-                } else {
-                    fallbackDir(context)
-                }
-            } catch (_: Exception) {
-                fallbackDir(context)
-            }
-        }
-
-        private fun fallbackDir(context: Context): File {
-            val base = context.getExternalFilesDir("Backups") ?: File(context.filesDir, "Backups")
-            if (!base.exists()) base.mkdirs()
-            return base
-        }
-
         suspend fun writeBackupJson(
             context: Context,
             prefs: SharedPreferences,
@@ -87,69 +56,10 @@ class AutoBackupWorker(
             includeHistory: Boolean = true,
             includeDownloadsManifest: Boolean = true
         ): File = withContext(Dispatchers.IO) {
-            val dir = resolveBackupsDir(context)
-            val timeName = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
-            val destFile = File(dir, "lumen_backup_$timeName.json")
-
-            val db = MusicDatabase.getDatabase(context)
-            val playlistDao = db.playlistDao()
-
-            val backupObject = JsonObject().apply {
-                addProperty("version", 2)
-                addProperty("timestamp", System.currentTimeMillis())
-                addProperty("app_version", "1.0.0")
-                addProperty("device", "${Build.MANUFACTURER} ${Build.MODEL}")
-
-                if (includeSettings) {
-                    val settingsObj = JsonObject()
-                    prefs.all.forEach { (key, value) ->
-                        when (value) {
-                            is Boolean -> settingsObj.addProperty(key, value)
-                            is Float -> settingsObj.addProperty(key, value)
-                            is Int -> settingsObj.addProperty(key, value)
-                            is Long -> settingsObj.addProperty(key, value)
-                            is String -> settingsObj.addProperty(key, value)
-                        }
-                    }
-                    add("settings", settingsObj)
-                }
-
-                if (includeFavorites) {
-                    val favManager = FavoritesManager(context)
-                    val favArray = JsonArray()
-                    favManager.favoriteIds.forEach { favArray.add(it) }
-                    add("favorites", favArray)
-                }
-
-                val gson = Gson()
-                if (includePlaylists) {
-                    val playlists = playlistDao.getAllPlaylists().first()
-                    val playlistSongsList = mutableListOf<PlaylistSongEntity>()
-                    playlists.forEach { playlist ->
-                        playlistSongsList.addAll(playlistDao.getSongsForPlaylist(playlist.id).first())
-                    }
-                    add("playlists", gson.toJsonTree(playlists))
-                    add("playlist_songs", gson.toJsonTree(playlistSongsList))
-                }
-
-                if (includeHistory) {
-                    add("history", gson.toJsonTree(playlistDao.getAllHistoryEventsSync()))
-                }
-
-                if (includeDownloadsManifest) {
-                    add("downloads_manifest", gson.toJsonTree(SongDownloader.getAllDownloadedSongs(context)))
-                }
-            }
-
-            try {
-                destFile.writeText(backupObject.toString())
-                destFile
-            } catch (e: Exception) {
-                // Scoped storage on Android 11+ can block background writes to public Downloads
-                val safeFile = File(fallbackDir(context), destFile.name)
-                safeFile.writeText(backupObject.toString())
-                safeFile
-            }
+            val include = BackupSelection(
+                includeSettings, includeFavorites, includePlaylists, includeHistory, includeDownloadsManifest
+            )
+            context.saveBackup(context.backupWriter(prefs, include))
         }
 
         fun schedule(

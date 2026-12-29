@@ -807,7 +807,6 @@ fun FinalShareCardScene(
         )
 
         SharedGiantWordBackdrop(
-            word = "SPATIALFLOW",
             seconds = { RecapWordClock.secondsNow() },
             color = {
                 val localMs = (timeMs() - RecapScene.FinalShareCard.startMs).coerceAtLeast(0L)

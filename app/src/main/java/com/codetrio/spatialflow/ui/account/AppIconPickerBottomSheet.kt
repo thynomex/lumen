@@ -1,6 +1,6 @@
 package com.codetrio.spatialflow.ui.account
 
-import androidx.compose.foundation.Image
+import androidx.appcompat.content.res.AppCompatResources
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,12 +33,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.util.AppIconManager
+import com.codetrio.spatialflow.util.AppIconOption
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -68,7 +74,7 @@ fun AppIconPickerBottomSheet(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Choose your custom Spatial Flow launcher icon",
+                text = "Choose your ${stringResource(R.string.app_name)} launcher icon",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -104,10 +110,8 @@ fun AppIconPickerBottomSheet(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Image(
-                                    painter = painterResource(id = icon.previewResId),
-                                    contentDescription = icon.title,
-                                    contentScale = ContentScale.Fit,
+                                AppIconPreview(
+                                    icon = icon,
                                     modifier = Modifier
                                         .size(56.dp)
                                         .padding(4.dp)
@@ -146,4 +150,23 @@ fun AppIconPickerBottomSheet(
             }
         }
     }
+}
+
+// Let Android apply the launcher mask. Compose painterResource cannot load adaptive icons.
+@Composable
+internal fun AppIconPreview(icon: AppIconOption, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val drawable = remember(context, LocalConfiguration.current, icon.iconResId) {
+        requireNotNull(AppCompatResources.getDrawable(context, icon.iconResId))
+    }
+    Box(
+        modifier
+            .semantics { contentDescription = icon.title }
+            .drawWithCache {
+                drawable.setBounds(0, 0, size.width.toInt(), size.height.toInt())
+                onDrawBehind {
+                    drawIntoCanvas { drawable.draw(it.nativeCanvas) }
+                }
+            }
+    )
 }

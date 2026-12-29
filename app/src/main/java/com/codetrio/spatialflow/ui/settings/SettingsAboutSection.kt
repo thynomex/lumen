@@ -5,7 +5,6 @@
 
 package com.codetrio.spatialflow.ui.settings
 
-import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import android.graphics.Matrix
 import android.graphics.RectF
 import android.os.Build
@@ -24,6 +23,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,17 +37,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Update
 import androidx.compose.material.icons.rounded.Waves
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -116,11 +115,7 @@ fun AboutScreen(
     val appInfo = context.applicationInfo
     val targetSdk = remember { appInfo?.targetSdkVersion ?: 35 }
     val minSdk = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            appInfo?.minSdkVersion ?: 25
-        } else {
-            25
-        }
+        appInfo?.minSdkVersion ?: 25
     }
     val runningAndroidVersion = remember { Build.VERSION.RELEASE ?: "14" }
     val runningApiLevel = Build.VERSION.SDK_INT
@@ -341,7 +336,7 @@ fun AboutScreen(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     // ─── 4. Developer Credits Showcase ──────────────────────────────
                     Text(
-                        text = "Built on SpatialFlow",
+                        text = "Developer",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -680,8 +675,8 @@ private fun BentoSpecCard(
     category: String,
     title: String,
     subtitle: String,
+    modifier: Modifier = Modifier,
     badge: String? = null,
-    modifier: Modifier = Modifier
 ) {
     Surface(
         modifier = modifier,
@@ -765,7 +760,8 @@ private fun BentoSpecCard(
  */
 @Composable
 fun CreditsCard(onOpenUrl: (String) -> Unit) {
-    val context = LocalContext.current
+    val developer = "thynomex"
+    val profileUrl = "https://github.com/$developer"
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
@@ -876,17 +872,15 @@ fun CreditsCard(onOpenUrl: (String) -> Unit) {
 
                 // Profile Picture
                 SpatialImage(
-                    model = "https://github.com/MythicalSHUB.png",
-                    contentDescription = "Shubham Karande",
-                    size = ImageSemanticSize.AvatarSmall,
+                    model = "$profileUrl.png",
+                    contentDescription = developer,
+                    size = ImageSemanticSize.ThumbnailMedium,
                     shape = imageMaskShape,
                     innerBorder = null,
                     showShimmer = false,
-                    onState = { state ->
-                        if (state is coil.compose.AsyncImagePainter.State.Success) {
-                            isImageLoading = false
-                        }
-                    },
+                    error = painterResource(R.drawable.ic_github),
+                    onSuccess = { isImageLoading = false },
+                    onError = { isImageLoading = false },
                     modifier = Modifier
                         .size(108.dp)
                         .clip(imageMaskShape)
@@ -950,7 +944,7 @@ fun CreditsCard(onOpenUrl: (String) -> Unit) {
             }
 
             Text(
-                text = "Shubham Karande",
+                text = developer,
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -958,7 +952,7 @@ fun CreditsCard(onOpenUrl: (String) -> Unit) {
             )
 
             Text(
-                text = "Creator of SpatialFlow",
+                text = "Creator of Lumen",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp)
@@ -971,8 +965,8 @@ fun CreditsCard(onOpenUrl: (String) -> Unit) {
             ) {
                 SocialIconButton(
                     icon = R.drawable.ic_github,
-                    label = "GitHub",
-                    onClick = { onOpenUrl("https://github.com/MythicalSHUB") }
+                    label = "Open $developer's GitHub profile",
+                    onClick = { onOpenUrl(profileUrl) }
                 )
             }
         }
@@ -983,7 +977,8 @@ private data class ContributorProfile(
     val name: String,
     val subtitle: String,
     val avatarUrl: String,
-    val profileUrl: String
+    val profileUrl: String,
+    val isSpatialFlowCreator: Boolean = false
 )
 
 /**
@@ -996,6 +991,13 @@ fun ContributorsCard(
 ) {
     val contributors = remember {
         listOf(
+            ContributorProfile(
+                name = "Shubham Karande",
+                subtitle = "Creator of SpatialFlow",
+                avatarUrl = "https://github.com/MythicalSHUB.png",
+                profileUrl = "https://github.com/MythicalSHUB",
+                isSpatialFlowCreator = true
+            ),
             ContributorProfile(
                 name = "4nx3b (yuki)",
                 subtitle = "github.com/4nx3b",
@@ -1040,12 +1042,21 @@ fun ContributorsCard(
                         )
                     },
                     title = {
-                        Text(
-                            text = contributor.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = contributor.name,
+                                modifier = Modifier.padding(end = 8.dp),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            ContributorBadge(isCreator = contributor.isSpatialFlowCreator)
+                        }
                     },
                     subtitle = {
                         Text(
@@ -1055,32 +1066,40 @@ fun ContributorsCard(
                         )
                     },
                     trailingContent = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)
-                            ) {
-                                Text(
-                                    text = "Contributor",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.Rounded.OpenInNew,
-                                contentDescription = "Open ${contributor.name}'s GitHub profile",
-                                modifier = Modifier.size(16.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = "Open ${contributor.name}'s GitHub profile",
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        )
                     }
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ContributorBadge(isCreator: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = if (isCreator) colors.primary else colors.secondaryContainer.copy(alpha = 0.6f),
+        contentColor = if (isCreator) colors.onPrimary else colors.onSecondaryContainer
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (isCreator) {
+                Icon(Icons.Rounded.Star, contentDescription = null, modifier = Modifier.size(14.dp))
+            }
+            Text(
+                text = if (isCreator) "Creator" else "Contributor",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (isCreator) FontWeight.Bold else FontWeight.Medium
+            )
         }
     }
 }

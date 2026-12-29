@@ -1,47 +1,64 @@
 package com.codetrio.spatialflow.data.sourcepool
 
 import android.content.Context
+import android.content.SharedPreferences
+import android.os.SystemClock
 import android.util.Log
+import androidx.core.content.edit
 import com.codetrio.spatialflow.BuildConfig
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.util.concurrent.ConcurrentHashMap
 
-/**
- * Manages leasing, in-memory caching, offline-first encrypted persistence,
- * dynamic cooldown rotation, and self-healing reporting for community pool accounts.
- */
+/** Temporary credentials live only in memory and expire with the owning session. */
 object SourcePoolAccountManager {
 
     private const val TAG = "SourcePoolAccounts"
-    private const val CACHE_TTL_MS = 60 * 60 * 1000L // 1 hour
+    // Community leases expire after the gateway feed TTL and retry after its failure delay.
+    private const val CACHE_TTL_MS = SourcePoolAccountFeed.REFRESH_TTL_MS
     private const val ACCOUNT_COOLDOWN_MS = 10 * 60 * 1000L // 10 minutes
     private const val REPORT_DEDUPE_MS = 10 * 60 * 1000L
-    private const val FEED_FAILURE_BACKOFF_MS = 5 * 60 * 1000L // 5 minutes backoff on feed failure
+    private const val FEED_FAILURE_BACKOFF_MS = SourcePoolAccountFeed.RETRY_DELAY_MS
 
     private const val PREFS_NAME = "SpatialFlow_PoolCache"
     private const val KEY_TIDAL = "pool_tidal"
     private const val KEY_QOBUZ = "pool_qobuz"
     private const val KEY_DEEZER = "pool_deezer"
 
-    private val gson = Gson()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
+    private val refreshLock = Mutex()
     @Volatile private var appContext: Context? = null
-    @Volatile private var lastRefreshTime = 0L
     @Volatile private var lastFeedFailureAt = 0L
-    @Volatile private var isLoadedFromDisk = false
+    @Volatile private var generation = 0L
+    @Volatile private var cached: Accounts? = null
 
-    @Volatile private var cachedTidalAccounts: List<TidalAccount> = emptyList()
-    @Volatile private var cachedQobuzTokens: List<QobuzToken> = emptyList()
-    @Volatile private var cachedDeezerArls: List<String> = emptyList()
-    @Volatile private var cachedQobuzApiUrls: List<String> = emptyList()
+    private data class Accounts(
+        val tidal: List<TidalAccount>,
+        val qobuz: List<QobuzToken>,
+        val deezer: List<String>,
+        val urls: List<String>,
+        val expiresAt: Long,
+        val lease: SourcePoolAccounts.Snapshot? = null
+    ) {
+        fun hasAccounts() = tidal.isNotEmpty() || qobuz.isNotEmpty() || deezer.isNotEmpty()
+    }
+
+    private val preferencesChanged = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+        if (key == null || key in SourcePoolPolicy.preferenceKeys) {
+            if (!SourcePoolPolicy.enabled(prefs)) SourcePoolAccounts.invalidate()
+            appContext?.let { context ->
+                scope.launch { SourcePoolRefreshWorker.schedulePeriodicRefresh(context) }
+            }
+        }
+    }
 
     private val accountCooldownUntil = ConcurrentHashMap<String, Long>()
     private val reportDedupe = ConcurrentHashMap<String, Long>()
@@ -57,88 +74,72 @@ object SourcePoolAccountManager {
 
     fun init(context: Context) {
         appContext = context.applicationContext
-        loadCached(context.applicationContext)
-    }
-
-    /**
-     * Instantly loads hardware-encrypted accounts from disk cache.
-     * Completes in <10ms to ensure zero lag on cold start.
-     */
-    fun loadCached(context: Context) {
-        if (isLoadedFromDisk) return
-        appContext = context.applicationContext
-
-        try {
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-
-            // Tidal
-            val encTidal = prefs.getString(KEY_TIDAL, null)
-            if (!encTidal.isNullOrBlank()) {
-                val decJson = PoolCacheCrypto.decrypt(encTidal)
-                if (!decJson.isNullOrBlank()) {
-                    val type = object : TypeToken<List<TidalAccount>>() {}.type
-                    val list: List<TidalAccount>? = gson.fromJson(decJson, type)
-                    if (!list.isNullOrEmpty()) cachedTidalAccounts = list
+        SourcePoolAccounts.attach(context.applicationContext)
+        context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+            .registerOnSharedPreferenceChangeListener(preferencesChanged)
+        // Older versions saved leases without a deadline or credential generation.
+        // Never restore these entries, even if cleanup is interrupted by process death.
+        scope.launch {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (prefs.contains(KEY_TIDAL) || prefs.contains(KEY_QOBUZ) || prefs.contains(KEY_DEEZER)) {
+                prefs.edit {
+                    remove(KEY_TIDAL)
+                    remove(KEY_QOBUZ)
+                    remove(KEY_DEEZER)
                 }
             }
-
-            // Qobuz
-            val encQobuz = prefs.getString(KEY_QOBUZ, null)
-            if (!encQobuz.isNullOrBlank()) {
-                val decJson = PoolCacheCrypto.decrypt(encQobuz)
-                if (!decJson.isNullOrBlank()) {
-                    val type = object : TypeToken<List<QobuzToken>>() {}.type
-                    val list: List<QobuzToken>? = gson.fromJson(decJson, type)
-                    if (!list.isNullOrEmpty()) cachedQobuzTokens = list
-                }
-            }
-
-            // Deezer
-            val encDeezer = prefs.getString(KEY_DEEZER, null)
-            if (!encDeezer.isNullOrBlank()) {
-                val decJson = PoolCacheCrypto.decrypt(encDeezer)
-                if (!decJson.isNullOrBlank()) {
-                    val type = object : TypeToken<List<String>>() {}.type
-                    val list: List<String>? = gson.fromJson(decJson, type)
-                    if (!list.isNullOrEmpty()) cachedDeezerArls = list
-                }
-            }
-
-            isLoadedFromDisk = true
-            Log.d(TAG, "Loaded cached pool accounts: Tidal=${cachedTidalAccounts.size}, Qobuz=${cachedQobuzTokens.size}, Deezer=${cachedDeezerArls.size}")
-        } catch (e: Exception) {
-            Log.w(TAG, "Error loading cached pool accounts from disk: ${e.message}")
         }
     }
 
-    /**
-     * Encrypts and persists active accounts to disk cache using AndroidKeyStore AES-256-GCM.
-     */
-    private fun persist(context: Context) {
-        try {
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val editor = prefs.edit()
-
-            if (cachedTidalAccounts.isNotEmpty()) {
-                val json = gson.toJson(cachedTidalAccounts)
-                editor.putString(KEY_TIDAL, PoolCacheCrypto.encrypt(json))
-            }
-
-            if (cachedQobuzTokens.isNotEmpty()) {
-                val json = gson.toJson(cachedQobuzTokens)
-                editor.putString(KEY_QOBUZ, PoolCacheCrypto.encrypt(json))
-            }
-
-            if (cachedDeezerArls.isNotEmpty()) {
-                val json = gson.toJson(cachedDeezerArls)
-                editor.putString(KEY_DEEZER, PoolCacheCrypto.encrypt(json))
-            }
-
-            editor.apply()
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to persist pool accounts to encrypted storage: ${e.message}")
-        }
+    @Synchronized
+    internal fun invalidate() {
+        generation++
+        cached = null
+        lastFeedFailureAt = 0L
+        accountCooldownUntil.clear()
+        reportDedupe.clear()
     }
+
+    @Synchronized
+    private fun current(): Accounts? {
+        val value = cached ?: return null
+        if (appContext?.let { !SourcePoolPolicy.enabled(it) } == true ||
+            SystemClock.elapsedRealtime() >= value.expiresAt ||
+            (value.lease != null && !SourcePoolAccounts.isCurrent(value.lease))) {
+            cached = null
+            return null
+        }
+        return value
+    }
+
+    @Synchronized
+    private fun publish(context: Context, expected: Long, value: Accounts): Boolean {
+        if (generation != expected || !SourcePoolPolicy.enabled(context)) return false
+        if (value.lease != null && !SourcePoolAccounts.isCurrent(value.lease)) return false
+        cached = value.takeIf { it.hasAccounts() }
+        lastFeedFailureAt = if (cached == null) System.currentTimeMillis() else 0L
+        return cached != null
+    }
+
+    private fun fromGateway(snapshot: SourcePoolAccounts.Snapshot) = Accounts(
+        tidal = snapshot.tidal.map { acc ->
+            TidalAccount(acc.poolId ?: 0L, acc.token, acc.refreshToken, acc.countryCode, acc.premium, acc.clientId)
+        },
+        qobuz = snapshot.qobuz.map { acc ->
+            QobuzToken(
+                token = acc.token,
+                appId = acc.appId,
+                appSecret = acc.appSecret,
+                label = "Source Pool",
+                subscription = if (acc.premium) "premium" else "",
+                poolId = acc.poolId
+            )
+        },
+        deezer = snapshot.deezerArls,
+        urls = emptyList(),
+        expiresAt = SystemClock.elapsedRealtime() + CACHE_TTL_MS,
+        lease = snapshot
+    )
 
     fun noteAccountFailure(service: String, id: Long) {
         if (id <= 0L) return
@@ -162,40 +163,39 @@ object SourcePoolAccountManager {
         }
     }
 
-    /**
-     * Reports a dead or expired leased account via POST /api/report and swaps in any returned replacement.
-     */
     fun reportAccount(service: String, id: Long, reportType: String = "dead") {
-        if (id <= 0L) return
-        val dedupeKey = "$service:$id:$reportType"
+        val ctx = appContext ?: return
+        val expected = generation
+        val original = current() ?: return
+        if (id <= 0L || !SourcePoolPolicy.enabled(ctx)) return
+        val dedupeKey = "$service:$id"
         val now = System.currentTimeMillis()
         val lastReport = reportDedupe[dedupeKey]
         if (lastReport != null && now - lastReport < REPORT_DEDUPE_MS) return
         reportDedupe[dedupeKey] = now
 
         scope.launch {
-            try {
-                val json = SourcePoolClient.postReport(appContext, service, id, reportType) ?: return@launch
-                if (json.optBoolean("ok", true)) {
-                    val derivedKey = BuildConfig.SOURCE_POOL_KEY.trim()
-                        .takeIf { it.isNotBlank() }
-                        ?.let { PoolCrypto.deriveClientKey(it) }
-                    handleReplacement(service, id, json, derivedKey)
+            if (generation != expected || !SourcePoolPolicy.enabled(ctx)) return@launch
+            val lease = original.lease
+            if (lease != null) {
+                if (!lease.contains(service, id)) return@launch
+                SourcePoolAccounts.report(service, id, reportType, lease)
+                val updated = SourcePoolAccounts.activeSnapshot() ?: return@launch
+                publish(ctx, expected, fromGateway(updated))
+            } else if (SourcePoolPolicy.hasDirectAccess) {
+                // Never authorize a replacement from a late report. Drop the failed
+                // record locally and let the next refresh supply an authoritative list.
+                synchronized(this@SourcePoolAccountManager) {
+                    if (current() !== original) return@launch
+                    cached = when (service) {
+                        "tidal" -> original.copy(tidal = original.tidal.filterNot { it.id == id })
+                        "qobuz" -> original.copy(qobuz = original.qobuz.filterNot { it.poolId == id })
+                        else -> null
+                    }
                 }
-            } catch (e: Exception) {
-                Log.d(TAG, "Reporting account $service:$id error: ${e.message}")
+                SourcePoolClient.postReport(ctx, service, id, reportType)
             }
         }
-    }
-
-    private fun extractReplacementObject(service: String, responseJson: JSONObject): JSONObject? {
-        val rep = responseJson.optJSONObject("replacement")
-        if (rep != null) {
-            return rep.optJSONObject(service)?.optJSONArray("accounts")?.optJSONObject(0)
-                ?: rep.optJSONObject("account")
-                ?: rep.takeIf { it.has("id") || it.has("token") || it.has("arl") }
-        }
-        return responseJson.optJSONObject("account")
     }
 
     private fun decryptClean(value: String?, key: javax.crypto.spec.SecretKeySpec?): String? {
@@ -203,80 +203,42 @@ object SourcePoolAccountManager {
         return dec.takeIf { it.isNotEmpty() && !it.startsWith("enc:1:") }
     }
 
-    private fun handleReplacement(
-        service: String,
-        deadId: Long,
-        responseJson: JSONObject,
-        derivedKey: javax.crypto.spec.SecretKeySpec?
-    ) {
-        val acc = extractReplacementObject(service, responseJson) ?: return
-        val newId = acc.optLong("id", 0L)
-        when (service) {
-            "tidal" -> {
-                val decToken = decryptClean(acc.optString("token"), derivedKey) ?: return
-                val newAcc = TidalAccount(
-                    id = newId,
-                    token = decToken,
-                    refreshToken = decryptClean(acc.optString("refreshToken"), derivedKey),
-                    countryCode = decryptClean(acc.optString("countryCode"), derivedKey) ?: "US",
-                    premium = acc.optBoolean("premium", true),
-                    clientId = decryptClean(acc.optString("clientId"), derivedKey)
-                )
-                cachedTidalAccounts = cachedTidalAccounts.filterNot { it.id == deadId } + newAcc
-            }
-            "qobuz" -> {
-                val decToken = decryptClean(acc.optString("token"), derivedKey) ?: return
-                val decAppId = decryptClean(acc.optString("appId"), derivedKey) ?: return
-                val decSecret = decryptClean(acc.optString("appSecret"), derivedKey) ?: return
-                val newQobuz = QobuzToken(
-                    token = decToken,
-                    appId = decAppId,
-                    appSecret = decSecret,
-                    label = acc.optString("note").ifBlank { "Source Pool" },
-                    subscription = if (acc.optBoolean("premium", true)) "premium" else "",
-                    poolId = newId.takeIf { it > 0L }
-                )
-                cachedQobuzTokens = cachedQobuzTokens.filterNot { it.poolId == deadId } + newQobuz
-            }
-            "deezer" -> {
-                val decArl = decryptClean(acc.optString("arl"), derivedKey)
-                    ?.takeIf { it.length >= 100 } ?: return
-                if (!cachedDeezerArls.contains(decArl)) {
-                    cachedDeezerArls = cachedDeezerArls + decArl
-                }
-            }
-            else -> return
-        }
-        appContext?.let { persist(it) }
-        Log.d(TAG, "Hot-swapped $service dead account $deadId with replacement $newId")
-    }
-
-    suspend fun refreshIfNeeded(context: Context? = null, force: Boolean = false) = withContext(Dispatchers.IO) {
-        val ctx = context?.applicationContext ?: appContext
-        if (ctx != null && !isLoadedFromDisk) {
-            loadCached(ctx)
+    suspend fun refreshIfNeeded(context: Context? = null, force: Boolean = false): Boolean =
+        withContext(Dispatchers.IO) {
+            val ctx = context?.applicationContext ?: appContext ?: return@withContext false
+            refreshLock.withLock { refresh(ctx, force) }
         }
 
-        val now = System.currentTimeMillis()
-        if (!force && now - lastRefreshTime < CACHE_TTL_MS &&
-            (cachedTidalAccounts.isNotEmpty() || cachedQobuzTokens.isNotEmpty() || cachedDeezerArls.isNotEmpty())) {
-            return@withContext
+    private suspend fun refresh(ctx: Context, force: Boolean): Boolean {
+        if (!SourcePoolPolicy.canRefresh(ctx)) {
+            invalidate()
+            return false
         }
-        if (!force && now - lastFeedFailureAt < FEED_FAILURE_BACKOFF_MS) {
-            return@withContext
-        }
-
+        if (!force && hasAccounts()) return true
+        if (!force && isInFailureBackoff()) return false
+        val expected = generation
+        if (force) cached = null
         try {
-            val apiKey = BuildConfig.SOURCE_POOL_KEY.takeIf { it.isNotBlank() }
-            val feedResult = SourcePoolClient.fetchSourcesFeed(ctx, apiKey)
+            if (SourcePoolAccounts.hasPersonalToken(ctx)) {
+                if (!SourcePoolAccounts.refresh(ctx, force)) {
+                    if (expected == generation) lastFeedFailureAt = System.currentTimeMillis()
+                    return false
+                }
+                val lease = SourcePoolAccounts.activeSnapshot() ?: return false
+                return publish(ctx, expected, fromGateway(lease))
+            }
+
+            if (!SourcePoolPolicy.hasDirectAccess) return false
+            val apiKey = BuildConfig.SOURCE_POOL_KEY.trim()
+            val feedResult = SourcePoolClient.fetchSourcesFeed(ctx)
             val feed = feedResult.getOrNull()
             if (feed == null) {
-                lastFeedFailureAt = System.currentTimeMillis()
-                Log.w(TAG, "SourcePool feed returned null: ${feedResult.exceptionOrNull()?.message}")
-                return@withContext
+                if (expected == generation) lastFeedFailureAt = System.currentTimeMillis()
+                Log.w(TAG, "Source Pool unavailable")
+                return false
             }
 
-            val derivedKey = apiKey?.let { PoolCrypto.deriveClientKey(it) }
+            val derivedKey = PoolCrypto.deriveClientKey(apiKey)
             val activePool = feed.resolvedPool()
 
             // 1. Tidal Accounts
@@ -319,41 +281,27 @@ object SourcePoolAccountManager {
                 ?.mapNotNull { it.baseUrl?.trim()?.trimEnd('/') }
                 ?.filter { it.isNotBlank() }
                 .orEmpty()
-                .ifEmpty {
-                    SourcePoolClient.fetchInstances("qobuz", ctx, apiKey)
-                        .mapNotNull { it.baseUrl?.trim()?.trimEnd('/') }
-                        .filter { it.isNotBlank() }
-                }
-            if (qobuzApis.isNotEmpty()) cachedQobuzApiUrls = qobuzApis
-
-            // Mid-playback protection: If refresh returned completely empty lists, DO NOT overwrite cache
-            val allEmpty = tidalList.isEmpty() && qobuzList.isEmpty() && deezerList.isEmpty()
-            if (allEmpty && (cachedTidalAccounts.isNotEmpty() || cachedQobuzTokens.isNotEmpty())) {
-                Log.w(TAG, "Pool returned empty account lists; preserving existing cache to prevent playback disruption")
-            } else {
-                if (tidalList.isNotEmpty()) cachedTidalAccounts = tidalList
-                if (qobuzList.isNotEmpty()) cachedQobuzTokens = qobuzList
-                if (deezerList.isNotEmpty()) cachedDeezerArls = deezerList
-                lastRefreshTime = now
-                lastFeedFailureAt = 0L
-                if (ctx != null) persist(ctx)
-            }
-
-            Log.d(TAG, "Active pool accounts: Tidal=${cachedTidalAccounts.size}, Qobuz=${cachedQobuzTokens.size}, Deezer=${cachedDeezerArls.size}")
+            currentCoroutineContext().ensureActive()
+            val fresh = Accounts(tidalList, qobuzList, deezerList, qobuzApis, SystemClock.elapsedRealtime() + CACHE_TTL_MS)
+            return publish(ctx, expected, fresh)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
-            lastFeedFailureAt = System.currentTimeMillis()
-            Log.w(TAG, "Failed to refresh source pool accounts: ${e.message}")
+            if (expected == generation) lastFeedFailureAt = System.currentTimeMillis()
+            Log.w(TAG, "Account refresh failed (${e.javaClass.simpleName})")
+            return false
         }
     }
 
-    fun hasAccounts(): Boolean =
-        cachedTidalAccounts.isNotEmpty() || cachedQobuzTokens.isNotEmpty() || cachedDeezerArls.isNotEmpty()
+    fun hasAccounts(): Boolean = current()?.hasAccounts() == true
 
     fun isInFailureBackoff(): Boolean =
         (System.currentTimeMillis() - lastFeedFailureAt) < FEED_FAILURE_BACKOFF_MS
 
     fun canAttemptRefresh(): Boolean =
-        !isInFailureBackoff() && (System.currentTimeMillis() - lastRefreshTime >= CACHE_TTL_MS)
+        !isInFailureBackoff() && !hasAccounts() &&
+            (SourcePoolPolicy.gateway != null || SourcePoolPolicy.hasDirectAccess) &&
+            appContext?.let { SourcePoolPolicy.enabled(it) } == true
 
     fun refreshAsync(context: Context? = null, force: Boolean = false) {
         scope.launch {
@@ -362,7 +310,7 @@ object SourcePoolAccountManager {
     }
 
     fun getTidalAccounts(): List<TidalAccount> {
-        return cachedTidalAccounts.sortedWith(
+        return current()?.tidal.orEmpty().sortedWith(
             compareBy(
                 { isAccountInCooldown("tidal", it.id) },
                 { !it.premium }
@@ -371,10 +319,10 @@ object SourcePoolAccountManager {
     }
 
     fun getQobuzTokens(): List<QobuzToken> {
-        return cachedQobuzTokens.sortedBy { isAccountInCooldown("qobuz", it.poolId ?: 0L) }
+        return current()?.qobuz.orEmpty().sortedBy { isAccountInCooldown("qobuz", it.poolId ?: 0L) }
     }
 
-    fun getDeezerArls(): List<String> = cachedDeezerArls
+    fun getDeezerArls(): List<String> = current()?.deezer.orEmpty()
 
-    fun getQobuzApiBaseUrls(): List<String> = cachedQobuzApiUrls
+    fun getQobuzApiBaseUrls(): List<String> = current()?.urls.orEmpty()
 }

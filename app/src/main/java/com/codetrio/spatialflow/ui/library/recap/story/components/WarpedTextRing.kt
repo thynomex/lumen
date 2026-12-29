@@ -83,6 +83,7 @@ private val RingPathCache = LruCache<RingPathKey, CachedRingPaths>(6)
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun StadiumTitleRing(
+    modifier: Modifier = Modifier,
     yearPrefix: String = "20",
     yearSuffix: String = "26",
     sideWord: String = "RECAP",
@@ -99,7 +100,6 @@ fun StadiumTitleRing(
     pinwheelRotationDeg: Float = 0f,
     showPinwheel: Boolean = false,
     emblemPolygon: RoundedPolygon = MaterialShapes.Sunny,
-    modifier: Modifier = Modifier
 ) {
     val typeface = rememberRecapDisplayTypeface()
 
@@ -287,6 +287,7 @@ private fun buildCleanRingPaths(
  */
 @Composable
 fun MiteredOutlineRecapFrame(
+    modifier: Modifier = Modifier,
     word: String = "RECAP",
     strokeColor: Color,
     strokeWidthDp: Float = 1.35f,
@@ -296,7 +297,6 @@ fun MiteredOutlineRecapFrame(
     centerYFrac: Float = 0.5f,
     frameWidthFrac: Float,
     frameHeightFrac: Float,
-    modifier: Modifier = Modifier
 ) {
     val typeface = rememberRecapDisplayTypeface()
 

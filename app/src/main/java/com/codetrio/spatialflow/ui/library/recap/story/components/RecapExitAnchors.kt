@@ -48,7 +48,7 @@ object RecapExitMotion {
     fun headerClip(exitProgress: Float): Float =
         Emphasized.transform(seg(exitProgress, 0.14f, 1f))
 
-    /** Scrolling `"SPATIALFLOW"` rotates back to `90°` vertical column over `0.13..1.0`. */
+    /** Scrolling `"LUMEN"` rotates back to `90°` vertical column over `0.13..1.0`. */
     fun wordRotationDeg(exitProgress: Float, fromDeg: Float): Float =
         RecapMotion.lerp(fromDeg, 90f, Emphasized.transform(seg(exitProgress, 0.13f, 1f)))
 
@@ -60,7 +60,7 @@ object RecapExitMotion {
     fun outerRowFill(exitProgress: Float): Float =
         1f - FastOutSlowInEasing.transform(seg(exitProgress, 0f, 0.50f))
 
-    /** Center `"SPATIALFLOW"` row stays filled if already visible, or slides in cleanly over `0.40..1.0`. */
+    /** Center `"LUMEN"` row stays filled if already visible, or slides in cleanly over `0.40..1.0`. */
     fun centerRowFill(exitProgress: Float, wordWasVisible: Boolean): Float =
         if (wordWasVisible) 1f else FastOutSlowInEasing.transform(seg(exitProgress, 0.40f, 1f))
 }

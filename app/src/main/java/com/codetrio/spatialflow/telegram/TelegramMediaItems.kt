@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.telegram
 
+import androidx.core.net.toUri
 import android.net.Uri
 import com.codetrio.spatialflow.model.SongItem
 
@@ -17,7 +18,7 @@ fun TelegramTrack.toSongItem(channelTitle: String? = null): SongItem {
         dateAdded = dateSeconds.toLong() * 1000L,
         data = mediaId,
     )
-    song.contentUri = Uri.parse(mediaId)
+    song.contentUri = mediaId.toUri()
     song.albumName = channelTitle ?: "Telegram"
 
     val hqPath = TelegramClient.getCachedThumbnailPath(thumbnailFileId)

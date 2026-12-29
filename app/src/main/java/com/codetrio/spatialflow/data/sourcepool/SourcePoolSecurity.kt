@@ -2,7 +2,6 @@ package com.codetrio.spatialflow.data.sourcepool
 
 import android.content.Context
 import android.content.SharedPreferences
-import androidx.core.content.edit
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 
@@ -14,8 +13,9 @@ import androidx.security.crypto.MasterKey
 object SourcePoolSecurity {
 
     private const val ENCRYPTED_PREFS_NAME = "source_pool_encrypted_store"
-    private const val LEGACY_PREFS_NAME = "source_pool_secure_store"
     private const val PREF_KEY_TOKEN = "vault_atp_key"
+
+    private const val TOKEN_ENDPOINT = "pool_token_endpoint"
 
     @Volatile
     private var cachedPrefs: SharedPreferences? = null
@@ -30,55 +30,54 @@ object SourcePoolSecurity {
 
     @Suppress("DEPRECATION")
     private fun createEncryptedPrefs(context: Context): SharedPreferences {
+        val masterKey = MasterKey.Builder(context)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
+
+        return EncryptedSharedPreferences.create(
+            context,
+            ENCRYPTED_PREFS_NAME,
+            masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+    }
+
+    // Legacy keys have no authorized destination. Never send them automatically.
+    fun readPoolToken(context: Context): String? {
         return try {
-            val masterKey = MasterKey.Builder(context)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-
-            val encPrefs = EncryptedSharedPreferences.create(
-                context,
-                ENCRYPTED_PREFS_NAME,
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-
-            // Gracefully migrate any user-configured key from legacy unencrypted prefs if present
-            migrateLegacyPrefs(context, encPrefs)
-
-            encPrefs
+            val endpoint = SourcePoolPolicy.gateway ?: return null
+            val prefs = getPrefs(context)
+            if (prefs.getString(TOKEN_ENDPOINT, null) != endpoint) return null
+            prefs.getString(PREF_KEY_TOKEN, null)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
         } catch (e: Exception) {
-            // Fallback for devices where KeyStore has vendor quirks
-            android.util.Log.e("SourcePoolSecurity", "Failed to init EncryptedSharedPreferences, falling back to app-private", e)
-            context.getSharedPreferences(ENCRYPTED_PREFS_NAME, Context.MODE_PRIVATE)
+            android.util.Log.w("SourcePoolSecurity", "Unable to read personal pool token: ${e.javaClass.simpleName}")
+            null
         }
     }
 
-    private fun migrateLegacyPrefs(context: Context, targetPrefs: SharedPreferences) {
-        try {
-            val legacyPrefs = context.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
-            if (legacyPrefs.contains(PREF_KEY_TOKEN)) {
-                val legacyKey = legacyPrefs.getString(PREF_KEY_TOKEN, null)
-                if (!legacyKey.isNullOrBlank() && !targetPrefs.contains(PREF_KEY_TOKEN)) {
-                    targetPrefs.edit { putString(PREF_KEY_TOKEN, legacyKey.trim()) }
-                }
-                legacyPrefs.edit { clear() }
-            }
-        } catch (_: Exception) {
-            // Non-critical migration failure
+    internal fun writePoolToken(context: Context, token: String?) {
+        val trimmed = token?.trim().orEmpty()
+        val endpoint = SourcePoolPolicy.gateway
+        require(trimmed.isEmpty() || endpoint != null) { "Configure an HTTPS gateway first" }
+        val editor = getPrefs(context).edit()
+        if (trimmed.isEmpty()) {
+            editor.remove(PREF_KEY_TOKEN).remove(TOKEN_ENDPOINT)
+        } else {
+            editor.putString(PREF_KEY_TOKEN, trimmed).putString(TOKEN_ENDPOINT, endpoint)
         }
+        check(editor.commit()) { "Could not update personal pool token" }
     }
-
-    /**
-     * Stored personal BYOK API key is disabled. Community gateway is the unified access model.
-     */
-    fun getApiKey(context: Context): String? = null
-
-    fun isKeyConfigured(context: Context): Boolean = false
 
     fun clearApiKey(context: Context) {
-        try {
-            getPrefs(context).edit { remove(PREF_KEY_TOKEN) }
-        } catch (_: Exception) {}
+        synchronized(this) {
+            try {
+                writePoolToken(context, null)
+            } finally {
+                SourcePoolAccounts.invalidate()
+            }
+        }
     }
 }

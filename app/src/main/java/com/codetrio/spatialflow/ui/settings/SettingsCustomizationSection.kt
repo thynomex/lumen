@@ -5,6 +5,7 @@
 
 package com.codetrio.spatialflow.ui.settings
 
+import androidx.core.content.edit
 import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import android.content.Context
 import androidx.compose.foundation.layout.Column
@@ -159,7 +160,7 @@ fun ExploreSectionPriorityRow() {
             currentPriority = priority,
             onDismiss = { showDialog = false },
             onSelect = { selectedPriority ->
-                prefs.edit().putString("explore_section_priority", selectedPriority).apply()
+                prefs.edit { putString("explore_section_priority", selectedPriority) }
                 showDialog = false
             }
         )
@@ -296,7 +297,7 @@ fun DefaultLibraryTabRow() {
             currentDefault = defaultTab,
             onDismiss = { showDialog = false },
             onSelect = { selectedTab ->
-                prefs.edit().putString("default_library_tab", selectedTab).apply()
+                prefs.edit { putString("default_library_tab", selectedTab) }
                 showDialog = false
             }
         )

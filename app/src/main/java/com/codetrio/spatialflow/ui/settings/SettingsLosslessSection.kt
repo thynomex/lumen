@@ -5,6 +5,7 @@
 
 package com.codetrio.spatialflow.ui.settings
 
+import androidx.core.content.edit
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -206,7 +207,7 @@ private fun RealtimeQualityUpgradeSection() {
                             onCheckedChange = { checked ->
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 realtimeUpgrade = checked
-                                prefs.edit().putBoolean("realtime_quality_upgrade", checked).apply()
+                                prefs.edit { putBoolean("realtime_quality_upgrade", checked) }
                             }
                         )
                     },
@@ -248,7 +249,7 @@ private fun RealtimeQualityUpgradeSection() {
                             onValueChange = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 slackSeconds = it.toInt()
-                                prefs.edit().putInt("upgrade_length_slack_seconds", it.toInt()).apply()
+                                prefs.edit { putInt("upgrade_length_slack_seconds", it.toInt()) }
                             },
                             valueRange = 1f..10f,
                             steps = 8

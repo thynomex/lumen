@@ -2,6 +2,7 @@
 
 package com.codetrio.spatialflow.ui.settings.telegram
 
+import androidx.core.content.edit
 import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import androidx.compose.material3.IconButtonDefaults
 import android.content.Context
@@ -277,8 +278,7 @@ fun TelegramBrowseScreen(
                         val next = !losslessOnly
                         losslessOnly = next
                         coroutineScope.launch(Dispatchers.IO) {
-                            context.getSharedPreferences("telegram_prefs", Context.MODE_PRIVATE)
-                                .edit().putBoolean("telegram_lossless_only", next).apply()
+                            context.getSharedPreferences("telegram_prefs", Context.MODE_PRIVATE).edit { putBoolean("telegram_lossless_only", next) }
                         }
                     },
                     leadingIcon = {

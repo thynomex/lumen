@@ -40,7 +40,7 @@ class EmbeddedLyricsProvider : LyricsProvider {
 
             if (rawLyrics.isNullOrBlank()) {
                 try {
-                    val mediaInfo = com.arthenica.ffmpegkit.FFprobeKit.getMediaInformation(targetFile.absolutePath)
+                    val mediaInfo = com.antonkarpenko.ffmpegkit.FFprobeKit.getMediaInformation(targetFile.absolutePath)
                     val tags = mediaInfo?.mediaInformation?.tags
                     if (tags != null) {
                         val keys = tags.keys()

@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.data.sourcepool.extensions
 
+import androidx.core.content.edit
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
@@ -69,7 +70,7 @@ object SpatialAddonRepository {
         try {
             val array = JSONArray()
             addons.forEach { array.put(it.toJson()) }
-            prefs.edit().putString(KEY_ADDONS, array.toString()).apply()
+            prefs.edit { putString(KEY_ADDONS, array.toString()) }
             _installedAddons.value = addons
         } catch (e: Exception) {
             Log.e(TAG, "Failed saving addons to storage: ${e.message}")

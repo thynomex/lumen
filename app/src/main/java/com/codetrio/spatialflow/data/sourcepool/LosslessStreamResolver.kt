@@ -56,11 +56,13 @@ object LosslessStreamResolver {
     private const val CACHE_TTL_MS = 6 * 60 * 60 * 1000L // 6 hours
 
     private val communityGatewayBase: String
-        get() = com.codetrio.spatialflow.BuildConfig.COMMUNITY_GATEWAY_URL.trim().trimEnd('/')
+        get() = SourcePoolAccounts.gatewayBase()
 
     private fun isGatewayActive(): Boolean {
         return communityGatewayBase.isNotBlank() && SourcePoolClient.isGatewayAvailable()
     }
+
+    private fun gatewayBaseFor(base: String): Boolean = base in SourcePoolAccounts.gatewayHosts()
 
     private fun sanitizeUrl(url: String): String {
         return try {
@@ -726,7 +728,7 @@ object LosslessStreamResolver {
         val encodedQuery = URLEncoder.encode(query, StandardCharsets.UTF_8.toString())
         val candidateBases = mutableListOf<String>()
         if (isGatewayActive()) {
-            candidateBases.add(communityGatewayBase)
+            candidateBases.addAll(SourcePoolClient.availableGatewayHosts())
         }
         candidateBases.addAll(SourcePoolAccountManager.getQobuzApiBaseUrls())
 
@@ -743,12 +745,12 @@ object LosslessStreamResolver {
 
                 httpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
-                        if (base == communityGatewayBase) {
-                            SourcePoolClient.notifyGatewayFailure()
+                        if (gatewayBaseFor(base)) {
+                            SourcePoolClient.notifyGatewayFailure(host = base)
                         }
                         return@use
                     }
-                    val body = response.body.string()
+                    val body = response.body.readPoolText()
                     if (body.isBlank()) return@use
 
                     val tracksArray = extractTracksArray(body) ?: return@use
@@ -758,8 +760,8 @@ object LosslessStreamResolver {
                     }
                 }
             } catch (e: Exception) {
-                if (base == communityGatewayBase) {
-                    SourcePoolClient.notifyGatewayFailure()
+                if (gatewayBaseFor(base)) {
+                    SourcePoolClient.notifyGatewayFailure(host = base)
                 }
                 Log.w(TAG, "Search query error against $base: ${e.message}")
             }
@@ -789,7 +791,7 @@ object LosslessStreamResolver {
     private fun fetchDownloadStream(trackId: String, quality: Int): LosslessStreamResult? {
         val candidateBases = mutableListOf<String>()
         if (isGatewayActive()) {
-            candidateBases.add(communityGatewayBase)
+            candidateBases.addAll(SourcePoolClient.availableGatewayHosts())
         }
         candidateBases.addAll(SourcePoolAccountManager.getQobuzApiBaseUrls())
 
@@ -806,12 +808,12 @@ object LosslessStreamResolver {
             try {
                 httpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
-                        if (base == communityGatewayBase) {
-                            SourcePoolClient.notifyGatewayFailure()
+                        if (gatewayBaseFor(base)) {
+                            SourcePoolClient.notifyGatewayFailure(host = base)
                         }
                         return@use
                     }
-                    val body = response.body.string()
+                    val body = response.body.readPoolText()
                     if (body.isBlank()) return@use
 
                     val json = JSONObject(body)

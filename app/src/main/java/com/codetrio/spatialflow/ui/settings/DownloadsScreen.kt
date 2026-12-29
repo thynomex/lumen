@@ -426,7 +426,7 @@ private fun DownloadsScreenImpl(
 private fun DownloadsTracksTab(
     downloadedSongs: List<SongItem>,
     storageBytes: Long,
-    downloadProgressMap: Map<String, Int>,
+    downloadProgressMap: Map<String, SongDownloader.DownloadProgress>,
     playerSharedViewModel: PlayerSharedViewModel?,
     onDeleteSong: (SongItem) -> Unit
 ) {
@@ -492,9 +492,7 @@ private fun DownloadsTracksTab(
                             trailingButton = {
                                 FilledTonalIconButton(
                                     onClick = {
-                                        val shuffled = downloadedSongs.shuffled()
-                                        playerSharedViewModel?.setSongList(shuffled)
-                                        playerSharedViewModel?.playSong(shuffled.first())
+                                        playerSharedViewModel?.playSongsShuffled(downloadedSongs)
                                     },
                                     shapes = ExpressiveButtonTokens.iconShapes()
                                 ) {
@@ -520,7 +518,8 @@ private fun DownloadsTracksTab(
                 items = activeDownloads,
                 key = { "active_${it.key}" },
                 contentType = { "active_download" }
-            ) { (videoId, progress) ->
+            ) { (videoId, download) ->
+                val progress = download.percent
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -528,7 +527,7 @@ private fun DownloadsTracksTab(
                 ) {
                     ListItem(
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        headlineContent = { Text("Downloading audio stream…") },
+                        headlineContent = { Text(if (download.isPaused) "Download paused" else "Downloading audio stream…") },
                         supportingContent = {
                             Column {
                                 Spacer(Modifier.height(6.dp))
@@ -542,8 +541,17 @@ private fun DownloadsTracksTab(
                         },
                         trailingContent = {
                             Row {
-                                IconButton(onClick = { SongDownloader.pauseDownload(videoId) }, shapes = ExpressiveButtonTokens.iconShapes()) {
-                                    Icon(Icons.Rounded.Pause, contentDescription = "Pause")
+                                IconButton(
+                                    onClick = {
+                                        if (download.isPaused) SongDownloader.resumeDownload(context, videoId)
+                                        else SongDownloader.pauseDownload(context, videoId)
+                                    },
+                                    shapes = ExpressiveButtonTokens.iconShapes()
+                                ) {
+                                    Icon(
+                                        if (download.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                        contentDescription = if (download.isPaused) "Resume" else "Pause"
+                                    )
                                 }
                                 IconButton(onClick = { SongDownloader.cancelDownload(context, videoId) }, shapes = ExpressiveButtonTokens.iconShapes()) {
                                     Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = MaterialTheme.colorScheme.error)

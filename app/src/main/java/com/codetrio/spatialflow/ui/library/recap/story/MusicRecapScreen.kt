@@ -150,10 +150,10 @@ import kotlin.math.roundToInt
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun MusicRecapScreen(
+    modifier: Modifier = Modifier,
     repository: ListeningRepository = remember { FakeListeningRepository() },
     year: Int = remember { Calendar.getInstance().get(Calendar.YEAR) },
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier,
     initialData: ListeningRecapData? = null,
     playbackDataSourceFactory: DataSource.Factory? = null,
     exitAnchors: RecapExitAnchors? = null,
@@ -498,7 +498,7 @@ fun MusicRecapScreen(
                                 )
                             }
                     ) {
-                        // Text-only returning Hub header color plane + rotating "SPATIALFLOW" column
+                        // Text-only returning Hub header color plane + rotating "LUMEN" column
                         if (isExiting) {
                             Box(
                                 modifier = Modifier
@@ -506,7 +506,6 @@ fun MusicRecapScreen(
                                     .background(lerp(exitStartColor, targetHeaderTint, RecapExitMotion.homeColor(exitProgress.value)))
                             )
                             SharedGiantWordBackdrop(
-                                word = "SPATIALFLOW",
                                 seconds = { RecapWordClock.secondsNow() },
                                 color = {
                                     lerp(exitWordStartColor, targetWordColor, RecapExitMotion.homeColor(exitProgress.value))

@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.ui.library.recap.story.components
 
+import androidx.core.graphics.createBitmap
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
@@ -49,11 +50,11 @@ import kotlin.math.sin
  */
 @Composable
 fun TiledGlyphBackdrop(
+    modifier: Modifier = Modifier,
     glyph: String = "26",
     glyphColor: Color,
     driftProgress: () -> Float = { 0f },
     scaleMultiplier: Float = 1.0f,
-    modifier: Modifier = Modifier
 ) {
     val typeface = rememberRecapDisplayTypeface()
 
@@ -77,7 +78,7 @@ fun TiledGlyphBackdrop(
                     .roundToInt()
                     .coerceAtLeast(8)
                 val bmpH = (fm.descent - fm.ascent).roundToInt().coerceAtLeast(8)
-                val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                val bmp = createBitmap(bmpW, bmpH)
                 android.graphics.Canvas(bmp).drawText(glyph, bmpW * 0.5f, -fm.ascent, paint)
                 val img = bmp.asImageBitmap()
                 val drawW = (bmpW / texScale).roundToInt()
@@ -110,13 +111,13 @@ fun TiledGlyphBackdrop(
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun MaterialShapeBgAccent(
+    modifier: Modifier = Modifier,
     polygon: RoundedPolygon = MaterialShapes.Cookie9Sided,
     color: Color,
     cxFrac: Float = 0.5f,
     cyFrac: Float = 0.5f,
     radiusFrac: Float = 0.46f,
     rotationDeg: () -> Float = { 0f },
-    modifier: Modifier = Modifier
 ) {
     Box(
         modifier = modifier
@@ -144,12 +145,12 @@ fun MaterialShapeBgAccent(
  */
 @Composable
 fun TumbleTypographyOverlay(
+    modifier: Modifier = Modifier,
     yearPrefix: String = "20",
     yearSuffix: String = "26",
     word: String = "RECAP",
     tint: Color,
     timeMs: () -> Long,
-    modifier: Modifier = Modifier
 ) {
     val tokens = remember(yearPrefix, yearSuffix, word) {
         listOf(
@@ -253,8 +254,8 @@ fun SingleLineFitText(
     text: String,
     style: TextStyle,
     maxFontSize: TextUnit,
-    minFontSize: TextUnit = 11.sp,
     modifier: Modifier = Modifier,
+    minFontSize: TextUnit = 11.sp,
     stripTitleTags: Boolean = false
 ) {
     val displayText = if (stripTitleTags) {
@@ -327,12 +328,12 @@ fun GradientDisplayText(
     topColor: Color,
     bottomColor: Color,
     fontSize: TextUnit,
+    modifier: Modifier = Modifier,
     lineHeight: TextUnit = fontSize * 1.06f,
     useWideFont: Boolean = false,
     alpha: Float = 1f,
     minFontSize: TextUnit = 16.sp,
     stripTitleTags: Boolean = false,
-    modifier: Modifier = Modifier
 ) {
     val brush = remember(topColor, bottomColor, alpha) {
         Brush.verticalGradient(
@@ -362,10 +363,10 @@ fun GradientMarqueeStrip(
     topColor: Color,
     bottomColor: Color,
     fontSize: TextUnit,
+    modifier: Modifier = Modifier,
     scrollDirection: Float = -1f,
     speedPxPerSec: Float = 175f,
     elapsedSeconds: () -> Float,
-    modifier: Modifier = Modifier
 ) {
     val typeface = rememberRecapDisplayTypeface()
     val unitText = remember(text) { "$text   " }

@@ -89,7 +89,7 @@ object QualityModeSelector {
     fun setLosslessPriorityOrder(context: Context, order: List<LosslessProvider>) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val serialized = order.joinToString(",") { it.id }
-        prefs.edit().putString(KEY_LOSSLESS_PRIORITY_ORDER, serialized).apply()
+        prefs.edit { putString(KEY_LOSSLESS_PRIORITY_ORDER, serialized) }
     }
 
     fun getDisabledLosslessProviders(context: Context): Set<String> {
@@ -99,7 +99,7 @@ object QualityModeSelector {
 
     fun setDisabledLosslessProviders(context: Context, disabled: Set<String>) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putStringSet(KEY_LOSSLESS_DISABLED_PROVIDERS, disabled).apply()
+        prefs.edit { putStringSet(KEY_LOSSLESS_DISABLED_PROVIDERS, disabled) }
     }
 
     fun getActiveLosslessPriorityPipeline(context: Context): List<LosslessProvider> {
@@ -117,7 +117,7 @@ object QualityModeSelector {
 
     fun setMonochromeCustomInstance(context: Context, url: String?) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString(KEY_MONOCHROME_CUSTOM_INSTANCE, url?.trim()).apply()
+        prefs.edit { putString(KEY_MONOCHROME_CUSTOM_INSTANCE, url?.trim()) }
     }
 
     private val _usbExclusiveModeFlow = MutableStateFlow(true)
@@ -164,7 +164,7 @@ object QualityModeSelector {
     fun setDacDirectMode(context: Context, enabled: Boolean) {
         ensureDacPrefsInitialized(context)
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean(KEY_DAC_DIRECT_MODE, enabled).apply()
+        prefs.edit { putBoolean(KEY_DAC_DIRECT_MODE, enabled) }
         _usbExclusiveModeFlow.value = enabled
         try {
             com.codetrio.spatialflow.service.AudioPlaybackService.currentInstance?.checkAndApplyDacRouting()
@@ -181,9 +181,9 @@ object QualityModeSelector {
         ensureDacPrefsInitialized(context)
         _dacBitPerfectFlow.value = enabled
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
-            .putBoolean(KEY_DAC_BIT_PERFECT, enabled)
-            .apply()
+        prefs.edit {
+            putBoolean(KEY_DAC_BIT_PERFECT, enabled)
+        }
 
         try {
             com.codetrio.spatialflow.service.AudioPlaybackService.currentInstance?.checkAndApplyDacRouting()
@@ -200,7 +200,7 @@ object QualityModeSelector {
         ensureDacPrefsInitialized(context)
         _nativeSampleRateFlow.value = enabled
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean(KEY_NATIVE_SAMPLE_RATE, enabled).apply()
+        prefs.edit { putBoolean(KEY_NATIVE_SAMPLE_RATE, enabled) }
         try {
             com.codetrio.spatialflow.service.AudioPlaybackService.currentInstance?.checkAndApplyDacRouting()
             com.codetrio.spatialflow.service.dac.UsbDacManager.reconfigureForCurrentTrack()
@@ -333,9 +333,9 @@ object QualityModeSelector {
     fun setVideoQualityPreference(context: Context, height: Int?) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (height == null || height <= 0) {
-            prefs.edit().remove(KEY_VIDEO_QUALITY).apply()
+            prefs.edit { remove(KEY_VIDEO_QUALITY) }
         } else {
-            prefs.edit().putInt(KEY_VIDEO_QUALITY, height).apply()
+            prefs.edit { putInt(KEY_VIDEO_QUALITY, height) }
         }
     }
 
@@ -346,7 +346,7 @@ object QualityModeSelector {
 
     fun setDeezerAccount(context: Context, arl: String?, accountName: String?, premium: Boolean) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().apply {
+        prefs.edit {
             if (arl.isNullOrBlank()) {
                 remove(KEY_DEEZER_ARL)
                 remove(KEY_DEEZER_ACCOUNT_NAME)
@@ -356,7 +356,7 @@ object QualityModeSelector {
                 putString(KEY_DEEZER_ACCOUNT_NAME, accountName)
                 putBoolean(KEY_DEEZER_PREMIUM, premium)
             }
-        }.apply()
+        }
         com.codetrio.spatialflow.data.deezer.DeezerAudioProvider.setManualArl(arl, premium)
     }
 
@@ -393,7 +393,7 @@ object QualityModeSelector {
         countryCode: String? = null
     ) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().apply {
+        prefs.edit {
             if (accessToken.isNullOrBlank()) {
                 remove(KEY_TIDAL_ACCESS_TOKEN)
                 remove(KEY_TIDAL_REFRESH_TOKEN)
@@ -409,7 +409,7 @@ object QualityModeSelector {
                 if (userId != null) putLong(KEY_TIDAL_USER_ID, userId)
                 if (countryCode != null) putString(KEY_TIDAL_COUNTRY_CODE, countryCode)
             }
-        }.apply()
+        }
     }
 
     fun isDeezerLoggedIn(context: Context): Boolean = !getDeezerArl(context).isNullOrBlank()

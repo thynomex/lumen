@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.viewmodel
 
+import androidx.core.net.toUri
 import android.app.Application
 import android.util.Log
 import androidx.compose.runtime.Stable
@@ -160,7 +161,7 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
         .stateIn(viewModelScope, SharingStarted.Eagerly, SearchUiState())
 
     val homeState: StateFlow<HomeUiState> = _uiState
-        .map { HomeUiState(it.homeSections, it.isLoadingHome, it.currentMood, it.homeMoods, it.isRefreshing, it.isLoadingMoreHome, it.pinnedSpeedDialIds, it.notInterestedIds, it.error) }
+        .map { HomeUiState(it.homeSections, it.isLoadingHome, it.currentMood, it.homeMoods, it.isRefreshing, it.isLoadingMoreHome, it.pinnedSpeedDialIds, it.notInterestedIds, it.homeError) }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, HomeUiState())
 
@@ -459,11 +460,11 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
                 return
             }
 
-            val uri = android.net.Uri.parse(urlString)
+            val uri = urlString.toUri()
             val scheme = uri.scheme?.lowercase() ?: ""
             val host = uri.host?.lowercase() ?: ""
 
-            if (scheme == "spatialflow") {
+            if (scheme == "lumen" || scheme == "spatialflow") {
                 val pathSegments = uri.pathSegments
                 when (host) {
                     "playlist" -> {
@@ -740,7 +741,7 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
                             homeSections = if (changed) mergedSections else state.homeSections,
                             isLoadingHome = false,
                             isRefreshing = false,
-                            error = if (mergedSections.isEmpty() && state.homeSections.isEmpty()) {
+                            homeError = if (mergedSections.isEmpty() && state.homeSections.isEmpty()) {
                                 "Unable to load YouTube Music feed"
                             } else {
                                 null
@@ -751,7 +752,13 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
                     prefetchThumbnails(mergedSections.take(4).flatMap { it.items.take(4) })
                 } catch (e: Exception) {
                     Log.e(TAG, if (isRefresh) "Refresh error" else "Home feed error", e)
-                    _uiState.update { it.copy(error = e.message, isLoadingHome = false, isRefreshing = false) }
+                    _uiState.update {
+                        it.copy(
+                            homeError = "Unable to load YouTube Music feed",
+                            isLoadingHome = false,
+                            isRefreshing = false
+                        )
+                    }
                 }
             } while (homeReloadRequested)
         } finally {
@@ -1774,7 +1781,6 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
             )
         )
 
-        val currentCount = playlistDao.getSongCountForPlaylistSync(targetPlaylistId)
         val songEntity = PlaylistSongEntity(
             playlistId = targetPlaylistId,
             songId = song.videoId,
@@ -1783,10 +1789,9 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
             album = song.albumName ?: "",
             duration = song.durationMs,
             thumbnailUrl = song.thumbnailUrl,
-            position = currentCount,
             isExplicit = song.isExplicit
         )
-        playlistDao.insertPlaylistSong(songEntity)
+        playlistDao.appendPlaylistSongs(listOf(songEntity))
         com.codetrio.spatialflow.ui.SnackbarController.showMessage("Saved '${song.title}' to Liked Songs!")
     }
 
@@ -2072,6 +2077,7 @@ data class ExploreUiState(
     val isLoadingStream: Boolean = false,
     val currentMood: String? = null,
     val currentOnlineSong: OnlineSong? = null,
+    val homeError: String? = null,
     val error: String? = null,
     val albumDetail: AlbumPage? = null,
     val artistDetail: ArtistPage? = null,

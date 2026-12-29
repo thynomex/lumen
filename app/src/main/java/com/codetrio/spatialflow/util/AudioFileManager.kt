@@ -139,8 +139,8 @@ object AudioFileManager {
         var artist = "Unknown Artist"
         if (nameWithoutExtension.contains(" - ")) {
             val parts = nameWithoutExtension.split(" - ".toRegex(), 2).toTypedArray()
-            title = parts[0].trim { it <= ' ' }
-            artist = parts[1].trim { it <= ' ' }
+            title = parts[0].trim()
+            artist = parts[1].trim()
         }
 
         val mimeType = when {

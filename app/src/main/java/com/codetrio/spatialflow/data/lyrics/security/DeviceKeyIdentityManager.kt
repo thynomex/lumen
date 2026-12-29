@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.data.lyrics.security
 
+import androidx.core.content.edit
 import android.content.Context
 import android.util.Base64
 import android.util.Log
@@ -261,7 +262,7 @@ object DeviceKeyIdentityManager {
     private fun saveIdentity(context: Context, identity: KeyIdentity) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val json = gson.toJson(identity)
-        prefs.edit().putString(KEY_IDENTITY_JSON, json).apply()
+        prefs.edit { putString(KEY_IDENTITY_JSON, json) }
     }
 
     @Suppress("UNCHECKED_CAST")

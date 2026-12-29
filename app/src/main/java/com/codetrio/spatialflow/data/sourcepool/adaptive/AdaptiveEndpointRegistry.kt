@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.data.sourcepool.adaptive
 
+import androidx.core.content.edit
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
@@ -197,7 +198,7 @@ object AdaptiveEndpointRegistry {
                 put("cooldownUntilMs", record.cooldownUntilMs)
                 put("lastUsedMs", record.lastUsedMs)
             }.toString()
-            p.edit().putString("${providerId}_${record.url.hashCode()}", json).apply()
+            p.edit { putString("${providerId}_${record.url.hashCode()}", json) }
         } catch (e: Exception) {
             Log.d(TAG, "Failed to persist endpoint record: ${e.message}")
         }

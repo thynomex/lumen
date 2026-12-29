@@ -257,23 +257,16 @@ internal fun isRtlText(text: String): Boolean {
 }
 
 internal fun getLineSweepEndTimeMs(line: LyricLine, fallbackNextStartMs: Long): Long {
-    val mainWordEnd = if (line.words.isNotEmpty()) {
-        line.words.filter { !it.isBackground }
-            .maxOfOrNull { it.absoluteStartTimeMs + it.durationMs } ?: 0L
-    } else 0L
-
-    val bgWordEnd = if (line.backgroundWords.isNotEmpty()) {
-        line.backgroundWords.maxOfOrNull { it.absoluteStartTimeMs + it.durationMs } ?: 0L
-    } else if (line.words.any { it.isBackground }) {
-        line.words.filter { it.isBackground }
-            .maxOfOrNull { it.absoluteStartTimeMs + it.durationMs } ?: 0L
-    } else if (line.words.isNotEmpty()) {
-        line.words.maxOfOrNull { it.absoluteStartTimeMs + it.durationMs } ?: 0L
-    } else if (line.backgroundContent != null) {
-        line.startTimeMs + 3500L
-    } else 0L
-
-    val maxWordEnd = maxOf(mainWordEnd, bgWordEnd)
+    var mainEnd: Long? = null
+    var embeddedEnd: Long? = null
+    for (word in line.words) {
+        val end = word.absoluteStartTimeMs + word.durationMs
+        if (word.isBackground) embeddedEnd = maxOf(embeddedEnd ?: end, end)
+        else mainEnd = maxOf(mainEnd ?: end, end)
+    }
+    val backgroundEnd = line.backgroundWords.maxOfOrNull { it.absoluteStartTimeMs + it.durationMs }
+        ?: embeddedEnd ?: mainEnd ?: if (line.backgroundContent != null) line.startTimeMs + 3500L else 0L
+    val maxWordEnd = maxOf(mainEnd ?: 0L, backgroundEnd)
     return if (maxWordEnd > line.startTimeMs) maxWordEnd else fallbackNextStartMs
 }
 
@@ -313,34 +306,63 @@ internal fun mergeBackgroundVocalLines(lines: List<LyricLine>): List<LyricLine> 
     return result
 }
 
-internal fun computeActiveLineIndex(posMs: Long, displayLyrics: List<LyricLine>): Int {
-    if (displayLyrics.isEmpty()) return -1
-    var candidate = -1
-    for (i in displayLyrics.indices) {
-        val line = displayLyrics[i]
-        if (line.isInterlude) continue
-        if (line.startTimeMs <= posMs) {
-            candidate = i
-        } else break
-    }
-    while (candidate > 0 && displayLyrics[candidate].isBackground) {
-        candidate--
-    }
-    if (candidate > 0) {
-        var prevMainIdx = candidate - 1
-        while (prevMainIdx > 0 && (displayLyrics[prevMainIdx].isInterlude || displayLyrics[prevMainIdx].isBackground)) {
-            prevMainIdx--
-        }
-        if (prevMainIdx >= 0) {
-            val prevLine = displayLyrics[prevMainIdx]
-            val nextStart = displayLyrics[candidate].startTimeMs
-            val prevSweepEnd = getLineSweepEndTimeMs(prevLine, nextStart)
-            if (posMs < prevSweepEnd) {
-                candidate = prevMainIdx
+// Each non-interlude becomes eligible only after all earlier non-interludes have
+// started. Prefix maxima preserve that rule even for out-of-order provider data.
+internal class LyricFocusIndex(lines: List<LyricLine>) {
+    // Each eligible line may have one extra handoff when the previous sweep ends.
+    private val starts = LongArray(lines.size * 2)
+    private val indices = IntArray(starts.size)
+    private var count = 0
+    private var cursor = -1
+
+    init {
+        var candidate = 0
+        var previous = 0
+        var lastMain = 0
+        var holdUntil = Long.MIN_VALUE
+        var threshold = Long.MIN_VALUE
+        for ((i, line) in lines.withIndex()) {
+            if (!line.isBackground) {
+                candidate = i
+                previous = lastMain
+                if (i > 0) holdUntil = getLineSweepEndTimeMs(lines[previous], line.startTimeMs)
             }
+            if (line.isInterlude) continue
+            if (!line.isBackground) lastMain = i
+            threshold = maxOf(threshold, line.startTimeMs)
+            // A newer candidate supersedes any pending handoff, including ties.
+            while (count > 0 && starts[count - 1] >= threshold) count--
+            if (threshold < holdUntil) add(threshold, previous)
+            add(maxOf(threshold, holdUntil), candidate)
         }
     }
-    return candidate
+
+    private fun add(time: Long, index: Int) {
+        if (count > 0 && indices[count - 1] == index) return
+        starts[count] = time
+        indices[count++] = index
+    }
+
+    fun at(positionMs: Long): Int {
+        val slot = cursor
+        if (slot >= 0 && positionMs >= starts[slot] &&
+            (slot + 1 == count || positionMs < starts[slot + 1])
+        ) return indices[slot]
+        val next = findSlot(positionMs)
+        cursor = next
+        return if (next < 0) -1 else indices[next]
+    }
+
+    private fun findSlot(positionMs: Long): Int {
+        // Upper bound selects the last eligible line when timestamps coincide.
+        var low = 0
+        var high = count
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (starts[mid] <= positionMs) low = mid + 1 else high = mid
+        }
+        return low - 1
+    }
 }
 
 /**
@@ -561,6 +583,7 @@ internal class LyricsMotionTimeline(
     private val lines: List<LyricLine>,
     lineEndTimes: List<Long>? = null,
 ) {
+    private val focus = LyricFocusIndex(lines)
     private val eventTimes: LongArray
     private val eventActiveIndices: IntArray
     private val lineSweepStarts: LongArray
@@ -613,7 +636,7 @@ internal class LyricsMotionTimeline(
         for (t in candidateTimes) {
             if (t == lastTime) continue
             lastTime = t
-            val resolved = computeActiveLineIndex(t, lines)
+            val resolved = focus.at(t)
             if (resolved >= 0 && resolved != lastActive) {
                 times.add(t)
                 indices.add(resolved)
@@ -626,7 +649,7 @@ internal class LyricsMotionTimeline(
 
     val eventCount: Int get() = eventTimes.size
 
-    fun activeIndexAt(posMs: Long): Int = computeActiveLineIndex(posMs, lines)
+    fun activeIndexAt(posMs: Long): Int = focus.at(posMs)
 
     /**
      * Evaluates the exact scroll position (in px) at [posMs], chaining interrupted `780ms`
@@ -826,103 +849,71 @@ internal class LyricsMotionTimeline(
         return lag
     }
 
-    /**
-     * Evaluates `(alpha, scale, blurDp)` for [lineIndex] at [posMs], chaining interrupted `600ms`
-     * transitions smoothly across rapid line changes (e.g. rap verses).
-     */
+    private class Transition(
+        val time: Long,
+        val alpha: Float, val scale: Float, val blur: Float,
+        val targetAlpha: Float, val targetScale: Float, val targetBlur: Float,
+    ) {
+        fun sample(posMs: Long, out: FloatArray) {
+            val p = ((posMs - time).toFloat() / LyricsMotionSpec.TRANSITION_DURATION_MS).coerceIn(0f, 1f)
+            val eased = LyricsMotionSpec.TransitionEasing.transform(p)
+            out[0] = alpha + (targetAlpha - alpha) * eased
+            out[1] = scale + (targetScale - scale) * eased
+            out[2] = blur + (targetBlur - blur) * eased
+        }
+    }
+
+    // Share clips are bounded to 12 rows. Resolve interrupted transitions once
+    // per clip, including the two sweep boundaries that can fall between events.
+    private val transitions = Array(lines.size) { row ->
+        val changes = ArrayList<Transition>()
+        val start = lineSweepStarts[row]
+        val end = lineSweepEnds[row]
+        val state = FloatArray(3)
+        fun step(time: Long, active: Int) {
+            val visible = active == row || (time >= start && time < end)
+            val distance = abs(row - active)
+            val alpha = LyricsMotionSpec.targetAlpha(visible, row < active, distance)
+            val scale = LyricsMotionSpec.targetScale(visible, row < active)
+            val blur = LyricsMotionSpec.targetBlurDp(visible, distance)
+            val last = changes.lastOrNull()
+            if (last != null) {
+                if (last.targetAlpha == alpha && last.targetScale == scale && last.targetBlur == blur) return
+                last.sample(time, state)
+            } else {
+                state[0] = alpha
+                state[1] = scale
+                state[2] = blur
+            }
+            changes.add(Transition(time, state[0], state[1], state[2], alpha, scale, blur))
+        }
+        for (e in eventTimes.indices) {
+            val time = eventTimes[e]
+            val active = eventActiveIndices[e]
+            step(time, active)
+            if (end <= start) continue
+            // A boundary at the next event is handled with the new active row.
+            if (start > time && (e == eventTimes.lastIndex || start < eventTimes[e + 1])) step(start, active)
+            if (end > time && (e == eventTimes.lastIndex || end < eventTimes[e + 1])) step(end, active)
+        }
+        changes.toTypedArray()
+    }
+
     fun evaluateLineStateAt(lineIndex: Int, posMs: Long, out: FloatArray) {
-        if (eventTimes.isEmpty() || lineIndex !in lines.indices) {
+        if (eventTimes.isEmpty() || lineIndex !in transitions.indices) {
             out[0] = LyricsMotionSpec.ALPHA_FUTURE_OTHER
             out[1] = LyricsMotionSpec.SCALE_FUTURE
             out[2] = LyricsMotionSpec.BLUR_OTHER_DP
             return
         }
-
-        val sweepStart = lineSweepStarts[lineIndex]
-        val sweepEnd = lineSweepEnds[lineIndex]
-        val hasSweep = sweepEnd > sweepStart
-
-        fun isVisuallyActiveAt(activeIdx: Int, t: Long): Boolean =
-            lineIndex == activeIdx || (hasSweep && t in sweepStart until sweepEnd)
-
-        val firstActive = eventActiveIndices[0]
-        val firstVis = isVisuallyActiveAt(firstActive, eventTimes[0])
-        var curAlpha = LyricsMotionSpec.targetAlpha(firstVis, lineIndex < firstActive, abs(lineIndex - firstActive))
-        var curScale = LyricsMotionSpec.targetScale(firstVis, lineIndex < firstActive)
-        var curBlur = LyricsMotionSpec.targetBlurDp(firstVis, abs(lineIndex - firstActive))
-
-        var targetAlpha = curAlpha
-        var targetScale = curScale
-        var targetBlur = curBlur
-        var startMs = eventTimes[0]
-        var started = false
-        var activeNow = firstActive
-
-        fun stepTo(t: Long, nextActive: Int) {
-            activeNow = nextActive
-            val vis = isVisuallyActiveAt(nextActive, t)
-            val nextAlpha = LyricsMotionSpec.targetAlpha(vis, lineIndex < nextActive, abs(lineIndex - nextActive))
-            val nextScale = LyricsMotionSpec.targetScale(vis, lineIndex < nextActive)
-            val nextBlur = LyricsMotionSpec.targetBlurDp(vis, abs(lineIndex - nextActive))
-
-            if (!started) {
-                curAlpha = nextAlpha; targetAlpha = nextAlpha
-                curScale = nextScale; targetScale = nextScale
-                curBlur = nextBlur; targetBlur = nextBlur
-                startMs = t
-                started = true
-            } else if (nextAlpha != targetAlpha || nextScale != targetScale || nextBlur != targetBlur) {
-                val p = ((t - startMs).toFloat() / LyricsMotionSpec.TRANSITION_DURATION_MS).coerceIn(0f, 1f)
-                val eased = LyricsMotionSpec.TransitionEasing.transform(p)
-                curAlpha += (targetAlpha - curAlpha) * eased
-                curScale += (targetScale - curScale) * eased
-                curBlur += (targetBlur - curBlur) * eased
-                targetAlpha = nextAlpha
-                targetScale = nextScale
-                targetBlur = nextBlur
-                startMs = t
-            }
+        val row = transitions[lineIndex]
+        var low = 0
+        var high = row.size
+        while (low + 1 < high) {
+            val mid = (low + high) ushr 1
+            if (row[mid].time <= posMs) low = mid else high = mid
         }
-
-        // Merge eventTimes with this line's sweep [start, end) in chronological order (zero allocs)
-        var handledSweepStart = !hasSweep || sweepStart <= eventTimes[0] || sweepStart > posMs
-        var handledSweepEnd = !hasSweep || sweepEnd <= eventTimes[0] || sweepEnd > posMs
-
-        for (e in eventTimes.indices) {
-            val t = eventTimes[e]
-            if (t > posMs) break
-            while (!handledSweepStart && sweepStart < t) {
-                handledSweepStart = true
-                stepTo(sweepStart, activeNow)
-            }
-            while (!handledSweepEnd && sweepEnd < t) {
-                handledSweepEnd = true
-                stepTo(sweepEnd, activeNow)
-            }
-            if (!handledSweepStart && sweepStart == t) handledSweepStart = true
-            if (!handledSweepEnd && sweepEnd == t) handledSweepEnd = true
-            stepTo(t, eventActiveIndices[e])
-        }
-        while (!handledSweepStart) {
-            handledSweepStart = true
-            stepTo(sweepStart, activeNow)
-        }
-        while (!handledSweepEnd) {
-            handledSweepEnd = true
-            stepTo(sweepEnd, activeNow)
-        }
-
-        if (started) {
-            val p = ((posMs - startMs).toFloat() / LyricsMotionSpec.TRANSITION_DURATION_MS).coerceIn(0f, 1f)
-            val eased = LyricsMotionSpec.TransitionEasing.transform(p)
-            out[0] = curAlpha + (targetAlpha - curAlpha) * eased
-            out[1] = curScale + (targetScale - curScale) * eased
-            out[2] = curBlur + (targetBlur - curBlur) * eased
-        } else {
-            out[0] = curAlpha
-            out[1] = curScale
-            out[2] = curBlur
-        }
+        row[low].sample(posMs, out)
     }
 
     /**
@@ -1149,6 +1140,7 @@ internal fun SharedShareLyricsLineRow(
     isVisuallyActive: Boolean,
     isBracketActive: Boolean,
     bgVocalStateProvider: (FloatArray) -> Unit,
+    modifier: Modifier = Modifier,
     bgVocalHeightProvider: (() -> Float)? = null,
     alphaProvider: () -> Float,
     scaleProvider: () -> Float,
@@ -1161,7 +1153,6 @@ internal fun SharedShareLyricsLineRow(
     density: Density,
     currentPositionMsProvider: () -> Long,
     activeLineFx: Modifier = Modifier,
-    modifier: Modifier = Modifier,
     mainFontSp: Float = LyricsMotionSpec.MAIN_FONT_SP,
     mainLineHeightSp: Float = LyricsMotionSpec.MAIN_LINE_HEIGHT_SP,
     bgFontSp: Float = LyricsMotionSpec.BG_FONT_SP,

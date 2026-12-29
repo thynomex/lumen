@@ -2,6 +2,8 @@
 
 package com.codetrio.spatialflow.ui.player
 
+import androidx.core.content.edit
+import androidx.compose.runtime.mutableLongStateOf
 import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import androidx.compose.material3.IconButtonDefaults
 import android.content.ClipData
@@ -126,6 +128,7 @@ internal fun FullScreenLyricsOverlay(
     isLoading: Boolean,
     lyricsError: Throwable?,
     currentPositionProvider: () -> Int,
+    modifier: Modifier = Modifier,
     contentReady: Boolean = true,
     playerBackgroundColor: Color,
     canvasArtwork: CanvasArtwork? = null,
@@ -144,11 +147,10 @@ internal fun FullScreenLyricsOverlay(
     duration: Long,
     onCollapse: (() -> Unit)? = null,
     onUpdateCustomLyrics: (String) -> Unit = {},
-    modifier: Modifier = Modifier
 ) {
     val consumeClicks = remember { MutableInteractionSource() }
     var showProvidersSheet by remember { mutableStateOf(false) }
-    var syncOffsetMs by remember { mutableStateOf(0L) }
+    var syncOffsetMs by remember { mutableLongStateOf(0L) }
     var selectedLyricForShare by remember { mutableStateOf<LyricLine?>(null) }
     var flightSourceForShare by remember { mutableStateOf<ShareFlightSource?>(null) }
 
@@ -485,12 +487,12 @@ internal fun UnifiedLyricsBottomSheetContent(
     onRefindClick: () -> Unit,
     accentColor: Color,
     contentColor: Color,
+    modifier: Modifier = Modifier,
     onUpdateCustomLyrics: (String) -> Unit = {},
     currentLyricsText: String = "",
     songTitle: String = "",
     syncedLyrics: List<LyricLine>? = null,
     plainLyricsRaw: String? = null,
-    modifier: Modifier = Modifier
 ) {
     var activeTabIndex by rememberSaveable { mutableIntStateOf(0) }
     // Raw provider string with FULL syntax (TTML, word-tagged LRC, etc.)
@@ -975,7 +977,7 @@ private fun SyncControlTab(
                 checked = isLyricsBlurEnabled,
                 onCheckedChange = { enabled ->
                     isLyricsBlurEnabled = enabled
-                    prefs.edit().putBoolean("lyrics_blur_enabled", enabled).apply()
+                    prefs.edit { putBoolean("lyrics_blur_enabled", enabled) }
                 }
             )
         }
@@ -1093,12 +1095,12 @@ private fun ManageLyricsTab(
     onUpdateCustomLyrics: (String) -> Unit,
     currentLyricsText: String,
     songTitle: String,
+    modifier: Modifier = Modifier,
     syncedLyrics: List<LyricLine>? = null,
     plainLyricsRaw: String? = null,
     rawLyricsContent: String? = null,
     accentColor: Color,
     contentColor: Color,
-    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()

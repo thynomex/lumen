@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.ui.theme
 
+import androidx.core.content.edit
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -172,7 +173,7 @@ object FontManager {
         val appCtx = context.applicationContext ?: context
         val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val json = gson.toJson(snapshot)
-        prefs.edit().putString(KEY_CUSTOM_FONTS_JSON, json).apply()
+        prefs.edit { putString(KEY_CUSTOM_FONTS_JSON, json) }
     }
 
     fun hasCustomFont(context: Context): Boolean {
@@ -220,10 +221,10 @@ object FontManager {
             fontFamilyCache.remove(newKey)
             fontFamilyCache.remove("custom")
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit()
-                .putString(KEY_APP_FONT, newKey)
-                .putString(KEY_CUSTOM_FONT_NAME, fileName)
-                .apply()
+            prefs.edit {
+                putString(KEY_APP_FONT, newKey)
+                putString(KEY_CUSTOM_FONT_NAME, fileName)
+            }
 
             updateActiveFont(context, newKey)
 
@@ -254,7 +255,7 @@ object FontManager {
         val activeKey = prefs.getString(KEY_APP_FONT, "google_sans_flex") ?: "google_sans_flex"
         if (activeKey == "custom_$id" || (id == "legacy" && activeKey == "custom")) {
             val fallbackKey = if (currentList.isNotEmpty()) "custom_${currentList.first().id}" else "google_sans_flex"
-            prefs.edit().putString(KEY_APP_FONT, fallbackKey).apply()
+            prefs.edit { putString(KEY_APP_FONT, fallbackKey) }
             updateActiveFont(context, fallbackKey)
         }
         return true

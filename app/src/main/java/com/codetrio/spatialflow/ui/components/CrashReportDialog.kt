@@ -2,6 +2,7 @@
 
 package com.codetrio.spatialflow.ui.components
 
+import androidx.core.net.toUri
 import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -500,7 +501,7 @@ fun CrashReportBottomSheet(
                                 "&body=" + Uri.encode(issueBody)
 
                         try {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(githubUrl)).apply {
+                            val intent = Intent(Intent.ACTION_VIEW, githubUrl.toUri()).apply {
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
                             context.startActivity(intent)
@@ -551,7 +552,7 @@ fun CrashReportBottomSheet(
                             } else {
                                 crashLog.trim()
                             }
-                            val telegramMsg = "⚠️ **SPATIALFLOW CRASH REPORT**\n\n```\n$formattedLog\n```"
+                            val telegramMsg = "⚠️ **LUMEN CRASH REPORT**\n\n```\n$formattedLog\n```"
                             try {
                                 TelegramHelper.openTelegram(context = context, message = telegramMsg)
                             } catch (e: Exception) {

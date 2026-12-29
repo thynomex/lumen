@@ -2,6 +2,7 @@
 
 package com.codetrio.spatialflow.ui.player
 
+import androidx.core.content.edit
 import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import android.view.HapticFeedbackConstants
@@ -138,7 +139,7 @@ import com.codetrio.spatialflow.ui.player.lyrics.KaraokeLineSweepText
 import com.codetrio.spatialflow.ui.player.lyrics.VisualWord
 import com.codetrio.spatialflow.ui.player.lyrics.buildBracketVisualWords
 import com.codetrio.spatialflow.ui.player.lyrics.buildMainVisualWords
-import com.codetrio.spatialflow.ui.player.lyrics.computeActiveLineIndex
+import com.codetrio.spatialflow.ui.player.lyrics.LyricFocusIndex
 import com.codetrio.spatialflow.ui.player.lyrics.getLineSweepEndTimeMs
 import com.codetrio.spatialflow.ui.player.lyrics.isRtlText
 import com.codetrio.spatialflow.ui.player.lyrics.mergeBackgroundVocalLines
@@ -196,11 +197,11 @@ fun KaraokeLyricsView(
     currentPositionProvider: () -> Int,
     isPlayingProvider: () -> Boolean,
     playbackSpeedProvider: () -> Float,
+    modifier: Modifier = Modifier,
     songDurationMs: Long = 0L,
     onSeekTo: (Int) -> Unit,
     accentColor: Color,
     contentColor: Color,
-    modifier: Modifier = Modifier,
     onLineLongClick: ((LyricLine) -> Unit)? = null,
     onShareLine: ((LyricLine, ShareFlightSource?) -> Unit)? = null,
     footerContent: @Composable () -> Unit = {}
@@ -306,8 +307,9 @@ fun KaraokeLyricsView(
 
     // ── Active line index computation: holds focus until word & vocal sweeps complete ──
     val activeIndex by remember(displayLyrics) {
+        val focus = LyricFocusIndex(displayLyrics)
         derivedStateOf {
-            computeActiveLineIndex(interpolatedPositionMs.toLong(), displayLyrics)
+            focus.at(interpolatedPositionMs.toLong())
         }
     }
 
@@ -623,7 +625,7 @@ fun KaraokeLyricsView(
         FilledTonalIconButton(
             onClick = {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                prefs.edit().putBoolean("lyrics_romanization_enabled", !isRomanizationEnabled).apply()
+                prefs.edit { putBoolean("lyrics_romanization_enabled", !isRomanizationEnabled) }
             },
             shape = squircleShape,
             modifier = Modifier.size(36.dp),
@@ -854,6 +856,7 @@ private fun AnimatedWord(
 @Composable
 private fun KaraokeLineItem(
     line: LyricLine,
+    modifier: Modifier = Modifier,
     lineTextAlign: TextAlign = TextAlign.Start,
     isActive: Boolean,
     isPast: Boolean = false,
@@ -868,7 +871,6 @@ private fun KaraokeLineItem(
     density: androidx.compose.ui.unit.Density = LocalDensity.current,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
 ) {
     val isKaraoke = line.isWordByWord && line.words.isNotEmpty()
 

@@ -1,5 +1,7 @@
 package com.codetrio.spatialflow.util
 
+import androidx.core.net.toUri
+import androidx.core.graphics.drawable.toDrawable
 import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
@@ -40,7 +42,7 @@ class AudioArtworkFetcher(
     override suspend fun fetch(): FetchResult? = withContext(Dispatchers.IO) {
         val bitmap = extractArtworkBitmap(context, data, options) ?: return@withContext null
         DrawableResult(
-            drawable = BitmapDrawable(context.resources, bitmap),
+            drawable = bitmap.toDrawable(context.resources),
             isSampled = false,
             dataSource = DataSource.DISK
         )
@@ -189,7 +191,7 @@ class AudioArtworkFetcher(
                 if (verifiedAlbumId != null && verifiedAlbumId > 0) {
                     try {
                         val albumArtUri = ContentUris.withAppendedId(
-                            Uri.parse("content://media/external/audio/albumart"),
+                            "content://media/external/audio/albumart".toUri(),
                             verifiedAlbumId
                         )
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

@@ -2,6 +2,7 @@
 
 package com.codetrio.spatialflow.ui.library.recap
 
+import androidx.core.graphics.drawable.toDrawable
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.view.WindowManager
@@ -73,7 +74,7 @@ fun RecapStoryDialog(
             raw = recap,
             artistImageProvider = { artistName -> viewModel.getArtistProfileImage(artistName) },
             audioUriProvider = audioUriResolver,
-            userHandleProvider = { "SPATIALFLOW" }
+            userHandleProvider = { "LUMEN" }
         )
     }
     val repository = remember(recap, timeRangeLabel, viewModel) {
@@ -82,7 +83,7 @@ fun RecapStoryDialog(
             artistImageProvider = { artistName -> viewModel.getArtistProfileImage(artistName) },
             suspendArtistImageProvider = { artistName -> viewModel.fetchArtistProfileImage(artistName) },
             audioUriProvider = audioUriResolver,
-            userHandleProvider = { "SPATIALFLOW" }
+            userHandleProvider = { "LUMEN" }
         )
     }
 
@@ -101,7 +102,7 @@ fun RecapStoryDialog(
                 setWindowAnimations(0)
                 setDimAmount(0f)
                 clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+                setBackgroundDrawable(android.graphics.Color.TRANSPARENT.toDrawable())
                 setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
                 @Suppress("DEPRECATION")
                 clearFlags(

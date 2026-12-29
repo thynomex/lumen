@@ -5,8 +5,6 @@ import android.graphics.Path as AndroidPath
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -37,7 +35,6 @@ import androidx.graphics.shapes.RoundedPolygon
 import androidx.graphics.shapes.toPath
 import com.codetrio.spatialflow.R
 import kotlin.math.hypot
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 // Material 3 Expressive Accelerate Easing (Gentle organic start -> Powerful sweeping finish)
@@ -178,23 +175,7 @@ object SplashShapeCache {
 }
 
 
-/**
- * 100% Kotlin Jetpack Compose Material 3 Expressive Splash Screen for SpatialFlow.
- *
- * Production Performance Architecture (Locked 120 FPS on Cold Start):
- * 1. ZERO Recompositions:
- *    All animated properties (scale, rotation, alpha) are read strictly inside lambda-based
- *    [Modifier.graphicsLayer] blocks; the Composable body executes exactly once.
- * 2. Pure Hardware RenderNodes:
- *    Rotation, scale, and exit alpha transitions execute exclusively on dedicated GPU RenderNodes
- *    via [Modifier.graphicsLayer], eliminating canvas-level matrix saves/restores and stencil buffers.
- * 3. Zero Allocation Render Loop:
- *    The selected shape is normalized into a static 0f..1f path exactly once inside [remember].
- *    Zero runtime morphing or allocations occur during the animation timeline.
- * 4. Hardware Alpha Fade Exit:
- *    The exit reveal applies a GPU hardware alpha fade on the root container, avoiding full-screen
- *    clipping passes or overdraw.
- */
+/** Reveals the composed activity content while retaining the selected splash shape. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SpatialSplashScreen(
@@ -279,77 +260,15 @@ fun SpatialSplashScreen(
     val heroBaseSize = 200.dp
     val logoBaseSize = 288.dp
 
-    // Coordinated High-Performance Timeline (Zero main-thread blocking)
+    // The content underneath is already composed. Let Compose respect the system
+    // duration scale, including zero, and dismiss on completion instead of a timer.
     LaunchedEffect(Unit) {
-        // ── Phase 0: Rock-Steady Native Handover Hold (0ms - 80ms) ──
-        delay(80)
-
-        // ── Single Unbroken Continuous Spin (80ms - 1400ms, 1320ms duration) ──
-        // Starts with lower speed, cruises with momentum, smooth deceleration at the end.
-        launch {
-            shapeRotation.animateTo(
-                targetValue = 180f,
-                animationSpec = tween(
-                    durationMillis = 1320,
-                    easing = ContinuousSpinEasing
-                )
-            )
-        }
-
-        // ── Soft Fade-In: Shapes fade in smoothly at full size behind the logo (no scaling from center) ──
-        launch {
-            shapesAlpha.animateTo(
-                targetValue = 1.0f,
-                animationSpec = tween(
-                    durationMillis = 450,
-                    easing = FastOutSlowInEasing
-                )
-            )
-        }
-
-        // ── Subtle Decaying Pulse: Micro-bounce that decays lower and lower over time ──
-        launch {
-            shapeScale.animateTo(
-                targetValue = 1.04f,
-                animationSpec = tween(
-                    durationMillis = 220,
-                    easing = FastOutSlowInEasing
-                )
-            )
-            shapeScale.animateTo(
-                targetValue = 1.0f,
-                animationSpec = spring(
-                    dampingRatio = 0.50f, // Organic decaying spring bounce
-                    stiffness = Spring.StiffnessMediumLow
-                )
-            )
-        }
-
-        // Settle & hold steady while shapes maintain continuous fluid rotation (880ms)
-        delay(880)
-
-        // ── Phase 2: Grand Circular Clip Reveal Portal & Exit (960ms - 1400ms, 440ms duration) ──
-        launch {
-            revealProgress.animateTo(
-                targetValue = 1.0f,
-                animationSpec = tween(durationMillis = 440, easing = EmphasizedAccelerateEasing)
-            )
-        }
-        launch {
-            shapeScale.animateTo(
-                targetValue = 1.15f,
-                animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
-            )
-        }
-        launch {
-            portalAlpha.animateTo(
-                targetValue = 0.0f,
-                animationSpec = tween(durationMillis = 280, delayMillis = 60, easing = FastOutSlowInEasing)
-            )
-        }
-
-        // Unmount splash completely once exit transition concludes
-        delay(440)
+        val duration = 300
+        launch { shapeRotation.animateTo(90f, tween(duration, easing = ContinuousSpinEasing)) }
+        launch { shapesAlpha.animateTo(1f, tween(90, easing = FastOutSlowInEasing)) }
+        launch { shapeScale.animateTo(1.15f, tween(duration, easing = FastOutSlowInEasing)) }
+        launch { portalAlpha.animateTo(0f, tween(200, delayMillis = 60, easing = FastOutSlowInEasing)) }
+        revealProgress.animateTo(1f, tween(duration, easing = EmphasizedAccelerateEasing))
         onFinish()
     }
 

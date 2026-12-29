@@ -3,6 +3,7 @@
 
 package com.codetrio.spatialflow.ui.onboarding
     
+import androidx.core.net.toUri
 import com.codetrio.spatialflow.ui.explore.SpatialImage
 import com.codetrio.spatialflow.ui.explore.ImageSemanticSize
 import androidx.compose.ui.graphics.RectangleShape
@@ -1648,7 +1649,7 @@ import kotlinx.coroutines.launch
 
                         Surface(
                             onClick = {
-                                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(item.url))
+                                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, item.url.toUri())
                                 runCatching { context.startActivity(intent) }.onFailure {
                                     android.widget.Toast.makeText(context, "No browser available", android.widget.Toast.LENGTH_SHORT).show()
                                 }

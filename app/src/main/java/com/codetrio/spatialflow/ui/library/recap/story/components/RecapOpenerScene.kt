@@ -48,7 +48,7 @@ import kotlin.math.sin
 /**
  * SpatialFlow's clean Material 3 Expressive Recap opener (Scene 1):
  * - AGSL gradient backdrop tinted from the user's #1 song with soft ambient glow orbs.
- * - Seamless `"SPATIALFLOW"` background word plane (`154dp` / `26dp/s`) synced with the
+ * - Seamless `"LUMEN"` background word plane (`154dp` / `26dp/s`) synced with the
  *   Library Hub and text-only return exit via `RecapWordClock`.
  * - Pure, minimal center intro lockup (`ic_applogo` icon + `"Lumen"` + `data.year` +
  *   clean `"MUSIC RECAP"` subtitle) without extra pills, badges, or floating song clutter.
@@ -111,9 +111,8 @@ fun SpatialFlowOpenerScene(
                 }
         )
 
-        // 3. Seamless "SPATIALFLOW" word plane (154dp / 26dp/s matches Hub, Scene 13 & Exit 1:1!)
+        // 3. Seamless "LUMEN" word plane (154dp / 26dp/s matches Hub, Scene 13 & Exit 1:1!)
         SharedGiantWordBackdrop(
-            word = "SPATIALFLOW",
             seconds = { RecapWordClock.secondsNow() },
             color = { p.ringInk.copy(alpha = 0.12f) },
             rotationDeg = {

@@ -1,11 +1,17 @@
 package com.codetrio.spatialflow.ui.settings.sourcepool
 
 import android.app.Application
+import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.data.sourcepool.SourceCategoryStatus
+import com.codetrio.spatialflow.data.sourcepool.SourcePoolAccountManager
+import com.codetrio.spatialflow.data.sourcepool.SourcePoolAccounts
 import com.codetrio.spatialflow.data.sourcepool.SourcePoolClient
+import com.codetrio.spatialflow.data.sourcepool.SourcePoolPolicy
 import com.codetrio.spatialflow.data.sourcepool.SourcePoolSummary
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,8 +39,58 @@ class SourcePoolViewModel(application: Application) : AndroidViewModel(applicati
 
     val isQuotaExceeded: StateFlow<Boolean> = com.codetrio.spatialflow.util.QualityModeSelector.dailyQuotaExceededFlow
 
+    internal val personalTokenGateway = SourcePoolPolicy.gateway.takeUnless { SourcePoolPolicy.hasDirectAccess }
+    internal data class PersonalTokenState(
+        val isSaved: Boolean = false,
+        val isBusy: Boolean = true,
+        @StringRes val message: Int? = null
+    )
+
+    private val _personalToken = MutableStateFlow(PersonalTokenState())
+    internal val personalToken = _personalToken.asStateFlow()
+
     init {
+        if (personalTokenGateway != null) viewModelScope.launch {
+            val hasToken = withContext(Dispatchers.IO) {
+                SourcePoolAccounts.hasPersonalToken(getApplication<Application>())
+            }
+            _personalToken.value = PersonalTokenState(isSaved = hasToken, isBusy = false)
+        }
         loadData(isInitial = true)
+    }
+
+    internal fun replacePersonalToken(token: String?) {
+        if (personalTokenGateway == null || _personalToken.value.isBusy) return
+        val value = token?.trim()
+        if (value != null && (value.isEmpty() || value.any { it !in '!'..'~' })) return
+        _personalToken.value = _personalToken.value.copy(isBusy = true, message = null)
+        viewModelScope.launch {
+            val context = getApplication<Application>()
+            try {
+                SourcePoolAccounts.replacePersonalToken(context, value)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _personalToken.value = _personalToken.value.copy(
+                    isBusy = false, message = R.string.source_pool_token_store_error
+                )
+                return@launch
+            }
+
+            val message = try {
+                when {
+                    value == null -> R.string.source_pool_token_removed
+                    !SourcePoolPolicy.enabled(context) -> R.string.source_pool_token_saved_disabled
+                    SourcePoolAccountManager.refreshIfNeeded(context, force = true) -> R.string.source_pool_token_connected
+                    else -> R.string.source_pool_token_saved_unavailable
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                R.string.source_pool_token_saved_unavailable
+            }
+            _personalToken.value = PersonalTokenState(isSaved = value != null, isBusy = false, message = message)
+        }
     }
 
     fun refresh() {

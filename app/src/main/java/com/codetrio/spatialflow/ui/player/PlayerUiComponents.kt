@@ -351,10 +351,10 @@ internal fun PillChip(
     contentColor: Color,
     accentColor: Color,
     isDark: Boolean,
+    modifier: Modifier = Modifier,
     isSelected: Boolean = false,
     progress: Float? = null,
     chipHeight: Dp = 36.dp,
-    modifier: Modifier = Modifier,
     containerColorOverride: Color? = null,
     borderColorOverride: Color? = null,
     activeContainerColorOverride: Color? = null,
@@ -562,10 +562,10 @@ private fun SeekProgressContent(
     dynamicAccentColor: Color,
     contentColor: Color,
     isDark: Boolean,
+    modifier: Modifier = Modifier,
     activeTrackColorOverride: Color? = null,
     inactiveTrackColorOverride: Color? = null,
     thumbColorOverride: Color? = null,
-    modifier: Modifier = Modifier,
     centerPill: @Composable BoxScope.() -> Unit
 ) {
     var isScrubbing by remember { mutableStateOf(false) }

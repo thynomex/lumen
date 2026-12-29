@@ -1,5 +1,7 @@
 package com.codetrio.spatialflow.ui.player
 
+import androidx.core.graphics.drawable.toDrawable
+import androidx.core.graphics.createBitmap
 import android.graphics.Bitmap
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
@@ -36,7 +38,7 @@ import com.codetrio.spatialflow.ui.explore.ImageSemanticSize
 import com.codetrio.spatialflow.ui.explore.SpatialImage
 import com.flaviofaria.kenburnsview.KenBurnsView
 import com.flaviofaria.kenburnsview.RandomTransitionGenerator
-import com.google.android.renderscript.Toolkit
+import com.codetrio.spatialflow.util.ComposeToImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -176,7 +178,7 @@ fun SpatialFloatingLight(
                 coroutineContext.ensureActive()
 
                 val resolved = imageResolve(compressed)
-                android.graphics.drawable.BitmapDrawable(resources, resolved)
+                resolved.toDrawable(resources)
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 null
@@ -312,15 +314,15 @@ private val SATURATION_PAINT by lazy {
 }
 
 /**
- * RenderScript Hardware Blur & Saturation Processing Pipeline.
+ * Artwork Blur & Saturation Processing Pipeline.
  * 1. Saturation boosted by 2.0x via ColorMatrix.
  * 2. Overlay tinting applied for text contrast.
- * 3. RenderScript Toolkit.blur (radius 12) executed on downscaled bitmap.
+ * 3. Stack blur (radius 12) executed on downscaled bitmap.
  */
 fun imageResolve(image: Bitmap, moreLight: Boolean = false): Bitmap {
     val width = image.width
     val height = image.height
-    val targetBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val targetBitmap = createBitmap(width, height)
     val canvas = android.graphics.Canvas(targetBitmap)
 
     canvas.drawBitmap(image, 0f, 0f, SATURATION_PAINT)
@@ -335,15 +337,7 @@ fun imageResolve(image: Bitmap, moreLight: Boolean = false): Bitmap {
         canvas.drawColor(COLOR_DARK_OVERLAY_2)
     }
 
-    var resultBitmap = targetBitmap
-    try {
-        val blurred = Toolkit.blur(targetBitmap, 12)
-        if (blurred != targetBitmap) {
-            resultBitmap = blurred
-            targetBitmap.recycle()
-        }
-    } catch (_: Exception) {
-        // Fallback if NDK binding encounters unexpected hardware constraint
-    }
+    val resultBitmap = ComposeToImage.stackBlur(targetBitmap, 12)
+    targetBitmap.recycle()
     return resultBitmap
 }

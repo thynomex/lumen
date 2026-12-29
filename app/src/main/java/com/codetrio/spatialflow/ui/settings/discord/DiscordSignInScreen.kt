@@ -2,6 +2,8 @@
 
 package com.codetrio.spatialflow.ui.settings.discord
 
+import androidx.core.net.toUri
+import androidx.core.graphics.toColorInt
 import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import android.annotation.SuppressLint
 import android.net.Uri
@@ -251,7 +253,7 @@ fun DiscordSignInScreen(
                                             android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                                             android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                                         )
-                                        setBackgroundColor(android.graphics.Color.parseColor("#121212"))
+                                        setBackgroundColor("#121212".toColorInt())
 
                                         settings.apply {
                                             javaScriptEnabled = true
@@ -296,7 +298,7 @@ fun DiscordSignInScreen(
                                                 url: String?,
                                             ): Boolean {
                                                 if (url == null) return false
-                                                return checkAndHandleUri(Uri.parse(url))
+                                                return checkAndHandleUri(url.toUri())
                                             }
 
                                             override fun onPageStarted(
@@ -306,7 +308,7 @@ fun DiscordSignInScreen(
                                             ) {
                                                 super.onPageStarted(view, url, favicon)
                                                 if (url != null) {
-                                                    val uri = Uri.parse(url)
+                                                    val uri = url.toUri()
                                                     if (checkAndHandleUri(uri)) {
                                                         view?.stopLoading()
                                                     }

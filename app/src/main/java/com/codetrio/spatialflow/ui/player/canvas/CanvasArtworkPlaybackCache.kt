@@ -70,8 +70,10 @@ object CanvasArtworkPlaybackCache {
             .build()
     }
 
+    @Synchronized
     fun init(context: Context) {
         val directory = File(context.cacheDir, "canvas_cache")
+        if (cacheDirectory == directory) return
         cacheDirectory = directory
         cacheFile = directory.resolve(PERSIST_FILE)
         loadFromDisk()

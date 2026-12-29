@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.ui.player
 
+import androidx.compose.runtime.mutableIntStateOf
 import android.content.Context
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -92,8 +93,8 @@ fun ShuffleArtworkTransition(
 ) {
     // Two persistent faces: face 0 and face 1.
     // Neither face is ever unmounted; they ping-pong between being the resting pile and the incoming deal.
-    var frontFaceIndex by remember { mutableStateOf(0) }
-    var incomingFaceIndex by remember { mutableStateOf(0) }
+    var frontFaceIndex by remember { mutableIntStateOf(0) }
+    var incomingFaceIndex by remember { mutableIntStateOf(0) }
     var songFace0 by remember { mutableStateOf<SongItem?>(currentSong) }
     var songFace1 by remember { mutableStateOf<SongItem?>(null) }
     var isTransitionActive by remember { mutableStateOf(false) }

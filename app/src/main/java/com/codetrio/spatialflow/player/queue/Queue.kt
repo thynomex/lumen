@@ -488,6 +488,7 @@ fun SlidingQueueDrawer(
     isDark: Boolean,
     isAutoplayEnabled: Boolean,
     onAutoplayToggle: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
     queueTitle: String? = null,
     onSaveQueueClick: (() -> Unit)? = null,
     onClearUpcomingClick: (() -> Unit)? = null,
@@ -498,7 +499,6 @@ fun SlidingQueueDrawer(
     onQueueInteractingChanged: (Boolean) -> Unit = {},
     backdrop: Backdrop? = null,
     hazeState: dev.chrisbanes.haze.HazeState? = null,
-    modifier: Modifier = Modifier
 ) {
     val windowInfo = LocalWindowInfo.current
     val density = LocalDensity.current

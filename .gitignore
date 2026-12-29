@@ -91,6 +91,7 @@ crash-*.txt
 .gemini/
 .artifacts/
 DESIGN_SKILL.md
+/TECH_DEBT.md
 
 # Developer & Gateway Tools
 tools/

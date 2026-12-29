@@ -34,7 +34,7 @@ import kotlin.math.roundToInt
 
 /**
  * Single monotonic time base shared across the Recap story opener and final card
- * so the scrolling `"SPATIALFLOW"` word plane moves continuously without jumps.
+ * so the scrolling `"LUMEN"` word plane moves continuously without jumps.
  */
 object RecapWordClock {
     private val epochNanos: Long = System.nanoTime()
@@ -64,7 +64,8 @@ private class FilterHolder(
  */
 @Composable
 fun SharedGiantWordBackdrop(
-    word: String = "SPATIALFLOW",
+    modifier: Modifier = Modifier,
+    word: String = "LUMEN",
     seconds: () -> Double,
     color: () -> Color,
     rotationDeg: () -> Float = { 90f },
@@ -75,7 +76,6 @@ fun SharedGiantWordBackdrop(
     fontSizeDp: Float = 154f,
     speedDpPerSec: Float = 26f,
     fontFamily: FontFamily = GoogleSansFlexRecapWide,
-    modifier: Modifier = Modifier
 ) {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current

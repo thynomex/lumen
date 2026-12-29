@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.service.dac
 
+import androidx.core.content.edit
 import android.content.SharedPreferences
 import android.media.AudioManager
 import android.util.Log
@@ -40,7 +41,7 @@ class FixedLineOutVolumeManager(
         // The previous guard skipped the save when the system was already at max,
         // which silently broke restoreSavedVolume() on disconnect.
         if (savedVol == -1) {
-            prefs.edit().putInt(PREF_KEY_PRE_LINE_OUT_VOLUME, currentVol).apply()
+            prefs.edit { putInt(PREF_KEY_PRE_LINE_OUT_VOLUME, currentVol) }
         }
         try {
             setStreamVolume(AudioManager.STREAM_MUSIC, maxVol, 0)
@@ -64,7 +65,7 @@ class FixedLineOutVolumeManager(
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to restore pre-line-out volume: ${e.message}", e)
             }
-            prefs.edit().putInt(PREF_KEY_PRE_LINE_OUT_VOLUME, -1).apply()
+            prefs.edit { putInt(PREF_KEY_PRE_LINE_OUT_VOLUME, -1) }
             return true
         }
         return false

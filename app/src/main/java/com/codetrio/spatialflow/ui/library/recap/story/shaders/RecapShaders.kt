@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.ui.library.recap.story.shaders
 
+import androidx.core.graphics.createBitmap
 import android.graphics.Bitmap
 import android.graphics.RuntimeShader
 import android.graphics.SurfaceTexture
@@ -277,8 +278,8 @@ fun RecapGradientBackdrop(
     topColor: Color,
     midColor: Color,
     bottomColor: Color,
+    modifier: Modifier = Modifier,
     midStop: Float = 0.52f,
-    modifier: Modifier = Modifier
 ) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         AgslGradientBackdrop(topColor, midColor, bottomColor, midStop, modifier)
@@ -325,9 +326,9 @@ fun NestedRectRippleShaderBackdrop(
     edgeColor: Color,
     coreColor: Color,
     baseColor: Color,
+    modifier: Modifier = Modifier,
     tiltDegrees: Float = RecapMotion.RIPPLE_TILT_DEGREES,
     preferCanvasFallback: Boolean = false,
-    modifier: Modifier = Modifier
 ) {
     val exportFrame = LocalRecapExportRippleFrame.current
     if (exportFrame != null) {
@@ -789,7 +790,7 @@ internal fun renderRippleFrameBitmap(
         val pixels = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
         GLES30.glReadPixels(0, 0, w, h, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixels)
         pixels.rewind()
-        Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(pixels) }
+        createBitmap(w, h).apply { copyPixelsFromBuffer(pixels) }
     } catch (_: Throwable) {
         null
     } finally {

@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.ui.player.share.theme
 
+import androidx.core.graphics.createBitmap
 import android.graphics.Bitmap
 import android.graphics.Color
 import com.codetrio.spatialflow.ui.player.BitmapResolver
@@ -575,5 +576,5 @@ void main() {
      * GL sampler always stays valid.
      */
     fun createFallbackCoverBitmap(): Bitmap =
-        Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLACK) }
+        createBitmap(1, 1).apply { eraseColor(Color.BLACK) }
 }

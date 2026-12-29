@@ -455,8 +455,8 @@ fun CapabilityInfoRow(
     description: String,
     badgeText: String,
     isSuccess: Boolean,
+    modifier: Modifier = Modifier,
     icon: ImageVector? = null,
-    modifier: Modifier = Modifier
 ) {
     ListItem(
         modifier = modifier,

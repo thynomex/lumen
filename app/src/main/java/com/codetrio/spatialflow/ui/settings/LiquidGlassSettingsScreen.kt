@@ -383,7 +383,7 @@ private fun LiquidGlassNativePreview() {
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "SPATIALFLOW",
+                        text = "LUMEN",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = Color.White

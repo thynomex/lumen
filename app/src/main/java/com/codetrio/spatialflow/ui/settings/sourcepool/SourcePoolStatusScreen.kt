@@ -47,6 +47,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -76,6 +77,7 @@ import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -96,6 +98,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -104,6 +107,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.codetrio.spatialflow.R
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import com.codetrio.spatialflow.data.sourcepool.HealthVerdict
 import com.codetrio.spatialflow.data.sourcepool.SourcePoolClient
 import com.codetrio.spatialflow.data.sourcepool.SourcePoolSummary
@@ -209,81 +213,170 @@ fun SourcePoolStatusScreen(
         },
         containerColor = MaterialTheme.colorScheme.surface
     ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(innerPadding)
-        ) {
-            AnimatedContent(
-                targetState = uiState,
-                transitionSpec = {
-                    (fadeIn(animationSpec = tween(400, easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f))) +
-                     slideInVertically(animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)) { it / 10 })
-                    .togetherWith(
-                        fadeOut(animationSpec = tween(220, easing = FastOutLinearInEasing)) +
-                        slideOutVertically(animationSpec = spring(stiffness = Spring.StiffnessMedium)) { -it / 16 }
+        Column(Modifier.fillMaxSize().padding(innerPadding)) {
+            viewModel.personalTokenGateway?.let { gateway ->
+                val tokenState by viewModel.personalToken.collectAsStateWithLifecycle()
+                PersonalTokenSetup(gateway, tokenState, viewModel::replacePersonalToken)
+            }
+            SourcePoolDashboard(uiState, isRefreshing, isQuotaExceeded, viewModel::refresh, Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun SourcePoolDashboard(
+    uiState: SourcePoolUiState,
+    isRefreshing: Boolean,
+    isQuotaExceeded: Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+        AnimatedContent(
+            targetState = uiState,
+            transitionSpec = {
+                (fadeIn(animationSpec = tween(400, easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f))) +
+                 slideInVertically(animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)) { it / 10 })
+                .togetherWith(
+                    fadeOut(animationSpec = tween(220, easing = FastOutLinearInEasing)) +
+                    slideOutVertically(animationSpec = spring(stiffness = Spring.StiffnessMedium)) { -it / 16 }
+                )
+            },
+            label = "source_pool_state_transition",
+            modifier = Modifier.fillMaxSize()
+        ) { targetState ->
+            when (targetState) {
+                is SourcePoolUiState.Loading -> {
+                    SourcePoolSkeletonDashboard()
+                }
+
+                is SourcePoolUiState.Error -> {
+                    val fallbackSummary = SourcePoolSummary(
+                        totalEntries = 0,
+                        totalAlive = 0,
+                        totalPremium = 0,
+                        totalDead = 0,
+                        totalPending = 0,
+                        averageUptimePct = null,
+                        overallHealth = HealthVerdict.DEGRADED,
+                        lastGeneratedAt = null
                     )
-                },
-                label = "source_pool_state_transition",
-                modifier = Modifier.fillMaxSize()
-            ) { targetState ->
-                when (targetState) {
-                    is SourcePoolUiState.Loading -> {
-                        SourcePoolSkeletonDashboard()
-                    }
+                    CompactDashboardContent(
+                        state = SourcePoolUiState.Success(
+                            summary = fallbackSummary,
+                            categories = emptyList(),
+                            isKeyConfigured = false,
+                            isRefreshing = false,
+                            errorMessage = targetState.message
+                        ),
+                        isRefreshing = isRefreshing,
+                        isQuotaExceeded = isQuotaExceeded,
+                        onRetry = onRefresh
+                    )
+                }
 
-                    is SourcePoolUiState.Error -> {
-                        val fallbackSummary = SourcePoolSummary(
-                            totalEntries = 0,
-                            totalAlive = 0,
-                            totalPremium = 0,
-                            totalDead = 0,
-                            totalPending = 0,
-                            averageUptimePct = null,
-                            overallHealth = HealthVerdict.DEGRADED,
-                            lastGeneratedAt = null
-                        )
-                        CompactDashboardContent(
-                            state = SourcePoolUiState.Success(
-                                summary = fallbackSummary,
-                                categories = emptyList(),
-                                isKeyConfigured = false,
-                                isRefreshing = false,
-                                errorMessage = targetState.message
-                            ),
-                            isRefreshing = isRefreshing,
-                            isQuotaExceeded = isQuotaExceeded,
-                            onRetry = { viewModel.refresh() }
-                        )
-                    }
-
-                    is SourcePoolUiState.Success -> {
-                        CompactDashboardContent(
-                            state = targetState,
-                            isRefreshing = isRefreshing,
-                            isQuotaExceeded = isQuotaExceeded,
-                            onRetry = { viewModel.refresh() }
-                        )
-                    }
+                is SourcePoolUiState.Success -> {
+                    CompactDashboardContent(
+                        state = targetState,
+                        isRefreshing = isRefreshing,
+                        isQuotaExceeded = isQuotaExceeded,
+                        onRetry = onRefresh
+                    )
                 }
             }
+        }
 
-            AnimatedVisibility(
-                visible = isRefreshing,
-                enter = fadeIn() + expandVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
-                exit = fadeOut() + shrinkVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
-                modifier = Modifier.align(Alignment.TopCenter)
-            ) {
-                LinearWavyProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                )
+        AnimatedVisibility(
+            visible = isRefreshing,
+            enter = fadeIn() + expandVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+            exit = fadeOut() + shrinkVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            LinearWavyProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+            )
+        }
+    }
+}
+
+@Composable
+private fun PersonalTokenSetup(
+    gateway: String,
+    state: SourcePoolViewModel.PersonalTokenState,
+    onChangeToken: (String?) -> Unit
+) {
+    var showDialog by remember { mutableStateOf(false) }
+    Card(
+        modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp).fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(R.string.source_pool_personal_token), style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = when {
+                    state.isBusy -> stringResource(R.string.source_pool_token_updating)
+                    state.message != null -> stringResource(state.message)
+                    state.isSaved -> stringResource(R.string.source_pool_token_saved)
+                    else -> stringResource(R.string.source_pool_token_required)
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FilledTonalButton(onClick = { showDialog = true }, enabled = !state.isBusy) {
+                Text(stringResource(if (state.isSaved) R.string.source_pool_manage_token else R.string.source_pool_add_token))
             }
         }
+    }
+
+    if (showDialog) {
+        // The draft is deliberately excluded from saved instance state.
+        var token by remember { mutableStateOf("") }
+        val trimmed = token.trim()
+        val invalid = trimmed.any { it !in '!'..'~' }
+        AlertDialog(
+            onDismissRequest = { showDialog = false },
+            title = { Text(stringResource(R.string.source_pool_personal_token)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(stringResource(R.string.source_pool_token_endpoint, gateway))
+                    OutlinedTextField(
+                        value = token,
+                        onValueChange = { token = it },
+                        label = { Text(stringResource(R.string.source_pool_token_label)) },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        isError = invalid,
+                        supportingText = if (invalid) {
+                            { Text(stringResource(R.string.source_pool_token_invalid)) }
+                        } else null,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = trimmed.isNotEmpty() && !invalid,
+                    onClick = {
+                        onChangeToken(trimmed)
+                        showDialog = false
+                    }
+                ) { Text(stringResource(R.string.source_pool_token_save)) }
+            },
+            dismissButton = {
+                if (state.isSaved) {
+                    TextButton(onClick = {
+                        onChangeToken(null)
+                        showDialog = false
+                    }) { Text(stringResource(R.string.source_pool_token_remove)) }
+                }
+                TextButton(onClick = { showDialog = false }) { Text(stringResource(android.R.string.cancel)) }
+            }
+        )
     }
 }
 
@@ -1023,8 +1116,8 @@ private fun StatChip(
 private fun TonalPill(
     text: String,
     color: Color,
+    modifier: Modifier = Modifier,
     icon: ImageVector? = null,
-    modifier: Modifier = Modifier
 ) {
     Surface(
         shape = CircleShape,

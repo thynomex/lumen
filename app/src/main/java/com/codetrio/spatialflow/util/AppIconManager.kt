@@ -13,7 +13,7 @@ data class AppIconOption(
     val id: String,
     val title: String,
     val aliasName: String,
-    @DrawableRes val previewResId: Int
+    @DrawableRes val iconResId: Int
 )
 
 object AppIconManager {
@@ -29,37 +29,37 @@ object AppIconManager {
             id = "default",
             title = "Classic",
             aliasName = "com.codetrio.spatialflow.MainActivityAliasDefault",
-            previewResId = R.drawable.ic_preview_classic
+            iconResId = R.mipmap.ic_launcher
         ),
         AppIconOption(
             id = "filled_dark",
             title = "Filled Dark",
             aliasName = "com.codetrio.spatialflow.MainActivityAliasFilledDark",
-            previewResId = R.drawable.ic_filled_dark
+            iconResId = R.mipmap.ic_launcher_filled_dark
         ),
         AppIconOption(
             id = "filled_light",
             title = "Filled Light",
             aliasName = "com.codetrio.spatialflow.MainActivityAliasFilledLight",
-            previewResId = R.drawable.ic_filled_light
+            iconResId = R.mipmap.ic_launcher_filled_light
         ),
         AppIconOption(
             id = "nobg",
             title = "Minimalist",
             aliasName = "com.codetrio.spatialflow.MainActivityAliasNobg",
-            previewResId = R.drawable.ic_nobg
+            iconResId = R.mipmap.ic_launcher_nobg
         ),
         AppIconOption(
             id = "stroked_dark",
             title = "Stroked Dark",
             aliasName = "com.codetrio.spatialflow.MainActivityAliasStrokedDark",
-            previewResId = R.drawable.ic_stroked_dark
+            iconResId = R.mipmap.ic_launcher_stroked_dark
         ),
         AppIconOption(
             id = "stroked_light",
             title = "Stroked Light",
             aliasName = "com.codetrio.spatialflow.MainActivityAliasStrokedLight",
-            previewResId = R.drawable.ic_stroked_light
+            iconResId = R.mipmap.ic_launcher_stroked_light
         )
     )
 

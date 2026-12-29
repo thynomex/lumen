@@ -2,6 +2,7 @@
 
 package com.codetrio.spatialflow.ui.lastfm
 
+import androidx.core.net.toUri
 import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import android.annotation.SuppressLint
 import android.content.Intent
@@ -273,7 +274,7 @@ fun LastFmSignInScreen(
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         super.onPageFinished(view, url)
                                         if (url != null && url.startsWith("spatialflow://lastfm-auth")) {
-                                            val uri = Uri.parse(url)
+                                            val uri = url.toUri()
                                             val token = uri.getQueryParameter("token")
                                             if (!token.isNullOrBlank() && !isLoading) {
                                                 isLoading = true
@@ -599,7 +600,7 @@ private fun LastFmManualConfigSheet(
 
                 OutlinedButton(
                     onClick = {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.last.fm/api/account/create"))
+                        val intent = Intent(Intent.ACTION_VIEW, "https://www.last.fm/api/account/create".toUri())
                         context.startActivity(intent)
                     },
                     modifier = Modifier.fillMaxWidth(),
