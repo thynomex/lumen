@@ -89,4 +89,24 @@
     <string name="source_pool_token_connected">Token saved and accounts refreshed.</string>
     <string name="source_pool_token_saved_unavailable">Token saved. No accounts could be loaded. Check the token and your connection.</string>
     <string name="source_pool_token_store_error">Could not update the saved token. Try again.</string>
+    <string name="lock_screen_player_title">Lock Screen Player</string>
+    <string name="lock_screen_player_setting_summary">After you open it from Now Playing, a Liquid Glass player stays above the lock screen. It shows the track title and artwork there. System media controls stay available.</string>
+    <string name="lock_screen_player_menu_summary">Lock your phone with this player open to keep it above the lock screen</string>
+    <string name="lock_screen_player_output_this_phone">This phone</string>
+    <string name="lock_screen_player_output_description">Audio output: %1$s. Change output</string>
+    <string name="lock_screen_player_open_app">Open Now Playing in Lumen</string>
+    <string name="lock_screen_player_play">Play</string>
+    <string name="lock_screen_player_pause">Pause</string>
+    <string name="lock_screen_player_previous">Previous track</string>
+    <string name="lock_screen_player_next">Next track</string>
+    <string name="lock_screen_player_shuffle">Shuffle</string>
+    <string name="lock_screen_player_shuffle_on">Shuffle on</string>
+    <string name="lock_screen_player_shuffle_off">Shuffle off</string>
+    <string name="lock_screen_player_favorite_add">Add to favorites</string>
+    <string name="lock_screen_player_favorite_remove">Remove from favorites</string>
+    <string name="lock_screen_player_seek">Playback position</string>
+    <string name="lock_screen_player_position">%1$s of %2$s</string>
+    <string name="lock_screen_player_nothing_playing">Nothing playing</string>
+    <string name="lock_screen_player_sign_in_to_favorite">Sign in to Lumen to save favorites</string>
+    <string name="lock_screen_player_output_unavailable">Output switching isn’t available on this device</string>
 </resources>

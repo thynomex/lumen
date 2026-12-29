@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Opacity
+import androidx.compose.material.icons.rounded.ScreenLockPortrait
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Tune
@@ -637,6 +638,33 @@ private fun NowPlayingSectionContent(
                     },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     modifier = Modifier.clickable { prefs.edit { putBoolean("lyrics_film_grain_enabled", !filmGrainEnabled) } }
+                )
+            }
+            add {
+                val context = LocalContext.current
+                val prefs = remember(context) { context.getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE) }
+                val key = com.codetrio.spatialflow.ui.lockscreen.LockScreenPlayerPrefs.KEY_ENABLED
+                val lockScreenPlayerEnabled by prefs.observeKey(key, false)
+
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.lock_screen_player_title), style = MaterialTheme.typography.bodyLarge) },
+                    supportingContent = { Text(stringResource(R.string.lock_screen_player_setting_summary), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                    leadingContent = {
+                        Icon(
+                            imageVector = Icons.Rounded.ScreenLockPortrait,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    },
+                    trailingContent = {
+                        Switch(
+                            checked = lockScreenPlayerEnabled,
+                            onCheckedChange = { prefs.edit { putBoolean(key, it) } }
+                        )
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable { prefs.edit { putBoolean(key, !lockScreenPlayerEnabled) } }
                 )
             }
         })

@@ -52,7 +52,7 @@ import com.codetrio.spatialflow.BuildConfig
 import com.codetrio.spatialflow.telegram.toFormatTag
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
-import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -142,6 +142,9 @@ class AudioPlaybackService : MediaSessionService() {
         const val ACTION_MEDIA_NOTIFICATION_DISMISSED = "com.codetrio.spatialflow.ACTION_MEDIA_NOTIFICATION_DISMISSED"
         const val ACTION_TEST_CROSSMIX = "com.codetrio.spatialflow.ACTION_TEST_CROSSMIX"
         const val EXTRA_MEDIA_NOTIFICATION_DELETE_INTENT = "com.codetrio.spatialflow.EXTRA_MEDIA_NOTIFICATION_DELETE_INTENT"
+
+        /** Session extra read by Lumen's own controllers (lock screen player) for the library favorite state. */
+        const val SESSION_EXTRA_IS_FAVORITE = "com.codetrio.spatialflow.SESSION_EXTRA_IS_FAVORITE"
 
         fun testCrossmix(context: Context) {
             val intent = Intent(context, AudioPlaybackService::class.java).apply {
@@ -305,6 +308,7 @@ class AudioPlaybackService : MediaSessionService() {
         } else false
 
     private var mediaSession: MediaSession? = null
+    private val sessionPlayer: SessionPlayer? get() = mediaSession?.player as? SessionPlayer
     internal var viewModel: PlayerSharedViewModel? = null
     private lateinit var handler: Handler
     private lateinit var progressUpdateRunnable: Runnable
@@ -2041,7 +2045,7 @@ class AudioPlaybackService : MediaSessionService() {
         abandonAudioFocus()
 
         isCastSessionActive = true
-        mediaSession?.setPlayer(buildForwardingPlayer(rPlayer))
+        sessionPlayer?.switchTo(rPlayer)
         _activePlayerFlow.value = activeMediaPlayer
         com.codetrio.spatialflow.service.cast.CastManager.refreshActiveSessionTelemetry()
         com.codetrio.spatialflow.service.cast.CastManager.refreshRoutes()
@@ -2079,7 +2083,7 @@ class AudioPlaybackService : MediaSessionService() {
         )
 
         if (::playerManager.isInitialized) {
-            mediaSession?.setPlayer(buildForwardingPlayer(player))
+            sessionPlayer?.switchTo(player)
             _activePlayerFlow.value = activeMediaPlayer
             if (player.currentMediaItem != null) {
                 player.seekTo(pos)
@@ -4876,7 +4880,7 @@ class AudioPlaybackService : MediaSessionService() {
         )
 
         // Force standard commands to be available so buttons show in System UI
-        val forwardingPlayer = buildForwardingPlayer(activeMediaPlayer)
+        val forwardingPlayer = SessionPlayer(activeMediaPlayer)
         val session = MediaSession.Builder(this, forwardingPlayer)
             .setId(TAG)
             .setCallback(mediaSessionCallback)
@@ -4893,8 +4897,8 @@ class AudioPlaybackService : MediaSessionService() {
         updateMediaSessionCustomLayout()
     }
 
-    private fun buildForwardingPlayer(playerToWrap: Player): ForwardingPlayer {
-        val transportCommands = Player.Commands.Builder()
+    private inner class SessionPlayer(initial: Player) : ForwardingSimpleBasePlayer(initial) {
+        private val transportCommands = Player.Commands.Builder()
             .addAll(
                 Player.COMMAND_PLAY_PAUSE,
                 Player.COMMAND_SEEK_TO_NEXT,
@@ -4906,78 +4910,52 @@ class AudioPlaybackService : MediaSessionService() {
                 Player.COMMAND_SET_REPEAT_MODE
             )
             .build()
-        return object : ForwardingPlayer(playerToWrap) {
-            private val listeners = mutableMapOf<Player.Listener, Player.Listener>()
 
-            override fun getWrappedPlayer(): Player {
-                return this@AudioPlaybackService.activeMediaPlayer
-            }
+        fun switchTo(player: Player) = setPlayer(player)
 
-            override fun getAvailableCommands(): Player.Commands {
-                return wrappedPlayer.availableCommands.buildUpon().addAll(transportCommands).build()
-            }
+        // The decoder sees one track. Keep Lumen's queue commands in every session update
+        // while Media3 forwards playback, timeline and metadata changes to Android.
+        override fun getState(): State {
+            val state = super.getState()
+            return state.buildUpon()
+                .setAvailableCommands(state.availableCommands.buildUpon().addAll(transportCommands).build())
+                .build()
+        }
 
-            override fun isCommandAvailable(command: Int): Boolean {
-                return transportCommands.contains(command) || wrappedPlayer.isCommandAvailable(command)
-            }
-
-            override fun addListener(listener: Player.Listener) {
-                val forwardingListener = synchronized(listeners) {
-                    listeners.getOrPut(listener) {
-                        object : Player.Listener by listener {
-                            override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
-                                // The queue lives in Lumen, not in the decoder's current timeline.
-                                listener.onAvailableCommandsChanged(
-                                    availableCommands.buildUpon().addAll(transportCommands).build()
-                                )
-                            }
-                        }
-                    }
+        override fun handleSetShuffleModeEnabled(shuffleModeEnabled: Boolean): ListenableFuture<*> {
+            player.shuffleModeEnabled = shuffleModeEnabled
+            val vm = viewModel
+            if (vm != null) {
+                if (vm.isShuffleEnabled.value != shuffleModeEnabled) {
+                    vm.setShuffleEnabled(shuffleModeEnabled)
                 }
-                super.addListener(forwardingListener)
+            } else {
+                applyServiceShuffleOrder(shuffleModeEnabled)
             }
+            return Futures.immediateVoidFuture()
+        }
 
-            override fun removeListener(listener: Player.Listener) {
-                val forwardingListener = synchronized(listeners) { listeners.remove(listener) }
-                if (forwardingListener != null) super.removeListener(forwardingListener)
+        override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+            if (playWhenReady) this@AudioPlaybackService.play() else this@AudioPlaybackService.pause()
+            return Futures.immediateVoidFuture()
+        }
+
+        override fun handleStop(): ListenableFuture<*> {
+            this@AudioPlaybackService.stop()
+            return Futures.immediateVoidFuture()
+        }
+
+        override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
+            when (seekCommand) {
+                Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> handleExternalSkip(next = true)
+                Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> handleExternalSkip(next = false)
+                // Controller seeks take the in-app path so crossfade, AutoMix and pending-resolution
+                // state are reset the same way as a seek from the Now Playing slider.
+                Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM ->
+                    this@AudioPlaybackService.seekTo(positionMs.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt())
+                else -> return super.handleSeek(mediaItemIndex, positionMs, seekCommand)
             }
-
-            override fun setShuffleModeEnabled(shuffleModeEnabled: Boolean) {
-                wrappedPlayer.shuffleModeEnabled = shuffleModeEnabled
-                val vm = viewModel
-                if (vm != null) {
-                    if (vm.isShuffleEnabled.value != shuffleModeEnabled) {
-                        vm.setShuffleEnabled(shuffleModeEnabled)
-                    }
-                } else {
-                    applyServiceShuffleOrder(shuffleModeEnabled)
-                }
-            }
-
-            override fun play() {
-                this@AudioPlaybackService.play()
-            }
-
-            override fun pause() {
-                this@AudioPlaybackService.pause()
-            }
-
-            override fun stop() {
-                this@AudioPlaybackService.stop()
-            }
-
-            override fun setPlayWhenReady(playWhenReady: Boolean) {
-                if (playWhenReady) {
-                    this@AudioPlaybackService.play()
-                } else {
-                    this@AudioPlaybackService.pause()
-                }
-            }
-
-            override fun seekToNext() { handleExternalSkip(next = true) }
-            override fun seekToPrevious() { handleExternalSkip(next = false) }
-            override fun seekToNextMediaItem() { handleExternalSkip(next = true) }
-            override fun seekToPreviousMediaItem() { handleExternalSkip(next = false) }
+            return Futures.immediateVoidFuture()
         }
     }
 
@@ -5122,7 +5100,14 @@ class AudioPlaybackService : MediaSessionService() {
             .build()
             
         session.setCustomLayout(listOf(modeButton, favButton))
+
+        if (lastSessionExtrasFavorite != isFav) {
+            lastSessionExtrasFavorite = isFav
+            session.setSessionExtras(Bundle().apply { putBoolean(SESSION_EXTRA_IS_FAVORITE, isFav) })
+        }
     }
+
+    private var lastSessionExtrasFavorite: Boolean? = null
 
     private val mediaSessionCallback = object : MediaSession.Callback {
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
@@ -5303,7 +5288,7 @@ class AudioPlaybackService : MediaSessionService() {
             playerManager.player = incoming
             incoming.addListener(mainPlayerListener)
             incoming.pauseAtEndOfMediaItems = false
-            mediaSession?.player = buildForwardingPlayer(incoming)
+            sessionPlayer?.switchTo(incoming)
             _activePlayerFlow.value = activeMediaPlayer
 
             val songs = if (servicePlaylist.isNotEmpty()) servicePlaylist else (viewModel?.songList?.value ?: emptyList())
@@ -5600,7 +5585,7 @@ class AudioPlaybackService : MediaSessionService() {
             promotedPlayer.addListener(mainPlayerListener)
             promotedPlayer.pauseAtEndOfMediaItems = false
 
-            mediaSession?.player = buildForwardingPlayer(promotedPlayer)
+            sessionPlayer?.switchTo(promotedPlayer)
             _activePlayerFlow.value = activeMediaPlayer
 
             // Trigger the listener callback manually to synchronize all UI, Notification, and progress states!

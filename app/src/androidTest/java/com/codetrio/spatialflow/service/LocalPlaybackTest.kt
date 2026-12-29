@@ -1,6 +1,10 @@
 package com.codetrio.spatialflow.service
 
 import android.app.Application
+import android.app.Notification
+import android.app.NotificationManager
+import android.media.MediaMetadata
+import android.media.session.MediaSession
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -201,6 +205,7 @@ class LocalPlaybackTest {
                 service.playSongAtIndex(0)
             }
             await("first track did not advance") { it.isPlaying && it.currentPosition >= 150 }
+            awaitMediaNotification(songs.first())
             main {
                 assertTrack(songs, 0)
                 repeat(songs.lastIndex) { service.playNext() }
@@ -209,6 +214,7 @@ class LocalPlaybackTest {
             await("last skip did not take effect") {
                 it.isPlaying && it.currentMediaItem?.mediaId == songs.last().id.toString() && it.currentPosition >= 600
             }
+            awaitMediaNotification(songs.last())
             val future = main {
                 val token = SessionToken(context, ComponentName(context, AudioPlaybackService::class.java))
                 MediaController.Builder(context, token).buildAsync()
@@ -436,6 +442,20 @@ class LocalPlaybackTest {
         override suspend fun getPlaybackPosition(videoId: String): Result<Long, DataError.Network> {
             resumeRequested.countDown()
             return resumePosition.await()
+        }
+    }
+
+    private fun awaitMediaNotification(song: SongItem) {
+        val notifications = context.getSystemService(NotificationManager::class.java)
+        await("missing media notification or stale lock-screen metadata for ${song.title}") {
+            notifications.activeNotifications.any { entry ->
+                @Suppress("DEPRECATION")
+                val token = entry.notification.extras
+                    .getParcelable<MediaSession.Token>(Notification.EXTRA_MEDIA_SESSION) ?: return@any false
+                val metadata = android.media.session.MediaController(context, token).metadata
+                metadata?.getString(MediaMetadata.METADATA_KEY_TITLE) == song.title &&
+                    metadata.getString(MediaMetadata.METADATA_KEY_ARTIST) == song.artist
+            }
         }
     }
 

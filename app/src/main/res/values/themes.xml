@@ -79,4 +79,19 @@
         <item name="android:backgroundDimAmount">0.5</item>
     </style>
 
+    <!-- Lock screen player: always dark, opaque so it can occlude the keyguard -->
+    <style name="Theme.SpatialFlow.LockScreenPlayer" parent="Theme.SpatialFlow">
+        <item name="android:windowBackground">@color/lock_screen_player_background</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">false</item>
+        <item name="android:windowAnimationStyle">@style/Animation.SpatialFlow.LockScreenPlayer</item>
+    </style>
+
+    <style name="Animation.SpatialFlow.LockScreenPlayer" parent="@android:style/Animation.Activity">
+        <item name="android:activityOpenEnterAnimation">@android:anim/fade_in</item>
+        <item name="android:activityOpenExitAnimation">@android:anim/fade_out</item>
+        <item name="android:activityCloseEnterAnimation">@android:anim/fade_in</item>
+        <item name="android:activityCloseExitAnimation">@android:anim/fade_out</item>
+    </style>
+
 </resources>

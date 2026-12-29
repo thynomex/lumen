@@ -15,6 +15,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import com.codetrio.spatialflow.ui.SnackbarController
+import com.codetrio.spatialflow.ui.bottomControlsInsets
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -36,6 +37,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.WindowInsets
@@ -1989,6 +1994,7 @@ fun AdaptiveDetailContainer(
     val exploreViewModel: ExploreViewModel? = remember(activity) {
         activity?.let { androidx.lifecycle.ViewModelProvider(it)[ExploreViewModel::class.java] }
     }
+    val controlsInsets = bottomControlsInsets(playerSharedViewModel)
 
     val detailKey = remember(sharedElementKey, title) { sharedElementKey ?: title }
 
@@ -2181,14 +2187,16 @@ fun AdaptiveDetailContainer(
                         modifier = Modifier
                             .fillMaxSize()
                             .stableStatusBarsPadding()
-                            .padding(start = 16.dp, end = 24.dp, top = 16.dp, bottom = 16.dp),
+                            .windowInsetsPadding(controlsInsets)
+                            .padding(start = 16.dp, end = 24.dp, top = 60.dp, bottom = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(24.dp)
                     ) {
                         // Left Pane: Artwork & Metadata
                         Column(
                             modifier = Modifier
                                 .weight(0.40f)
-                                .fillMaxHeight(),
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.Center,
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
@@ -2266,8 +2274,7 @@ fun AdaptiveDetailContainer(
                             state = lazyListState,
                             modifier = Modifier
                                 .weight(0.60f)
-                                .fillMaxHeight(),
-                            contentPadding = PaddingValues(bottom = 120.dp)
+                                .fillMaxHeight()
                         ) {
                             content()
                         }
@@ -2279,6 +2286,7 @@ fun AdaptiveDetailContainer(
                     modifier = Modifier
                         .fillMaxWidth()
                         .stableStatusBarsPadding()
+                        .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
                         .padding(horizontal = 20.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -2524,8 +2532,8 @@ fun AdaptiveDetailContainer(
                 // ── 2. Unified Scroll Content (Zero Overlap Collision) ──
                 LazyColumn(
                     state = lazyListState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 120.dp)
+                    modifier = Modifier.fillMaxSize().windowInsetsPadding(controlsInsets),
+                    contentPadding = PaddingValues(bottom = 16.dp)
                 ) {
                     // Item 0: Hero Header containing Title, Subtitle, and Action Buttons (or Hero Actions for Artist)
                     item(key = "detail-hero-header", contentType = "detail_hero_header") {

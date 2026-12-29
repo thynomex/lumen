@@ -79,6 +79,7 @@ import androidx.compose.material.icons.rounded.Swipe
 import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.ScreenLockPortrait
 import androidx.compose.material.icons.rounded.Upgrade
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Videocam
@@ -112,6 +113,8 @@ import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import com.codetrio.spatialflow.ui.lockscreen.LockScreenPlayerActivity
+import com.codetrio.spatialflow.ui.lockscreen.LockScreenPlayerPrefs
 import com.codetrio.spatialflow.ui.theme.observeKey
 import com.codetrio.spatialflow.ui.theme.concentricInner
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -127,6 +130,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -688,6 +692,9 @@ private fun MainOptionsView(
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val lockScreenPlayerEnabled by remember(context) {
+        context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+    }.observeKey(LockScreenPlayerPrefs.KEY_ENABLED, false)
 
     Column(
         modifier = Modifier
@@ -1167,6 +1174,45 @@ private fun MainOptionsView(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onDismissRequest()
                                 onAlbumClick()
+                            }
+                    )
+                }
+            }
+
+            if (lockScreenPlayerEnabled && currentSong != null) {
+                add {
+                    ListItem(
+                        headlineContent = {
+                            Text(stringResource(R.string.lock_screen_player_title), fontWeight = FontWeight.SemiBold)
+                        },
+                        supportingContent = {
+                            Text(
+                                text = stringResource(R.string.lock_screen_player_menu_summary),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        leadingContent = {
+                            Icon(
+                                imageVector = Icons.Rounded.ScreenLockPortrait,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        trailingContent = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onDismissRequest()
+                                context.startActivity(LockScreenPlayerActivity.intent(context))
                             }
                     )
                 }

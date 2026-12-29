@@ -67,8 +67,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -77,6 +79,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
@@ -446,6 +449,7 @@ class MainActivity : AppCompatActivity() {
                         if (useNavRail) {
                             LaunchedEffect(Unit) {
                                 playerViewModel.setBottomNavHeight(0f)
+                                playerViewModel.setBottomNavBaseTranslationY(0f)
                                 playerViewModel.setBottomNavTranslationY(0f)
                             }
                         }
@@ -463,50 +467,48 @@ class MainActivity : AppCompatActivity() {
                             val showBottomBar = currentDestination?.route in MAIN_NAV_ROUTES
 
                             val density = LocalDensity.current
-                            val navigationBarsHeightPx = WindowInsets.navigationBars.getBottom(density).toFloat()
                             val isFloatingNav = navStyle == "floating"
                             val isBannerActive = connectionStatus != ConnectionStatus.Hidden
-                            val bannerLiftExtraDp by animateDpAsState(
-                                targetValue = if (isBannerActive) 24.dp else 0.dp,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMediumLow
-                                ),
-                                label = "BannerLiftExtraDp"
-                            )
-                            val bottomNavHeight = (if (isFloatingNav) 68.dp else 80.dp) + bannerLiftExtraDp
-                            val bottomNavHeightPx = with(density) { bottomNavHeight.toPx() }
-                            val floatingBottomPadding = if (isFloatingNav) 12.dp else 0.dp
-                            val floatingBottomPaddingPx = with(density) { floatingBottomPadding.toPx() }
-                            val totalSlideDistPx = bottomNavHeightPx + navigationBarsHeightPx + floatingBottomPaddingPx
+                            var measuredBottomBarHeightPx by remember { mutableIntStateOf(0) }
+                            val totalSlideDistPx = measuredBottomBarHeightPx.toFloat()
+                            val slideDistanceState = rememberUpdatedState(totalSlideDistPx)
+                            val measureBottomBar = Modifier.onSizeChanged {
+                                measuredBottomBarHeightPx = it.height
+                            }
 
 
                             // This is the target for general bottom nav visibility (like scrolling or settings screen)
                             val isNavVisibleForBase = if (slideNavOnScroll) isBottomNavVisible else true
-                            val baseTargetTranslation = if (showBottomBar && isNavVisibleForBase) 0f else totalSlideDistPx
-
-                            val animatedBaseTranslationState = animateFloatAsState(
-                                targetValue = baseTargetTranslation,
+                            val baseHiddenFraction = animateFloatAsState(
+                                targetValue = if (showBottomBar && isNavVisibleForBase) 0f else 1f,
                                 animationSpec = spring(
                                     dampingRatio = Spring.DampingRatioNoBouncy,
                                     stiffness = Spring.StiffnessLow
                                 ),
-                                label = "BottomNavTranslationY"
+                                label = "BottomNavHiddenFraction"
                             )
+                            val baseTranslationState = remember {
+                                derivedStateOf { slideDistanceState.value * baseHiddenFraction.value }
+                            }
 
                             // Monitor translations without triggering recomposition every frame
-                            LaunchedEffect(showBottomBar, totalSlideDistPx) {
-                                playerViewModel.setBottomNavHeight(if (showBottomBar) totalSlideDistPx else 0f)
+                            LaunchedEffect(playerViewModel) {
                                 launch {
-                                    snapshotFlow { animatedBaseTranslationState.value }.collect { baseTranslationY ->
+                                    snapshotFlow { slideDistanceState.value }.collect { height ->
+                                        playerViewModel.setBottomNavHeight(height)
+                                    }
+                                }
+                                launch {
+                                    snapshotFlow { baseTranslationState.value }.collect { baseTranslationY ->
                                         playerViewModel.setBottomNavBaseTranslationY(baseTranslationY)
                                     }
                                 }
                                 launch {
                                     snapshotFlow {
-                                        val currentBase = animatedBaseTranslationState.value
+                                        val currentBase = baseTranslationState.value
                                         val currentFraction = playerExpansionFractionState.value
-                                        (currentBase + (totalSlideDistPx * currentFraction)).coerceAtMost(totalSlideDistPx)
+                                        val slideDistance = slideDistanceState.value
+                                        (currentBase + (slideDistance * currentFraction)).coerceAtMost(slideDistance)
                                     }.collect { translationY ->
                                         playerViewModel.setBottomNavTranslationY(translationY)
                                     }
@@ -565,10 +567,10 @@ class MainActivity : AppCompatActivity() {
 
                             if (isFloatingNav) {
                                 Column(
-                                    modifier = Modifier
+                                    modifier = measureBottomBar
                                         .fillMaxWidth()
                                         .graphicsLayer {
-                                            val currentBase = animatedBaseTranslationState.value
+                                            val currentBase = baseTranslationState.value
                                             val currentFraction = playerExpansionFractionState.value
                                             val translationY = (currentBase + (totalSlideDistPx * currentFraction)).coerceAtMost(totalSlideDistPx)
                                             this.translationY = translationY
@@ -589,12 +591,6 @@ class MainActivity : AppCompatActivity() {
                                         "appearance", "playback", "music_management", "account", "haptics", "about", "feedback", "whats_new", "backup_restore" -> "settings"
                                         "tag_editor" -> "library"
                                         else -> route
-                                    }
-                                    val navVisibilityFractionState = remember(totalSlideDistPx) {
-                                        derivedStateOf {
-                                            val total = if (totalSlideDistPx > 0f) totalSlideDistPx else 1f
-                                            (1f - (animatedBaseTranslationState.value / total)).coerceIn(0f, 1f)
-                                        }
                                     }
                                     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
                                     Row(
@@ -621,7 +617,7 @@ class MainActivity : AppCompatActivity() {
                                                 }
                                             },
                                             hideLabels = false,
-                                            navVisibilityFractionProvider = { navVisibilityFractionState.value },
+                                            navVisibilityFractionProvider = { (1f - baseHiddenFraction.value).coerceIn(0f, 1f) },
                                             hazeState = appHazeState,
                                             isBlurActive = isNavBarFrostedActive,
                                             frostedBg = navBarFrostedBg,
@@ -718,9 +714,9 @@ class MainActivity : AppCompatActivity() {
                                 }
 
                                 Surface(
-                                    modifier = Modifier
+                                    modifier = measureBottomBar
                                         .graphicsLayer {
-                                            val currentBase = animatedBaseTranslationState.value
+                                            val currentBase = baseTranslationState.value
                                             val currentFraction = playerExpansionFractionState.value
                                             val translationY = (currentBase + (totalSlideDistPx * currentFraction)).coerceAtMost(totalSlideDistPx)
                                             this.translationY = translationY

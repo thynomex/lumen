@@ -63,4 +63,7 @@
     <color name="md_theme_dark_outlineVariant">#49454F</color>
     
     <!-- Grouped List Header Colors -->
+
+    <!-- Lock screen player window background (matches the ambient base before the first frame) -->
+    <color name="lock_screen_player_background">#FF06070D</color>
 </resources>

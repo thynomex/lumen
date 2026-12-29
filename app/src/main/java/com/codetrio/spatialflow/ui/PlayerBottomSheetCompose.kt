@@ -177,6 +177,7 @@ class PlayerSheetDynamicShape(
 private fun Dp.nonNegative(): Dp = takeIf { it.value.isFinite() && it.value > 0f } ?: 0.dp
 
 val MiniPlayerHeight = 80.dp
+internal val MiniPlayerBottomGap = 6.dp
 
 data class SheetVisualState(
     val currentBottomPadding: Dp,
@@ -887,23 +888,19 @@ fun PlayerBottomSheetCompose(
         )
 
         val miniPlayerHeightPx = remember(density) { with(density) { MiniPlayerHeight.toPx() } }
-        val bottomGapPx = remember(density) { with(density) { 6.dp.toPx() } }
+        val bottomGapPx = remember(density) { with(density) { MiniPlayerBottomGap.toPx() } }
+        val navigationBars = WindowInsets.navigationBars
 
         // Zero-Recomposition logic: calculating layout targets inside derivedStateOf
         // This ensures the composable body doesn't re-run for every pixel of nav bar scroll
-        val sheetCollapsedTargetYState = remember(screenHeightPx, miniPlayerHeightPx, bottomGapPx) {
+        val sheetCollapsedTargetYState = remember(screenHeightPx, miniPlayerHeightPx, bottomGapPx, navigationBars, density) {
             derivedStateOf {
-                val hasBottomNav = dynamicBottomNavHeightState.value > 0f
-                val bottomNavHeightPx = if (hasBottomNav) dynamicBottomNavHeightState.value else 0f
-                val baseNavTranslationY = bottomNavBaseTranslationYState.value
-
-                val effectiveBottomNavHeight = if (hasBottomNav) {
-                    (bottomNavHeightPx - baseNavTranslationY).coerceAtLeast(0f)
-                } else {
-                    0f
-                }
-
-                screenHeightPx - miniPlayerHeightPx - effectiveBottomNavHeight - bottomGapPx
+                val clearancePx = bottomNavigationClearancePx(
+                    navigationBars.getBottom(density),
+                    dynamicBottomNavHeightState.value,
+                    bottomNavBaseTranslationYState.value
+                )
+                screenHeightPx - miniPlayerHeightPx - clearancePx - bottomGapPx
             }
         }
 

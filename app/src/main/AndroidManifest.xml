@@ -286,6 +286,16 @@
             </intent-filter>
         </activity>
 
+        <!-- Optional Liquid Glass player that can stay above the keyguard (show-when-locked set at runtime) -->
+        <activity
+            android:name=".ui.lockscreen.LockScreenPlayerActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:resizeableActivity="true"
+            android:screenOrientation="fullUser"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|density"
+            android:theme="@style/Theme.SpatialFlow.LockScreenPlayer" />
+
 
         <provider
             android:name="androidx.core.content.FileProvider"
