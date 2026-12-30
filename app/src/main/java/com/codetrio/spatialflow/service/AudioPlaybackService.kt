@@ -339,7 +339,15 @@ class AudioPlaybackService : MediaSessionService() {
         com.codetrio.spatialflow.service.live.SpatialFlowLiveManager(applicationContext)
     }
 
+    private var trackGainJob: Job? = null
+
+    private fun cancelTrackGainJob() {
+        trackGainJob?.cancel()
+        trackGainJob = null
+    }
+
     fun cancelInFlightLoads() {
+        cancelTrackGainJob()
         invalidateStreamResolution()
         pendingSeekPos = -1
         cancelBufferStallWatchdog()
@@ -5892,6 +5900,7 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     private fun updateBaseVolume() {
+        cancelTrackGainJob()
         val prefs = getSharedPreferences(
             com.codetrio.spatialflow.ui.SettingsViewModel.PREFS_NAME,
             MODE_PRIVATE
@@ -5926,8 +5935,9 @@ class AudioPlaybackService : MediaSessionService() {
         ) {
             val pathCopy = song.path
             val songIdCopy = song.id
-            serviceScope.launch(Dispatchers.IO) {
+            trackGainJob = serviceScope.launch(Dispatchers.IO) {
                 val tags = com.codetrio.spatialflow.audio.dsp.ReplayGainTagReader.readFromFile(pathCopy)
+                ensureActive()
                 if (tags != null && tags.hasAnyTag) {
                     val rgDb = tags.resolveGainDb(
                         mode = rgMode,
@@ -5935,14 +5945,14 @@ class AudioPlaybackService : MediaSessionService() {
                         untaggedPreampDb = fx.replayGainUntaggedPreampDb,
                         preventClipping = fx.replayGainPreventClipping
                     )
-                    com.codetrio.spatialflow.audio.dsp.EffectsLiveMeters.detectedReplayGainDb =
-                        if (rgMode == com.codetrio.spatialflow.audio.dsp.ReplayGainMode.ALBUM) tags.albumGainDb ?: tags.trackGainDb else tags.trackGainDb ?: tags.albumGainDb
-                    com.codetrio.spatialflow.audio.dsp.EffectsLiveMeters.detectedReplayPeak =
-                        if (rgMode == com.codetrio.spatialflow.audio.dsp.ReplayGainMode.ALBUM) tags.albumPeak ?: tags.trackPeak else tags.trackPeak ?: tags.albumPeak
-                    com.codetrio.spatialflow.audio.dsp.EffectsLiveMeters.detectedReplaySource = "File Tag (${rgMode.label})"
                     withContext(Dispatchers.Main) {
                         val activeId = (this@AudioPlaybackService.currentSong ?: viewModel?.currentSong?.value)?.id
                         if (activeId == songIdCopy && ::playerManager.isInitialized) {
+                            com.codetrio.spatialflow.audio.dsp.EffectsLiveMeters.detectedReplayGainDb =
+                                if (rgMode == com.codetrio.spatialflow.audio.dsp.ReplayGainMode.ALBUM) tags.albumGainDb ?: tags.trackGainDb else tags.trackGainDb ?: tags.albumGainDb
+                            com.codetrio.spatialflow.audio.dsp.EffectsLiveMeters.detectedReplayPeak =
+                                if (rgMode == com.codetrio.spatialflow.audio.dsp.ReplayGainMode.ALBUM) tags.albumPeak ?: tags.trackPeak else tags.trackPeak ?: tags.albumPeak
+                            com.codetrio.spatialflow.audio.dsp.EffectsLiveMeters.detectedReplaySource = "File Tag (${rgMode.label})"
                             rawBaseVolume = 1.0f
                             playerManager.setTrackGainDb(rgDb)
                             applyCurrentBaseVolume()
@@ -5952,6 +5962,7 @@ class AudioPlaybackService : MediaSessionService() {
                 }
                 // Fallback to LUFS analyzer when file has no embedded ReplayGain tags
                 val lufs = song.lufs ?: com.codetrio.spatialflow.player.LoudnessAnalyzer.analyzeLufsFast(pathCopy)?.also { measured ->
+                    ensureActive()
                     song.lufs = measured
                     val db = com.codetrio.spatialflow.data.db.MusicDatabase.getDatabase(applicationContext)
                     db.playlistDao().updateSongLufs(songIdCopy.toString(), measured)
@@ -5978,9 +5989,10 @@ class AudioPlaybackService : MediaSessionService() {
             com.codetrio.spatialflow.audio.dsp.EffectsLiveMeters.detectedReplaySource = "Cached LUFS"
             applyLufsGain(song.lufs!!, targetLufs, if (rgMode != com.codetrio.spatialflow.audio.dsp.ReplayGainMode.OFF) fx.replayGainPreampDb else 0f, fx.replayGainPreventClipping)
         } else if (song.videoId.isNullOrEmpty() && !song.path.isNullOrEmpty() && !song.path.startsWith("http")) {
-            serviceScope.launch(Dispatchers.IO) {
+            trackGainJob = serviceScope.launch(Dispatchers.IO) {
                 val measured = com.codetrio.spatialflow.player.LoudnessAnalyzer.analyzeLufsFast(song.path)
                 if (measured != null) {
+                    ensureActive()
                     song.lufs = measured
                     val db = com.codetrio.spatialflow.data.db.MusicDatabase.getDatabase(applicationContext)
                     db.playlistDao().updateSongLufs(song.id.toString(), measured)
@@ -5994,7 +6006,7 @@ class AudioPlaybackService : MediaSessionService() {
             }
         } else if (!song.videoId.isNullOrEmpty()) {
             val videoIdCopy = song.videoId!!
-            serviceScope.launch(Dispatchers.IO) {
+            trackGainJob = serviceScope.launch(Dispatchers.IO) {
                 val loudnessDb = YouTubeMusic.getLoudnessDb(videoIdCopy).getOrNull()
                 val estimatedLufs = if (loudnessDb != null) -14.0f + loudnessDb else -10f
                 withContext(Dispatchers.Main) {

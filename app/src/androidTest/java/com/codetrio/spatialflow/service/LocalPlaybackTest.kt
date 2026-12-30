@@ -78,6 +78,34 @@ class LocalPlaybackTest {
         }
     }
 
+    @Test(timeout = 30_000L)
+    fun loudnessAnalysisFinishesOnOggOpusWithRepeatedSeekTimestamps() {
+        val input = File.createTempFile("loudness-probe-", ".wav", context.cacheDir)
+        val output = File(context.cacheDir, input.name + ".opus")
+        try {
+            // Ogg pages can cover several targets of the original 500 ms seek loop.
+            writeSilence(input, 6_000)
+            val noise = ByteArray((input.length() - 44).toInt())
+            java.util.Random(42L).nextBytes(noise)
+            java.io.RandomAccessFile(input, "rw").use {
+                it.seek(44L)
+                it.write(noise)
+            }
+            val args = FFmpegCommandBuilder.buildOpusPackageArgs(input.path, output.path, false)
+            val encoded = FFmpegKit.executeWithArguments(args.toTypedArray())
+            assertTrue("Opus encode failed", ReturnCode.isSuccess(encoded.returnCode))
+            val measured = kotlinx.coroutines.runBlocking {
+                kotlinx.coroutines.withTimeout(8_000L) {
+                    com.codetrio.spatialflow.player.LoudnessAnalyzer.analyzeLufsFast(output.path)
+                }
+            }
+            assertTrue("Expected a finite Opus loudness, got $measured", measured?.isFinite() == true)
+        } finally {
+            output.delete()
+            input.delete()
+        }
+    }
+
     @Test fun playNextAndShuffleEditsKeepTheSelectedTrackAndTheEditedQueue() {
         val songs = (1L..7L).map { SongItem(it, "Track $it", "", 0, null, 0, 0, null) }
         main {

@@ -1782,7 +1782,7 @@ private fun MiniPlayerProgressIndicator(
             modifier = Modifier.size(58.dp),
             color = accentColor,
             trackColor = accentColor.copy(alpha = 0.25f),
-            waveSpeed = WavyProgressIndicatorDefaults.CircularWavelength * 0.4f,
+            waveSpeed = if (isPlaying) WavyProgressIndicatorDefaults.CircularWavelength * 0.4f else 0.dp,
             amplitude = { amplitudeAnimatable.value },
             stroke = wavyStroke,
             trackStroke = wavyStroke
