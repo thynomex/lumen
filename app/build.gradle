@@ -46,8 +46,8 @@ android {
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         minSdk 25
         targetSdk 37
-        versionCode 19
-        versionName "2.0.3"
+        versionCode 20
+        versionName "2.0.4"
 
         def gatewayUrl = (localProps.getProperty('COMMUNITY_GATEWAY_URL') ?: System.getenv("COMMUNITY_GATEWAY_URL") ?: "").trim()
         def handshakeSalt = (localProps.getProperty('APP_HANDSHAKE_SALT') ?: System.getenv("APP_HANDSHAKE_SALT") ?: "").trim()

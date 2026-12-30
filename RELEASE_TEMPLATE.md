@@ -1,6 +1,6 @@
 # Lumen 2.0 Release Checklist
 
-Lumen 2.0.3 uses version code 19. Publish the universal APK and the arm64-v8a, armeabi-v7a, x86_64 and x86 APKs with their Gradle filenames and a SHA-256 `checksum.txt`. This checklist is for a maintainer-approved release, not an automated publishing workflow. Keep Lumen 1.x on `master`.
+Lumen 2.0.4 uses version code 20. Publish the universal APK and the arm64-v8a, armeabi-v7a, x86_64 and x86 APKs with their Gradle filenames and a SHA-256 `checksum.txt`. This checklist is for a maintainer-approved release, not an automated publishing workflow. Keep Lumen 1.x on `master`.
 
 ## Build And Signing
 
