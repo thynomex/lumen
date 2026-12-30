@@ -4,7 +4,6 @@ package com.codetrio.spatialflow.update
 
 import com.codetrio.spatialflow.ui.explore.ImageSemanticSize
 import com.codetrio.spatialflow.ui.explore.SpatialImage
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.StrokeCap
 
 import android.app.DownloadManager
@@ -18,7 +17,6 @@ import android.util.Log
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -36,15 +34,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.rememberNestedScrollInteropConnection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -54,7 +52,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.core.content.FileProvider
 import com.codetrio.spatialflow.ui.theme.SpatialFlowTheme
-import com.codetrio.spatialflow.ui.explore.shimmerEffect
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import java.io.File
 import androidx.core.net.toUri
@@ -94,6 +91,7 @@ class UpdateBottomSheet : BottomSheetDialogFragment() {
         val dialog = dialog as? com.google.android.material.bottomsheet.BottomSheetDialog
         val bottomSheet = dialog?.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
         if (bottomSheet != null) {
+            bottomSheet.setBackgroundColor(android.graphics.Color.TRANSPARENT)
             val behavior = com.google.android.material.bottomsheet.BottomSheetBehavior.from(bottomSheet)
             behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
             behavior.skipCollapsed = true
@@ -117,12 +115,18 @@ class UpdateBottomSheet : BottomSheetDialogFragment() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
             setContent {
-                SpatialFlowTheme {
+                val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+                val darkTheme = when (prefs.getString("theme_mode", "system")) {
+                    "dark" -> true
+                    "light" -> false
+                    else -> isSystemInDarkTheme()
+                }
+                SpatialFlowTheme(darkTheme = darkTheme) {
                     UpdateBottomSheetContent(
                         tagName = tagName,
                         changelog = changelog,
                         apkUrl = apkUrl,
-                        gifUrl = parsedGifUrl ?: DEFAULT_GIF_URL,
+                        gifUrl = parsedGifUrl.orEmpty(),
                         onLaterClick = { dismiss() },
                         onInstallApk = { path ->
                             installApk(requireContext(), path)
@@ -153,7 +157,7 @@ class UpdateBottomSheet : BottomSheetDialogFragment() {
                 Log.w("UpdateBottomSheet", "Downloaded APK missing or empty: $path")
                 return
             }
-            
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 if (!context.packageManager.canRequestPackageInstalls()) {
                     pendingApkPath = path
@@ -211,18 +215,6 @@ fun UpdateBottomSheetContent(
             "Unknown"
         }
     }
-    val localImageLoader = remember(context) {
-        coil.ImageLoader.Builder(context)
-            .components {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    add(coil.decode.ImageDecoderDecoder.Factory())
-                } else {
-                    add(coil.decode.GifDecoder.Factory())
-                }
-            }
-            .crossfade(true)
-            .build()
-    }
     val manager = remember(context) { UpdateManager(context) }
     var downloadId by remember(apkUrl) { mutableLongStateOf(manager.downloadId(apkUrl)) }
     var updateState by remember(apkUrl) {
@@ -265,6 +257,7 @@ fun UpdateBottomSheetContent(
     }
 
     fun download() {
+        if (updateState == UpdateState.DOWNLOADING || apkUrl.isBlank()) return
         failure = "Download failed"
         bytesDownloaded = 0
         bytesTotal = 0
@@ -312,10 +305,56 @@ fun UpdateBottomSheetContent(
         }
     }
 
+    UpdateSheetLayout(
+        tagName = tagName,
+        currentVersionName = currentVersionName,
+        changelogLines = changelogLines,
+        gifUrl = gifUrl,
+        updateState = updateState,
+        failure = failure,
+        progress = progress,
+        bytesDownloaded = bytesDownloaded,
+        bytesTotal = bytesTotal,
+        onLaterClick = onLaterClick,
+        onDownload = if (apkUrl.isNotBlank()) ::download else null,
+        onInstall = { apkPath?.let(onInstallApk) },
+        onCancel = {
+            try {
+                val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                dm.remove(downloadId)
+                manager.forgetDownload(downloadId)
+                downloadId = -1L
+                progress = 0f
+                updateState = UpdateState.AVAILABLE
+            } catch (e: Exception) {
+                Log.w("UpdateBottomSheet", "Cannot cancel download", e)
+            }
+        }
+    )
+}
+
+@Composable
+internal fun UpdateSheetLayout(
+    tagName: String,
+    currentVersionName: String,
+    changelogLines: List<String>,
+    gifUrl: String,
+    updateState: UpdateState,
+    failure: String,
+    progress: Float,
+    bytesDownloaded: Long,
+    bytesTotal: Long,
+    onLaterClick: () -> Unit,
+    onDownload: (() -> Unit)?,
+    onInstall: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val configuration = LocalConfiguration.current
+    val compact = configuration.screenHeightDp < 500
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .navigationBarsPadding(),
+            .heightIn(max = (configuration.screenHeightDp * 0.88f).dp),
         shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 6.dp
@@ -323,485 +362,334 @@ fun UpdateBottomSheetContent(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 24.dp, top = 8.dp, end = 24.dp, bottom = 24.dp),
-            horizontalAlignment = Alignment.Start
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
-                    .width(48.dp)
-                    .height(6.dp)
+                    .size(44.dp, 5.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.outlineVariant)
             )
-
-            Spacer(modifier = Modifier.height(16.dp))
-            var currentGifUrl by remember(gifUrl) { mutableStateOf(gifUrl) }
-            var isGifLoading by remember(currentGifUrl) { mutableStateOf(true) }
-
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 180.dp)
-                    .animateContentSize()
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-            ) {
-                SpatialImage(
-                    model = currentGifUrl.trim(),
-                    contentDescription = "Update Animation",
-                    size = ImageSemanticSize.Original,
-                    shape = RoundedCornerShape(24.dp),
-                    imageLoader = localImageLoader,
-                    contentScale = androidx.compose.ui.layout.ContentScale.FillWidth,
+            // Measure the actions first. Only the release details may scroll, even with large fonts.
+            key(updateState) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .wrapContentHeight(),
-                    onState = { state ->
-                        isGifLoading = state !is coil.compose.AsyncImagePainter.State.Success
-                        if (state is coil.compose.AsyncImagePainter.State.Error && currentGifUrl != DEFAULT_GIF_URL) {
-                            currentGifUrl = DEFAULT_GIF_URL
+                        .weight(1f, fill = false)
+                        .nestedScroll(rememberNestedScrollInteropConnection())
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 12.dp)
+                ) {
+                    if (updateState == UpdateState.AVAILABLE) {
+                        if (!compact && gifUrl.isNotBlank()) {
+                            var failed by remember(gifUrl) { mutableStateOf(false) }
+                            if (!failed) {
+                                SpatialImage(
+                                    model = gifUrl,
+                                    contentDescription = null,
+                                    size = ImageSemanticSize.Hero,
+                                    shape = RoundedCornerShape(22.dp),
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxWidth().height(156.dp),
+                                    onError = { failed = true }
+                                )
+                            }
+                        }
+                        UpdateVersionHeader(tagName, currentVersionName)
+                        if (changelogLines.isNotEmpty()) {
+                            HorizontalDivider()
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                UpdateReleaseNotes(changelogLines)
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "Lumen $tagName",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        when (updateState) {
+                            UpdateState.DOWNLOADING -> UpdateProgress(progress, bytesDownloaded, bytesTotal)
+                            UpdateState.READY_TO_INSTALL -> Text("Download complete. Ready to install.")
+                            UpdateState.FAILED -> Text(failure, color = MaterialTheme.colorScheme.error)
+                            UpdateState.AVAILABLE -> Unit
                         }
                     }
-                )
-
-                if (isGifLoading) {
-                    Box(
-                        modifier = Modifier
-                            .matchParentSize()
-                            .shimmerEffect()
-                    )
                 }
             }
-
-            // 2. Metadata Row
             Row(
-                modifier = Modifier.padding(top = 16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Lumen",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                )
-                Text(
-                    text = " • ",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                )
-                Text(
-                    text = tagName,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-
-            Text(
-                text = "New Update Available",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.ExtraBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(top = 8.dp)
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Version Check Card
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f))
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(
-                        text = "Current",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                    )
-                    Text(
-                        text = currentVersionName,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                TextButton(onClick = onLaterClick) {
+                    Text("Later", fontWeight = FontWeight.Bold)
                 }
-
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = "Update",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                    )
-                    Text(
-                        text = tagName,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                val (label, action) = when (updateState) {
+                    UpdateState.AVAILABLE -> "Update Now" to onDownload
+                    UpdateState.DOWNLOADING -> "Cancel" to onCancel
+                    UpdateState.READY_TO_INSTALL -> "Install Now" to onInstall
+                    UpdateState.FAILED -> "Try Again" to onDownload
                 }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // 4. Dynamic Content Area
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .animateContentSize()
-            ) {
-                when (updateState) {
-                    UpdateState.AVAILABLE -> {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            val density = LocalDensity.current
-                            val dividerStroke = remember(density) {
-                                androidx.compose.ui.graphics.drawscope.Stroke(
-                                    width = with(density) { 3.dp.toPx() },
-                                    cap = StrokeCap.Round
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 12.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                LinearWavyProgressIndicator(
-                                    progress = { 1f },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(12.dp),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                    trackColor = Color.Transparent,
-                                    stroke = dividerStroke,
-                                    trackStroke = dividerStroke,
-                                    wavelength = WavyProgressIndicatorDefaults.LinearDeterminateWavelength,
-                                    amplitude = { _ -> with(density) { 3.dp.toPx() } }
-                                )
-                            }
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 180.dp)
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                changelogLines.forEach { line ->
-                                    val trimmed = line.trim()
-                                    val primaryColor = MaterialTheme.colorScheme.primary
-                                    if (trimmed.startsWith("###")) {
-                                        Text(
-                                            text = trimmed.removePrefix("###").trim(),
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            color = primaryColor,
-                                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
-                                        )
-                                        return@forEach
-                                    }
-                                    val isBlockquote = trimmed.startsWith(">")
-                                    val cleanText = if (isBlockquote) trimmed.removePrefix(">").trim() else trimmed
-                                    val isImportant = cleanText.startsWith("Important:", ignoreCase = true) ||
-                                            cleanText.startsWith("Note:", ignoreCase = true) ||
-                                            cleanText.startsWith("Warning:", ignoreCase = true) ||
-                                            isBlockquote
-
-                                    if (isImportant) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 4.dp)
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(primaryColor.copy(alpha = 0.08f))
-                                                .drawWithContent {
-                                                    drawContent()
-                                                    drawRect(
-                                                        color = primaryColor,
-                                                        topLeft = Offset.Zero,
-                                                        size = size.copy(width = 4.dp.toPx())
-                                                    )
-                                                }
-                                                .padding(start = 16.dp, top = 8.dp, end = 12.dp, bottom = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = cleanText,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                lineHeight = 20.sp
-                                            )
-                                        }
-                                    } else {
-                                        val rawBullet = if (cleanText.startsWith("•") || cleanText.startsWith("-") || cleanText.startsWith("*")) {
-                                            cleanText.substring(1).trim()
-                                        } else {
-                                            cleanText
-                                        }
-
-                                        val annotatedBullet = buildAnnotatedString {
-                                            val parts = rawBullet.split("**")
-                                            parts.forEachIndexed { index, part ->
-                                                if (index % 2 == 1) {
-                                                    pushStyle(
-                                                        SpanStyle(
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = MaterialTheme.colorScheme.onSurface
-                                                        )
-                                                    )
-                                                    append(part)
-                                                    pop()
-                                                } else {
-                                                    append(part)
-                                                }
-                                            }
-                                        }
-
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                                            verticalAlignment = Alignment.Top
-                                        ) {
-                                            Text(
-                                                text = "•",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = primaryColor,
-                                                modifier = Modifier.padding(end = 8.dp)
-                                            )
-                                            Text(
-                                                text = annotatedBullet,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                lineHeight = 20.sp,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                TextButton(
-                                    onClick = onLaterClick
-                                ) {
-                                    Text(
-                                        text = "Later",
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-
-                                Button(
-                                    onClick = { download() },
-                                    shape = RoundedCornerShape(20.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
-                                ) {
-                                    Text(
-                                        text = "Download update",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    UpdateState.DOWNLOADING -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 16.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = "Downloading update...",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.align(Alignment.Start)
-                            )
-
-                            Spacer(modifier = Modifier.height(16.dp))
-
-                            val animatedProgress by animateFloatAsState(
-                                targetValue = progress,
-                                animationSpec = WavyProgressIndicatorDefaults.ProgressAnimationSpec,
-                                label = "smooth_progress"
-                            )
-
-                            val density = LocalDensity.current
-                            val thickStroke = remember(density) {
-                                androidx.compose.ui.graphics.drawscope.Stroke(
-                                    width = with(density) { 6.dp.toPx() },
-                                    cap = StrokeCap.Round
-                                )
-                            }
-
-                            LinearWavyProgressIndicator(
-                                progress = { animatedProgress },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(16.dp),
-                                color = MaterialTheme.colorScheme.primary,
-                                trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                                stroke = thickStroke,
-                                trackStroke = thickStroke,
-                                wavelength = WavyProgressIndicatorDefaults.LinearDeterminateWavelength,
-                                amplitude = { p -> WavyProgressIndicatorDefaults.indicatorAmplitude(p) * 2.5f }
-                            )
-
-                            Spacer(modifier = Modifier.height(12.dp))
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                val downloadedMb = bytesDownloaded.toFloat() / (1024 * 1024)
-                                val totalMb = bytesTotal.toFloat() / (1024 * 1024)
-                                val locale = androidx.core.os.ConfigurationCompat.getLocales(androidx.compose.ui.platform.LocalConfiguration.current).get(0) ?: java.util.Locale.US
-                                val sizeText = if (bytesTotal > 0) {
-                                    String.format(locale, "%.1f MB / %.1f MB", downloadedMb, totalMb)
-                                } else {
-                                    String.format(locale, "%.1f MB", downloadedMb)
-                                }
-                                Text(
-                                    text = sizeText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-
-                                Text(
-                                    text = if (bytesTotal > 0) "${(progress * 100).toInt()}%" else "",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(16.dp))
-
-                            TextButton(
-                                onClick = {
-                                    if (downloadId != -1L) {
-                                        val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                                        try {
-                                            downloadManager.remove(downloadId)
-                                            manager.forgetDownload(downloadId)
-                                        } catch (e: Exception) {
-                                            Log.w("UpdateBottomSheet", "Cannot cancel download", e)
-                                            return@TextButton
-                                        }
-                                    }
-                                    updateState = UpdateState.AVAILABLE
-                                    downloadId = -1L
-                                    progress = 0f
-                                },
-                                modifier = Modifier.align(Alignment.End)
-                            ) {
-                                Text(
-                                    text = "Cancel",
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            }
-                        }
-                    }
-                    UpdateState.READY_TO_INSTALL -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 16.dp),
-                            horizontalAlignment = Alignment.Start
-                        ) {
-                            Text(
-                                text = "Download Complete!",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-
-                            Spacer(modifier = Modifier.height(16.dp))
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End
-                            ) {
-                                TextButton(onClick = onLaterClick) { Text("Later") }
-                                Button(
-                                    onClick = { apkPath?.let { onInstallApk(it) } },
-                                    shape = RoundedCornerShape(20.dp),
-                                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
-                                ) {
-                                    Text(
-                                        text = "Install Now",
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    UpdateState.FAILED -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 16.dp),
-                            horizontalAlignment = Alignment.Start
-                        ) {
-                            Text(
-                                text = failure,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.error
-                            )
-
-                            Spacer(modifier = Modifier.height(16.dp))
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End
-                            ) {
-                                Button(
-                                    onClick = { download() },
-                                    shape = RoundedCornerShape(20.dp),
-                                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
-                                ) {
-                                    Text(
-                                        text = "Try Again",
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    }
+                Button(
+                    onClick = { action?.invoke() },
+                    enabled = action != null,
+                    shape = RoundedCornerShape(20.dp),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp)
+                ) {
+                    Text(label, fontWeight = FontWeight.Bold)
                 }
             }
         }
     }
+}
 
+@Composable
+private fun UpdateVersionHeader(tagName: String, currentVersionName: String) {
+    Row(
+        modifier = Modifier.padding(top = 16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "Lumen",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+        )
+        Text(
+            text = " • ",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+        )
+        Text(
+            text = tagName,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary
+        )
+    }
 
-private const val DEFAULT_GIF_URL = "https://media4.giphy.com/media/v1.Y2lkPTc5MGI3NjExMmdjaDhpeGd4aHhpc280cHFuajBxa3hoenZiOG5sczUybDB2bDh0MCZlcD12MV9pbnRlcm5hbF9naWZfYnlfaWQmY3Q9Zw/TyCVCdmXJHnK3yHjqy/giphy.gif"
+    Text(
+        text = "New Update Available",
+        style = MaterialTheme.typography.titleLarge,
+        fontWeight = FontWeight.ExtraBold,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.padding(top = 8.dp)
+    )
+
+    Spacer(modifier = Modifier.height(12.dp))
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column {
+            Text(
+                text = "Current",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+            )
+            Text(
+                text = currentVersionName,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp)
+        )
+
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                text = "Update",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+            )
+            Text(
+                text = tagName,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+
+    Spacer(modifier = Modifier.height(12.dp))
+}
+
+@Composable
+private fun UpdateReleaseNotes(changelogLines: List<String>) {
+    changelogLines.forEach { line ->
+        val trimmed = line.trim()
+        val primaryColor = MaterialTheme.colorScheme.primary
+        if (trimmed.startsWith("###")) {
+            Text(
+                text = trimmed.removePrefix("###").trim(),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = primaryColor,
+                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+            )
+            return@forEach
+        }
+        val isBlockquote = trimmed.startsWith(">")
+        val cleanText = if (isBlockquote) trimmed.removePrefix(">").trim() else trimmed
+        val isImportant = cleanText.startsWith("Important:", ignoreCase = true) ||
+                cleanText.startsWith("Note:", ignoreCase = true) ||
+                cleanText.startsWith("Warning:", ignoreCase = true) ||
+                isBlockquote
+
+        if (isImportant) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(primaryColor.copy(alpha = 0.08f))
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            color = primaryColor,
+                            topLeft = Offset.Zero,
+                            size = size.copy(width = 4.dp.toPx())
+                        )
+                    }
+                    .padding(start = 16.dp, top = 8.dp, end = 12.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = cleanText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    lineHeight = 20.sp
+                )
+            }
+        } else {
+            val rawBullet = if (cleanText.startsWith("•") || cleanText.startsWith("-") || cleanText.startsWith("*")) {
+                cleanText.substring(1).trim()
+            } else {
+                cleanText
+            }
+
+            val annotatedBullet = buildAnnotatedString {
+                val parts = rawBullet.split("**")
+                parts.forEachIndexed { index, part ->
+                    if (index % 2 == 1) {
+                        pushStyle(
+                            SpanStyle(
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        )
+                        append(part)
+                        pop()
+                    } else {
+                        append(part)
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Text(
+                    text = "•",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = primaryColor,
+                    modifier = Modifier.padding(end = 8.dp)
+                )
+                Text(
+                    text = annotatedBullet,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 20.sp,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdateProgress(progress: Float, bytesDownloaded: Long, bytesTotal: Long) {
+    Text(
+        text = "Downloading update...",
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.fillMaxWidth()
+    )
+
+    Spacer(modifier = Modifier.height(16.dp))
+
+    val animatedProgress by animateFloatAsState(
+        targetValue = progress,
+        animationSpec = WavyProgressIndicatorDefaults.ProgressAnimationSpec,
+        label = "smooth_progress"
+    )
+
+    val density = LocalDensity.current
+    val thickStroke = remember(density) {
+        androidx.compose.ui.graphics.drawscope.Stroke(
+            width = with(density) { 6.dp.toPx() },
+            cap = StrokeCap.Round
+        )
+    }
+
+    LinearWavyProgressIndicator(
+        progress = { animatedProgress },
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(16.dp),
+        color = MaterialTheme.colorScheme.primary,
+        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+        stroke = thickStroke,
+        trackStroke = thickStroke,
+        wavelength = WavyProgressIndicatorDefaults.LinearDeterminateWavelength,
+        amplitude = { p -> WavyProgressIndicatorDefaults.indicatorAmplitude(p) * 2.5f }
+    )
+
+    Spacer(modifier = Modifier.height(12.dp))
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        val downloadedMb = bytesDownloaded.toFloat() / (1024 * 1024)
+        val totalMb = bytesTotal.toFloat() / (1024 * 1024)
+        val locale = androidx.core.os.ConfigurationCompat.getLocales(androidx.compose.ui.platform.LocalConfiguration.current).get(0) ?: java.util.Locale.US
+        val sizeText = if (bytesTotal > 0) {
+            String.format(locale, "%.1f MB / %.1f MB", downloadedMb, totalMb)
+        } else {
+            String.format(locale, "%.1f MB", downloadedMb)
+        }
+        Text(
+            text = sizeText,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Text(
+            text = if (bytesTotal > 0) "${(progress * 100).toInt()}%" else "",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary
+        )
+    }
+}
 
 private fun parseGifUrl(changelog: String): String? {
     // Look for markdown image syntax: ![alt](url)

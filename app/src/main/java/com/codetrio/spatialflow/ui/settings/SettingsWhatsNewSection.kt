@@ -273,7 +273,7 @@ fun WhatsNewScreen(navController: NavController) {
                                             val activity = LocalActivity.current ?: return@ListItem
                                             FilledTonalButton(onClick = {
                                                 UpdateManager(activity).promptUpdate(view, update)
-                                            }) { Text("Download") }
+                                            }) { Text("Update") }
                                         }
                                     },
                                     colors = ListItemDefaults.colors(containerColor = Color.Transparent)

@@ -188,6 +188,7 @@ class UpdateManager(private val context: Context) {
         
         val intent = Intent(context, com.codetrio.spatialflow.MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            action = "com.lumen.audio.SHOW_UPDATE"
             putExtra("show_update_sheet", true)
         }
         val pendingIntent = PendingIntent.getActivity(
@@ -212,7 +213,7 @@ class UpdateManager(private val context: Context) {
             .setShowWhen(true)
             .addAction(
                 com.codetrio.spatialflow.R.drawable.ic_download,
-                "View update",
+                if (downloaded) "Install" else "Update now",
                 pendingIntent
             )
 
