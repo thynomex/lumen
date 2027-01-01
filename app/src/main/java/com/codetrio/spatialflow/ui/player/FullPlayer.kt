@@ -938,6 +938,7 @@ fun FullPlayer(
             // placed per layout: under the right (metadata) pane in two-pane, full width in portrait.
             val transportControls: @Composable () -> Unit = {
                 val errMsg = uiState.playbackError
+                val waitingForNetwork = errMsg == PlayerSharedViewModel.WAITING_FOR_NETWORK
                 if (!errMsg.isNullOrBlank() && !uiState.isProcessing && !uiState.isPlaying) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
@@ -961,7 +962,7 @@ fun FullPlayer(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
-                            FilledTonalButton(
+                            if (!waitingForNetwork) FilledTonalButton(
                                 onClick = {
                                     pokeLyricsControls()
                                     onRetryClick()
@@ -987,7 +988,7 @@ fun FullPlayer(
                 PlayerTransportControls(
                     currentPositionProvider = currentPositionProvider,
                     duration = uiState.duration,
-                    isPlaying = uiState.isPlaying,
+                    isPlaying = uiState.isPlaying || waitingForNetwork,
                     isProcessing = uiState.isProcessing,
                     playbackFormat = uiState.playbackFormat,
                     contentColor = contentColor,
@@ -1005,7 +1006,7 @@ fun FullPlayer(
                     },
                     onPlayPauseClick = {
                         pokeLyricsControls()
-                        onPlayPauseClick()
+                        if (waitingForNetwork) viewModel.pauseAudio() else onPlayPauseClick()
                     },
                     onNextClick = {
                         pokeLyricsControls()

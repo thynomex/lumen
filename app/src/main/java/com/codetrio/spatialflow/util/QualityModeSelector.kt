@@ -17,7 +17,7 @@ enum class QualityMode {
 
 /**
  * Quality Mode Selector Manager for Audio & Data Saving.
- * Dynamically resolves target bitrate preferences, queue preload depth, artwork dimensions,
+ * Dynamically resolves target bitrate preferences, artwork dimensions,
  * ExoPlayer buffer settings, and video canvas background toggles based on Network State and Preferences.
  */
 object QualityModeSelector {
@@ -294,12 +294,6 @@ object QualityModeSelector {
         QualityMode.LOW -> "Data Saver"
         QualityMode.MEDIUM -> "Normal"
         QualityMode.HIGH -> "High"
-    }
-
-    fun getPreloadDepth(mode: QualityMode): Int = when (mode) {
-        QualityMode.LOW -> 1 // 1 track pre-resolved for instant 0ms skip without heavy byte pre-caching
-        QualityMode.MEDIUM -> 2 // 2 tracks preloaded
-        QualityMode.HIGH -> 3 // 3 tracks preloaded
     }
 
     fun getArtworkTargetSize(mode: QualityMode): Int = when (mode) {

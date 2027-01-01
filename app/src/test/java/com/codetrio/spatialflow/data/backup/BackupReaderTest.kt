@@ -36,7 +36,10 @@ class BackupReaderTest {
     }
 
     @Test fun settingsAreValidatedBeforeWritingEvenOnACleanInstall() {
-        for (invalid in listOf(""""dark_mode":"yes"""", """"song_cache_max_size":1.2""", """"animation_speed":1e99""")) {
+        for (invalid in listOf(
+            """"dark_mode":"yes"""", """"song_cache_max_size":1.2""",
+            """"smart_preload_depth":"2"""", """"animation_speed":1e99"""
+        )) {
             val data = """{"settings":{$invalid}}""".byteInputStream().readBackup(all)
             assertThrows(IllegalArgumentException::class.java) { data.settings!!.decodeSettings(emptyMap<String, Any>()) }
         }

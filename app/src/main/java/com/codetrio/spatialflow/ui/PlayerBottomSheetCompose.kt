@@ -1558,6 +1558,7 @@ internal fun MiniPlayerContentInternal(
 
     val playbackError by viewModel.playbackError.collectAsStateWithLifecycle()
     val hasPlaybackError = !playbackError.isNullOrBlank() && !isProcessing && !isPlaying
+    val showPause = isPlaying || playbackError == PlayerSharedViewModel.WAITING_FOR_NETWORK
     val contentColor = MaterialTheme.colorScheme.onSurface
     val contentSecondary = MaterialTheme.colorScheme.onSurfaceVariant
     val playBgColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
@@ -1654,11 +1655,11 @@ internal fun MiniPlayerContentInternal(
 
             val playInteraction = remember { MutableInteractionSource() }
             ToggleButton(
-                checked = isPlaying,
+                checked = showPause,
                 onCheckedChange = {
                     when {
+                        showPause -> viewModel.pauseAudio()
                         hasPlaybackError -> viewModel.retryPlayback()
-                        isPlaying -> viewModel.pauseAudio()
                         else -> viewModel.playAudio()
                     }
                 },
@@ -1679,7 +1680,7 @@ internal fun MiniPlayerContentInternal(
                     .width(46.dp)
                     .height(50.dp)
             ) {
-                if (hasPlaybackError) {
+                if (hasPlaybackError && !showPause) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
                         contentDescription = "Retry playback",
@@ -1687,8 +1688,8 @@ internal fun MiniPlayerContentInternal(
                     )
                 } else {
                     Icon(
-                        painter = painterResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play),
-                        contentDescription = "Play/Pause",
+                        painter = painterResource(if (showPause) R.drawable.ic_pause else R.drawable.ic_play),
+                        contentDescription = if (showPause) "Pause" else "Play",
                         modifier = Modifier.size(20.dp)
                     )
                 }

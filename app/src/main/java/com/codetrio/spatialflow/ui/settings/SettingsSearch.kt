@@ -142,6 +142,7 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry("mm_main", "Music Management", "Folders, audio filtering, hidden folders & rescan", "Music Management", SettingsRoute.MusicManagement.route, Icons.Rounded.LibraryMusic, "library local songs scan"),
     SettingsSearchEntry("mm_folders", "Library Folders & Hidden Folders", "Choose scanned folders and exclude paths", "Music Management", SettingsRoute.MusicManagement.route, Icons.Rounded.Folder, "directories hide exclude"),
     SettingsSearchEntry("mm_storage", "Storage & Cache", "Manage song cache and image cache size", "Music Management", SettingsRoute.MusicManagement.route, Icons.Rounded.Storage, "clear cache space"),
+    SettingsSearchEntry("mm_smart_preloading", "Smart Preloading", "Choose how many upcoming songs to cache", "Music Management", SettingsRoute.MusicManagement.route, Icons.Rounded.CloudSync, "offline queue streaming buffer wifi"),
 
     // ── Downloads ──
     SettingsSearchEntry("dl_main", "Downloads", "Download manager, offline mode & audio format", "Downloads", SettingsRoute.Downloads.route, Icons.Rounded.Download, "offline save mp3 flac"),

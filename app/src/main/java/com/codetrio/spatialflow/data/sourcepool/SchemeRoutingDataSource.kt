@@ -51,7 +51,8 @@ class SchemeRoutingDataSource(
             effectiveScheme == "deezer" -> deezerFactory
             effectiveScheme == "tidal-dash" -> tidalDashFactory
             effectiveScheme == "telegram" -> telegramFactory
-            effectiveScheme == "http" || effectiveScheme == "https" -> cachedFactory
+            effectiveScheme == "http" || effectiveScheme == "https" ||
+                effectiveScheme == com.codetrio.spatialflow.service.SmartAudioCache.SCHEME -> cachedFactory
             else -> directFactory
         }
         val selectedDataSource = selectedFactory.createDataSource()

@@ -58,8 +58,6 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
@@ -78,6 +76,7 @@ import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
@@ -117,7 +116,7 @@ import kotlinx.coroutines.withTimeout
 class AudioPlaybackService : MediaSessionService() {
 
     @Inject
-    lateinit var cacheDataSourceFactory: androidx.media3.datasource.cache.CacheDataSource.Factory
+    lateinit var audioCache: SmartAudioCache
 
     @Inject
     lateinit var playbackDataSourceFactory: com.codetrio.spatialflow.data.sourcepool.SchemeRoutingDataSource.Factory
@@ -241,6 +240,8 @@ class AudioPlaybackService : MediaSessionService() {
             } catch (_: Throwable) {
                 viewModel?.currentPosition?.value?.toLong() ?: 0L
             }
+        } else if (stoppedDuringResolution) {
+            pendingSeekPos.coerceAtLeast(0L)
         } else if (::playerManager.isInitialized) {
             player.currentPosition.coerceAtLeast(0L)
         } else {
@@ -320,7 +321,7 @@ class AudioPlaybackService : MediaSessionService() {
     private var cachedAudioFormat: String = ""
 
     val queuePreloader by lazy {
-        QueuePreloader(applicationContext, cacheDataSourceFactory, serviceScope)
+        QueuePreloader(applicationContext, audioCache, serviceScope)
     }
 
     val artworkPreloader by lazy {
@@ -354,7 +355,6 @@ class AudioPlaybackService : MediaSessionService() {
         cancelScheduledPreload()
         setProcessingState(false)
         preloadJob?.cancel()
-        queuePreloader.cancel()
         artworkPreloader.cancel()
     }
 
@@ -474,7 +474,6 @@ class AudioPlaybackService : MediaSessionService() {
     private var pendingUpgradeUrl: String? = null
     private var pendingUpgradeVideoId: String? = null
     private var isProcessing = false
-    private var isNextSongPreCached = false
     var currentSong: SongItem? = null
         private set
     private var currentSongName = "Lumen"
@@ -495,6 +494,8 @@ class AudioPlaybackService : MediaSessionService() {
 
     private fun invalidateStreamResolution(): Long {
         loadGeneration++
+        queuePreloader.cancel()
+        cancelPlaybackReconnect()
         stoppedDuringResolution = false
         resolveJob?.cancel()
         resolveJob = null
@@ -835,6 +836,86 @@ class AudioPlaybackService : MediaSessionService() {
     private var hasReachedReadyForTrack: Boolean = false
     private var pendingPreloadRunnable: Runnable? = null
 
+    private val playbackReconnect = PlaybackReconnect()
+    private var loadNetworkGeneration = 0L
+    private val playbackNetwork by lazy {
+        PlaybackNetwork(getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager, handler) {
+            if (hasPlaybackNetwork() && !isCastSessionActive) {
+                if (stoppedDuringResolution && playbackReconnect.takeIfCurrent(loadGeneration, selectedEntry())) {
+                    originalSourceUri?.let { loadAndPlay(it, pendingSeekPos) }
+                } else if (!hasPendingTrackSelection() && isOnlineUri(currentSourceUri) &&
+                    player.playbackState == Player.STATE_BUFFERING && player.playWhenReady
+                ) {
+                    // Media3 still owns this load. Give its retries a fresh watchdog interval.
+                    startBufferStallWatchdog()
+                }
+            }
+            onPlaybackNetworkChanged()
+        }
+    }
+
+    private fun hasPlaybackNetwork(): Boolean = playbackNetwork.available
+
+    private fun selectedEntry(): SongItem? =
+        servicePlaylist.getOrNull(serviceCurrentIndex) ?: viewModel?.currentSong?.value ?: currentSong
+
+    private fun cancelPlaybackReconnect() {
+        if (!playbackReconnect.waiting) return
+        playbackReconnect.cancel()
+        setPlaybackErrorState(null)
+    }
+
+    // A loss notification alone must never flush the decoder or interrupt a cached song.
+    // Only enter this state once a load actually needs the network.
+    private fun waitForPlaybackNetwork(uri: Uri, position: Long, playWhenReady: Boolean): Boolean {
+        if (isCastSessionActive || !isOnlineUri(uri) || hasPlaybackNetwork()) return false
+        cancelBufferStallWatchdog()
+        val entry = selectedEntry()
+        playbackReconnect.waitFor(loadGeneration, entry, playWhenReady)
+        originalSourceUri = uri
+        pendingSeekPos = position.coerceAtLeast(0L)
+        stoppedDuringResolution = true
+        shouldAutoPlay = false
+        if (entry != null) {
+            currentSong = entry
+            currentSongName = entry.title
+            currentArtist = entry.artist
+        }
+        // The selected song may be waiting while the decoder still holds the previous one.
+        if (loadedGeneration != loadGeneration && player.playWhenReady) player.pause()
+        PlaybackStateManager.savePosition(applicationContext, pendingSeekPos)
+        setProcessingState(false)
+        setPlaybackErrorState(if (playWhenReady) PlayerSharedViewModel.WAITING_FOR_NETWORK else null)
+        return true
+    }
+
+    private fun recoverInterruptedLoad(uri: Uri, position: Long, playWhenReady: Boolean): Boolean {
+        if (isCastSessionActive || !isOnlineUri(uri)) return false
+        if (waitForPlaybackNetwork(uri, position, playWhenReady)) return true
+        // The new route can become usable before the old socket reports its failure.
+        // Try this selection once on that route before treating the source as broken.
+        if (loadNetworkGeneration == playbackNetwork.generation) return false
+        if (playWhenReady) loadAndPlay(uri, position) else loadAudio(uri, position)
+        return true
+    }
+
+    private fun tryCachedCopyWhileOffline(videoId: String) {
+        val generation = loadGeneration
+        resolveJob?.cancel()
+        resolveJob = serviceScope.launch {
+            val cached = withContext(Dispatchers.IO) {
+                runCatching { queuePreloader.completeUri(videoId) }.getOrNull()
+            } ?: return@launch
+            // A pause, new selection, or the network callback may have won this race.
+            if (generation != loadGeneration || !playbackReconnect.takeIfCurrent(generation, selectedEntry())) return@launch
+            stoppedDuringResolution = false
+            setPlaybackErrorState(null)
+            shouldAutoPlay = true
+            setResolvedStreamProvider("Song Cache")
+            loadAudioInternal(cached)
+        }
+    }
+
     private fun isOnlineUri(uri: Uri?): Boolean {
         val scheme = uri?.scheme ?: return false
         return scheme == "http" || scheme == "https" || scheme == "innertube" || scheme == "tidal-dash" || scheme == "deezer"
@@ -846,6 +927,7 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     private fun failoverFromThrottledStream(host: String?, reason: String) {
+        if (hasPendingTrackSelection() || !hasPlaybackNetwork() || !player.playWhenReady) return
         val curUri = currentSourceUri ?: return
         val scheme = curUri.scheme
         if (scheme != "http" && scheme != "https") return
@@ -934,6 +1016,7 @@ class AudioPlaybackService : MediaSessionService() {
                 if (!isActive || player.playbackState != Player.STATE_BUFFERING || !player.playWhenReady) {
                     return@launch
                 }
+                if (isOnlineUri(activeUri) && !hasPlaybackNetwork()) return@launch
 
                 val elapsedStallMs = android.os.SystemClock.elapsedRealtime() - stallStartMs
                 val currentBuffered = player.bufferedPosition
@@ -1006,6 +1089,7 @@ class AudioPlaybackService : MediaSessionService() {
                 liveManager.onPlaybackStarted()
             } else {
                 liveManager.onPlaybackStopped()
+                queuePreloader.cancel()
             }
             syncVisualizerTap(isPlayingOverride = isPlaying)
             viewModel?.postIsPlaying(isPlaying)
@@ -1064,7 +1148,7 @@ class AudioPlaybackService : MediaSessionService() {
 
             if (state == Player.STATE_BUFFERING) {
                 setProcessingState(true)
-                if (hasReachedReadyForTrack && player.playWhenReady && isOnlineUri(currentSourceUri) &&
+                if (hasReachedReadyForTrack && player.playWhenReady && isOnlineUri(currentSourceUri) && hasPlaybackNetwork() &&
                     (currentSourceUri?.scheme == "http" || currentSourceUri?.scheme == "https") &&
                     rebufferDetector.recordBufferingStall()
                 ) {
@@ -1151,6 +1235,21 @@ class AudioPlaybackService : MediaSessionService() {
             setProcessingState(false)
             cancelBufferStallWatchdog()
             val curUri = currentSourceUri
+            val retryUri = originalSourceUri ?: curUri
+            if (retryUri != null && (isOnlineUri(curUri) || curUri?.scheme == SmartAudioCache.SCHEME)) {
+                val resume = player.playWhenReady && transportTransitions.playIntent.value != false
+                val networkError = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+                if ((!hasPlaybackNetwork() || networkError) &&
+                    recoverInterruptedLoad(retryUri, player.currentPosition, resume)
+                ) {
+                    if (playbackReconnect.waiting && curUri?.scheme != SmartAudioCache.SCHEME && retryUri.scheme == "innertube") {
+                        retryUri.host?.let(::tryCachedCopyWhileOffline)
+                    }
+                    return
+                }
+            }
             Log.e(
                 TAG,
                 "[PLAYBACK_STEP] ExoPlayer onPlayerError code=${error.errorCodeName}(${error.errorCode}) host=${curUri?.host} c=${curUri?.getQueryParameter("c")} pos=${player.currentPosition}ms msg=${error.message}",
@@ -1289,7 +1388,8 @@ class AudioPlaybackService : MediaSessionService() {
             // ------------------------------------
 
             viewModel?.setIsPlaying(false)
-            
+
+            val failedPosition = player.currentPosition
             // Auto-recovery: reset player and check circuit breaker before skipping
             try {
                 player.stop()
@@ -1330,7 +1430,9 @@ class AudioPlaybackService : MediaSessionService() {
             val delayMs = (400L * consecutivePlaybackFailures).coerceIn(400L, 2000L)
             val failedGeneration = loadGeneration
             handler.postDelayed({
-                if (loadGeneration == failedGeneration) playNext(force = true)
+                if (loadGeneration != failedGeneration || !player.playWhenReady || isCastSessionActive) return@postDelayed
+                if (retryUri != null && recoverInterruptedLoad(retryUri, failedPosition, true)) return@postDelayed
+                playNext(force = true)
             }, delayMs)
         }
 
@@ -1367,7 +1469,7 @@ class AudioPlaybackService : MediaSessionService() {
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                 Log.d(TAG, "⚡ NATIVE GAPLESS TRANSITION COMPLETED! Resynchronizing autonomous queue & UI.")
                 consecutivePlaybackFailures = 0
-                isNextSongPreCached = false
+                queuePreloader.cancel()
                 
                 // Sleep Timer Interception flags
                 var interceptForSleepTimer = false
@@ -1407,6 +1509,7 @@ class AudioPlaybackService : MediaSessionService() {
                     val activeUri = mediaItem?.localConfiguration?.uri ?: song.contentUri
                     originalSourceUri = song.contentUri
                     currentSourceUri = activeUri
+                    loadNetworkGeneration = playbackNetwork.generation
                     cancelScheduledPreload()
                     rebufferDetector.onTrackChanged(song.id.toString())
                     hasReachedReadyForTrack = (player.playbackState == Player.STATE_READY)
@@ -1465,7 +1568,9 @@ class AudioPlaybackService : MediaSessionService() {
 
         // Resolving DataSource hook: seamlessly resolve innertube:// URIs for StreamPcmDecoder & ExoPlayer
         playbackDataSourceFactory.innertubeResolver = { videoId ->
-            val preResolved = queuePreloader.getResolvedUriByVideoId(videoId)
+            val preResolved = if (!appSettings.getBoolean("offline_only_mode", false) && hasPlaybackNetwork()) {
+                queuePreloader.getResolvedUriByVideoId(videoId)
+            } else null
             if (preResolved != null) {
                 preResolved
             } else if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -1475,9 +1580,12 @@ class AudioPlaybackService : MediaSessionService() {
                 val songs = if (servicePlaylist.isNotEmpty()) servicePlaylist else (viewModel?.songList?.value ?: emptyList())
                 val targetSong = songs.findQueueSong(videoId)
                 val localUri = targetSong?.let { SongDownloader.getDownloadedSongUri(this@AudioPlaybackService, it) }
+                    ?: queuePreloader.completeUri(videoId)
                 if (localUri != null) {
-                    queuePreloader.putResolvedUriByVideoId(videoId, localUri)
+                    if (localUri.scheme != SmartAudioCache.SCHEME) queuePreloader.putResolvedUriByVideoId(videoId, localUri)
                     localUri
+                } else if (!hasPlaybackNetwork() || appSettings.getBoolean("offline_only_mode", false)) {
+                    null
                 } else {
                     val result = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
                         streamRepository.getStreamUrl(
@@ -1499,10 +1607,12 @@ class AudioPlaybackService : MediaSessionService() {
         }
         
         initializePlayer()
+        playbackNetwork.start()
         StreamingDiagnostics.onUnderrunListener = { elapsedNoFeedMs ->
             handler.post {
                 val curUri = currentSourceUri
-                if ((curUri?.scheme == "http" || curUri?.scheme == "https") && rebufferDetector.recordUnderrun()) {
+                if ((curUri?.scheme == "http" || curUri?.scheme == "https") && hasPlaybackNetwork() &&
+                    rebufferDetector.recordUnderrun()) {
                     failoverFromThrottledStream(curUri.host, "underrun_${elapsedNoFeedMs}ms")
                 }
             }
@@ -1635,6 +1745,7 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        playbackNetwork.stop()
         super.onDestroy()
         com.codetrio.spatialflow.discord.DiscordPresenceManager.stop()
         fixedLineOutVolumeManager.restoreSavedVolume()
@@ -2038,6 +2149,7 @@ class AudioPlaybackService : MediaSessionService() {
 
     private fun transferLocalToCast() {
         val rPlayer = remoteCastPlayer ?: return
+        cancelPlaybackReconnect()
         val wasPlaying = if (::playerManager.isInitialized) (player.playWhenReady || player.isPlaying) else false
         val pos = if (::playerManager.isInitialized) player.currentPosition.coerceAtLeast(0L) else 0L
         val localRepeat = if (::playerManager.isInitialized) player.repeatMode else Player.REPEAT_MODE_OFF
@@ -3052,6 +3164,7 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     private fun swapInUpgradedStream(mediaId: String, result: com.codetrio.spatialflow.data.sourcepool.LosslessStreamResult) {
+        if (!hasPlaybackNetwork() || hasPendingTrackSelection()) return
         val activeVid = getCurrentVideoId()
         if (activeVid != mediaId) {
             Log.d(TAG, "Discarding upgraded stream for $mediaId: active track changed to $activeVid")
@@ -3386,6 +3499,7 @@ class AudioPlaybackService : MediaSessionService() {
     private fun resolveAndLoad(uri: Uri) {
         cancelPendingSkips()
         val generation = invalidateStreamResolution()
+        loadNetworkGeneration = playbackNetwork.generation
         playbackFlowStartMs = System.currentTimeMillis()
         originalSourceUri = uri
         setPlaybackErrorState(null)
@@ -3405,7 +3519,11 @@ class AudioPlaybackService : MediaSessionService() {
                              ?: this@AudioPlaybackService.currentSong
                              ?: viewModel?.currentSong?.value
             Log.i(TAG, "[PLAYBACK_STEP] resolveAndLoad start videoId=$videoId title=\"${targetSong?.title}\" seekMs=$pendingSeekPos autoPlay=$shouldAutoPlay")
-            val preResolvedUri = targetSong?.let { queuePreloader.getResolvedUri(it.id) }
+            val preResolvedUri = if (hasPlaybackNetwork() && !appSettings.getBoolean("offline_only_mode", false) &&
+                streamRetryAttempts.getOrDefault(videoId, 0) == 0
+            ) {
+                queuePreloader.getResolvedUriByVideoId(videoId)
+            } else null
             if (preResolvedUri != null) {
                 Log.d(TAG, "[PLAYBACK_STEP] resolveAndLoad pre-resolved cache HIT for $videoId -> ${preResolvedUri.host} (itag=${preResolvedUri.getQueryParameter("itag")})")
                 loadAudioInternal(preResolvedUri)
@@ -3429,13 +3547,14 @@ class AudioPlaybackService : MediaSessionService() {
                 try {
                     val localUri = withContext(Dispatchers.IO) {
                         targetSong?.let { SongDownloader.getDownloadedSongUri(this@AudioPlaybackService, it) }
+                            ?: if (streamRetryAttempts.getOrDefault(videoId, 0) == 0) queuePreloader.completeUri(videoId) else null
                     }
                     if (loadGeneration != generation) return@launch
 
                     if (localUri != null) {
                         Log.d(TAG, "[PLAYBACK_STEP] resolveAndLoad offline file HIT for $videoId: $localUri")
                         finishStreamResolution()
-                        setResolvedStreamProvider("Local Device Storage (Direct File)")
+                        setResolvedStreamProvider(if (localUri.scheme == SmartAudioCache.SCHEME) "Song Cache" else "Local Device Storage (Direct File)")
                         loadAudioInternal(localUri)
                         return@launch
                     }
@@ -3450,6 +3569,7 @@ class AudioPlaybackService : MediaSessionService() {
                         return@launch
                     }
 
+                    if (waitForPlaybackNetwork(uri, pendingSeekPos, shouldAutoPlay)) return@launch
                     Log.d(TAG, "[PLAYBACK_STEP] resolveAndLoad resolving remote stream for $videoId...")
 
                     val targetVideoId = if (videoId.length != 11) withContext(Dispatchers.IO) {
@@ -3539,6 +3659,7 @@ class AudioPlaybackService : MediaSessionService() {
                             }
                         }
                     } else {
+                        if (recoverInterruptedLoad(uri, pendingSeekPos, shouldAutoPlay)) return@launch
                         val (httpCode, lastDetail) = YouTubeMusic.getLastStreamError(targetVideoId)
                             ?: YouTubeMusic.getLastStreamError(videoId)
                             ?: (null to ((streamResult as? com.codetrio.spatialflow.domain.error.Result.Error)?.error?.name ?: "Unknown error"))
@@ -3554,7 +3675,9 @@ class AudioPlaybackService : MediaSessionService() {
                             com.codetrio.spatialflow.ui.SnackbarController.showMessage("Stream failed: $displayReason")
                         } else {
                             handler.postDelayed({
-                                if (loadGeneration == generation && shouldAutoPlay) playNext(force = true)
+                                if (loadGeneration == generation && shouldAutoPlay && !isCastSessionActive &&
+                                    !recoverInterruptedLoad(uri, pendingSeekPos, true)
+                                ) playNext(force = true)
                             }, 600)
                         }
                     }
@@ -3563,6 +3686,9 @@ class AudioPlaybackService : MediaSessionService() {
                 } catch (t: Throwable) {
                     Log.e(TAG, "[PLAYBACK_STEP] resolveAndLoad EXCEPTION for $videoId: ${t.message}", t)
                     if (loadGeneration == generation) {
+                        if (loadedGeneration != generation && recoverInterruptedLoad(uri, pendingSeekPos, shouldAutoPlay)) {
+                            return@launch
+                        }
                         setProcessingState(false)
                         viewModel?.setIsPlaying(false)
                         setPlaybackErrorState("Playback error: ${t.message ?: t::class.simpleName}. Tap Retry.")
@@ -3639,12 +3765,56 @@ class AudioPlaybackService : MediaSessionService() {
         }
     }
 
-    /**
-     * The Ultimate Solution: Proactively builds the native ExoPlayer queue by resolving the NEXT track
-     * in background and adding it to the pipeline BEFORE the current track completes.
-     */
+    private fun onPlaybackNetworkChanged() {
+        queuePreloader.cancel()
+        if (!hasPlaybackNetwork()) {
+            preloadJob?.cancel()
+        } else if (!isCastSessionActive && player.isPlaying && player.mediaItemCount < 2) {
+            lastPreloadNextSongId = null
+            preloadNextSongIntoQueue()
+        }
+    }
+
+    private fun updateSmartPreloading() {
+        if (hasPendingTrackSelection() || !player.isPlaying || isCastSessionActive || isCrossfading ||
+            !hasPlaybackNetwork() || appSettings.getBoolean("offline_only_mode", false)
+        ) {
+            queuePreloader.cancel()
+            return
+        }
+        val source = player.currentMediaItem?.localConfiguration?.uri ?: return
+        val ahead = player.bufferedPosition - player.currentPosition
+        if (isOnlineUri(source) && ahead < 15_000L &&
+            (player.duration <= 0 || player.bufferedPosition < player.duration - 1000L)
+        ) {
+            queuePreloader.cancel()
+            return
+        }
+        val selected = appSettings.getInt(SmartPreload.KEY, SmartPreload.DEFAULT_DEPTH)
+        if (selected == 0) {
+            queuePreloader.cancel()
+            return
+        }
+        val metered = playbackNetwork.metered
+        val lowData = com.codetrio.spatialflow.util.QualityModeSelector.getActiveQualityMode(this) ==
+            com.codetrio.spatialflow.util.QualityMode.LOW
+        val depth = SmartPreload.depth(selected, metered, lowData)
+        val songs = servicePlaylist.ifEmpty { viewModel?.songList?.value.orEmpty() }
+        val current = serviceCurrentIndex.takeIf { it in songs.indices } ?: viewModel?.currentSongIndex?.value ?: -1
+        val upcoming = SmartPreload.upcoming(
+            songs.size, current, depth,
+            repeatOne = serviceRepeatMode == PlayerSharedViewModel.REPEAT_ONE,
+            repeatAll = serviceRepeatMode == PlayerSharedViewModel.REPEAT_ALL
+        ).map { songs[it] }
+        val videoId = originalSourceUri?.takeIf { it.scheme == "innertube" }?.host
+            ?: songs.getOrNull(current)?.videoId
+        queuePreloader.updatePreloadQueue(source, videoId, upcoming, metered || lowData)
+    }
+
+    // Only the immediate successor belongs in the native queue or on the crossfade player.
     private fun preloadNextSongIntoQueue() {
         if (hasPendingTrackSelection()) return
+        updateSmartPreloading()
         val generation = loadGeneration
         val songs = if (servicePlaylist.isNotEmpty()) servicePlaylist else (viewModel?.songList?.value ?: emptyList())
         if (songs.isEmpty()) return
@@ -3667,55 +3837,21 @@ class AudioPlaybackService : MediaSessionService() {
         Log.d(TAG, "Initializing proactive queue preloading for native transition: ${nextSong.title}")
 
         val currentIdx = if (serviceCurrentIndex in songs.indices) serviceCurrentIndex else (viewModel?.currentSongIndex?.value ?: 0)
-        val mode = com.codetrio.spatialflow.util.QualityModeSelector.getActiveQualityMode(applicationContext)
-        val depth = com.codetrio.spatialflow.util.QualityModeSelector.getPreloadDepth(mode)
-
-        queuePreloader.updatePreloadQueue(songs, currentIdx, depth = 1, explicitNextSong = nextSong)
         artworkPreloader.preloadQueueArtwork(songs, currentIdx, lookaheadDepth = 1)
 
         preloadJob?.cancel()
         preloadJob = serviceScope.launch {
-            var nextUri = nextSong.contentUri
+            val allowNetwork = hasPlaybackNetwork() && !appSettings.getBoolean("offline_only_mode", false)
+            val nextUri = try {
+                withContext(Dispatchers.IO) { queuePreloader.resolveUpcoming(nextSong, allowNetwork) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "Next track unavailable: ${error.javaClass.simpleName}")
+                null
+            } ?: return@launch
 
-            // 1. Check pre-resolved cache, local download & resolve if online source
-            val targetVideoId = nextSong.videoId?.ifBlank { null }
-                ?: (if (nextSong.contentUri.scheme == "innertube") nextSong.contentUri.host else null)
-            val preResolved = queuePreloader.getResolvedUri(nextSong.id)
-            if (preResolved != null) {
-                nextUri = preResolved
-                Log.d(TAG, "Preloader cache hit for next song stream: $nextUri")
-            } else {
-                // Resolved lazily and on IO: this touches MediaStore and external storage, and
-                // is pointless when the preloader cache already answered above.
-                val localUri = withContext(Dispatchers.IO) {
-                    SongDownloader.getDownloadedSongUri(this@AudioPlaybackService, nextSong)
-                }
-                if (localUri != null) {
-                    nextUri = localUri
-                    Log.d(TAG, "Preloader redirected next song to local offline file: $localUri")
-                } else if (!targetVideoId.isNullOrEmpty()) {
-                    acquireResolutionWakeLock()
-                    val resolvedUrl = try {
-                        withContext(Dispatchers.IO) {
-                            YouTubeMusic.getStreamUrl(
-                                videoId = targetVideoId,
-                                title = nextSong.title,
-                                artist = nextSong.artist,
-                                durationMs = nextSong.duration.takeIf { it > 0 }
-                            ).getOrNull()
-                        }
-                    } finally {
-                        releaseResolutionWakeLock()
-                    }
-                    if (!resolvedUrl.isNullOrEmpty()) {
-                        nextUri = resolvedUrl.toUri()
-                        queuePreloader.putResolvedUri(nextSong.id, nextUri)
-                        Log.d(TAG, "Next track stream URL pre-resolved successfully")
-                    }
-                }
-            }
-
-            // 2. Warm-inject into ExoPlayer Natively with target-song and job active checks
+            // The selection may have changed while its stream was being resolved.
             withContext(Dispatchers.Main) {
                 // Safety Verification: confirm job is active & target next song hasn't changed
                 ensureActive()
@@ -3723,7 +3859,7 @@ class AudioPlaybackService : MediaSessionService() {
                 val activeSongs = if (servicePlaylist.isNotEmpty()) servicePlaylist else (viewModel?.songList?.value ?: emptyList())
                 val currentNextIdx = peekNextSongIndex()
                 val currentNextSong = activeSongs.getOrNull(currentNextIdx)
-                if (currentNextSong?.id != nextSong.id) {
+                if (currentNextIdx != nextIndex || currentNextSong !== nextSong) {
                     Log.d(TAG, "Preload target song changed from ${nextSong.title} to ${currentNextSong?.title}, aborting stale queue mutation")
                     return@withContext
                 }
@@ -3756,6 +3892,9 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     fun refreshNativeQueue() {
+        queuePreloader.cancel()
+        preloadJob?.cancel()
+        lastPreloadNextSongId = null
         // Clear out any currently preloaded next song
         if (crossfadeDurationMs > 0) {
             playerManager.cancelCrossfade()
@@ -3776,13 +3915,13 @@ class AudioPlaybackService : MediaSessionService() {
             shouldAutoPlay = true
             return
         }
-        if (currentPlaybackError != null && loadedGeneration != loadGeneration) {
-            retryCurrentPlayback()
-            return
-        }
         if (stoppedDuringResolution) {
             // The decoder still has the outgoing item. Resolve the selected source again.
             originalSourceUri?.let { loadAndPlay(it, pendingSeekPos.coerceAtLeast(0L)) }
+            return
+        }
+        if (currentPlaybackError != null && loadedGeneration != loadGeneration) {
+            retryCurrentPlayback()
             return
         }
         if (isCastSessionActive) {
@@ -3810,6 +3949,10 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     fun retryCurrentPlayback() {
+        if (stoppedDuringResolution) {
+            play(useTransition = false)
+            return
+        }
         val song = this.currentSong ?: viewModel?.currentSong?.value
         val uri = originalSourceUri ?: currentSourceUri ?: song?.contentUri ?: viewModel?.songUri?.value ?: run {
             setProcessingState(false)
@@ -3878,6 +4021,7 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     fun pause(useTransition: Boolean = true) {
+        cancelPlaybackReconnect()
         setPendingSkipAutoPlay(false)
         shouldAutoPlay = false
         if (isCastSessionActive) {
@@ -3897,6 +4041,7 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     fun pauseRaw() {
+        cancelPlaybackReconnect()
         if (isCastSessionActive) {
             remoteCastPlayer?.pause()
             return
@@ -4673,7 +4818,6 @@ class AudioPlaybackService : MediaSessionService() {
         com.codetrio.spatialflow.service.quality.QualityUpgradeUiState.reset()
 
         currentSourceUri = uri
-        isNextSongPreCached = false
         
         try {
             val scheme = uri.scheme
@@ -4793,25 +4937,12 @@ class AudioPlaybackService : MediaSessionService() {
         }
     }
 
-    private fun triggerPreCacheNextSong() {
-        val songs = if (servicePlaylist.isNotEmpty()) servicePlaylist else (viewModel?.songList?.value ?: emptyList())
-        val nextIndex = peekNextSongIndex().takeIf { it in songs.indices }
-            ?: viewModel?.getNextSongIndex() ?: -1
-        if (nextIndex in songs.indices) {
-            YouTubeMusic.preCacheNextSong(songs[nextIndex])
-        }
-    }
-
     private fun checkPlaybackMilestones(pos: Long, dur: Long) {
         if (hasPendingTrackSelection() || (!player.isPlaying && !player.playWhenReady) || dur <= 0) return
 
-        // 1. Predictive Pre-Caching at 70% threshold (triggered once per track, giving ample time for lossless stream resolution)
-        if (!isNextSongPreCached && (pos.toFloat() / dur.toFloat() >= 0.70f)) {
-            isNextSongPreCached = true
-            triggerPreCacheNextSong()
-        }
+        updateSmartPreloading()
 
-        // 2. Smart Crossfade Start Detection (Crossmix is self-scheduled via director)
+        // Crossmix is self-scheduled via the director.
         if (crossmixMode != CrossmixMode.CROSSMIX && crossfadeDurationMs > 0 && !isBitPerfectNow() && !isCrossfading && pos > 5000 && pos > dur / 2) {
             val tenPercentOfSong = (dur / 10).toInt()
             val targetCrossfadeMs = crossfadeDurationMs.coerceAtMost(tenPercentOfSong).coerceAtLeast(1000)
@@ -5550,7 +5681,7 @@ class AudioPlaybackService : MediaSessionService() {
                     originalSourceUri = song.contentUri
                     currentSourceUri = song.contentUri
                     consecutivePlaybackFailures = 0
-                    isNextSongPreCached = false
+                    queuePreloader.cancel()
 
                     if (song.thumbnailUrl != null) {
                         setSongMetadataByUrl(song.title, song.thumbnailUrl, song.id.toString(), song.artist)
@@ -5699,7 +5830,12 @@ class AudioPlaybackService : MediaSessionService() {
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             Log.d(TAG, "Preference changed: $key")
+            if (key == SmartPreload.KEY || key == "offline_only_mode" || key == "song_cache_max_size") {
+                queuePreloader.cancel()
+                updateSmartPreloading()
+            }
             if (key == "audio_quality" || key == "data_saver") {
+                queuePreloader.clearCache()
                 Log.d(TAG, "Audio quality preference changed ($key), flushing stream caches and updating format...")
                 YouTubeMusic.clearCache()
                 serviceScope.launch {

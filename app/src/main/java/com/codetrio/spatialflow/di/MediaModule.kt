@@ -13,6 +13,7 @@ import androidx.media3.datasource.cache.CacheEvictor
 import androidx.media3.datasource.cache.CacheSpan
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import com.codetrio.spatialflow.data.cache.DEFAULT_SONG_CACHE_MB
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -46,7 +47,7 @@ object MediaModule {
     fun provideSimpleCache(@ApplicationContext context: Context): SimpleCache {
         val cacheDir = File(context.cacheDir, "media_cache")
         val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
-        val maxSizeMb = prefs.getInt("song_cache_max_size", 256)
+        val maxSizeMb = prefs.getInt("song_cache_max_size", DEFAULT_SONG_CACHE_MB)
         val maxSizeBytes = resolveSongCacheBytes(context.cacheDir, maxSizeMb)
         val evictor = DynamicSongCacheEvictor(maxSizeBytes).also { dynamicEvictor = it }
         val databaseProvider = StandaloneDatabaseProvider(context)
@@ -126,7 +127,7 @@ object MediaModule {
     @Singleton
     fun providePlaybackDataSourceFactory(
         @ApplicationContext context: Context,
-        cacheDataSourceFactory: CacheDataSource.Factory,
+        audioCache: com.codetrio.spatialflow.service.SmartAudioCache,
         httpDataSourceFactory: androidx.media3.datasource.okhttp.OkHttpDataSource.Factory
     ): com.codetrio.spatialflow.data.sourcepool.SchemeRoutingDataSource.Factory {
         val chunkedHttpFactory = com.codetrio.spatialflow.data.innertube.ChunkedRangeDataSource.Factory(
@@ -140,7 +141,7 @@ object MediaModule {
         )
         return com.codetrio.spatialflow.data.sourcepool.SchemeRoutingDataSource.Factory(
             directFactory = directFactory,
-            cachedFactory = cacheDataSourceFactory,
+            cachedFactory = audioCache,
             deezerFactory = deezerFactory,
             tidalDashFactory = tidalDashFactory
         )

@@ -141,6 +141,7 @@ import com.codetrio.spatialflow.data.backup.backupDirectories
 import com.codetrio.spatialflow.data.backup.backupWriter
 import com.codetrio.spatialflow.data.backup.readBackup
 import com.codetrio.spatialflow.data.backup.restore
+import com.codetrio.spatialflow.data.cache.DEFAULT_SONG_CACHE_MB
 import com.codetrio.spatialflow.MainActivity
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.SpatialFlowApplication
@@ -148,6 +149,7 @@ import com.codetrio.spatialflow.composableWithBlur
 import com.codetrio.spatialflow.domain.model.CacheBreakdown
 import com.codetrio.spatialflow.domain.model.CacheCategory
 import com.codetrio.spatialflow.domain.repository.LocalCacheDataSource
+import com.codetrio.spatialflow.service.SmartPreload
 import com.codetrio.spatialflow.ui.SettingsViewModel.Companion.PREFS_NAME
 import com.codetrio.spatialflow.ui.animation.aospSharedAxisEnter
 import com.codetrio.spatialflow.ui.animation.aospSharedAxisExit
@@ -1180,8 +1182,20 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         prefs.edit { putBoolean(KEY_OFFLINE_ONLY_MODE, enabled) }
     }
 
-    // Sizes in MB. -1 or 0 could mean unlimited, or we can use large numbers. We'll use Int (MB). 0 = unlimited.
-    private val _songCacheMaxSize = MutableStateFlow(prefs.getInt("song_cache_max_size", 256)) // Default 256MB
+    private fun readSmartPreloadDepth(): Int =
+        prefs.getInt(SmartPreload.KEY, SmartPreload.DEFAULT_DEPTH)
+            .takeIf { it in SmartPreload.options } ?: SmartPreload.DEFAULT_DEPTH
+
+    private val _smartPreloadDepth = MutableStateFlow(readSmartPreloadDepth())
+    val smartPreloadDepth: StateFlow<Int> = _smartPreloadDepth.asStateFlow()
+
+    fun setSmartPreloadDepth(depth: Int) {
+        require(depth in SmartPreload.options)
+        _smartPreloadDepth.value = depth
+        prefs.edit { putInt(SmartPreload.KEY, depth) }
+    }
+
+    private val _songCacheMaxSize = MutableStateFlow(prefs.getInt("song_cache_max_size", DEFAULT_SONG_CACHE_MB))
     val songCacheMaxSize: StateFlow<Int> = _songCacheMaxSize.asStateFlow()
 
     fun setSongCacheMaxSize(sizeMb: Int) {
@@ -1586,7 +1600,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     _audioQuality.value = prefs.getString(KEY_AUDIO_QUALITY, "High") ?: "High"
                     _pauseHistory.value = prefs.getBoolean("pause_history", false)
                     _downloadFolder.value = prefs.getString("download_folder", null)
-                    _songCacheMaxSize.value = prefs.getInt("song_cache_max_size", 256)
+                    _smartPreloadDepth.value = readSmartPreloadDepth()
+                    _songCacheMaxSize.value = prefs.getInt("song_cache_max_size", DEFAULT_SONG_CACHE_MB)
                     _imageCacheMaxSize.value = prefs.getInt("image_cache_max_size", 128)
                     _hapticsEnabled.value = prefs.getBoolean(KEY_HAPTICS_ENABLED, false)
                     _hapticUiFeedback.value = if (prefs.contains(KEY_HAPTIC_UI_FEEDBACK)) {

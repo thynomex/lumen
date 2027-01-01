@@ -33,7 +33,7 @@ private fun settingType(key: String): Class<*>? = when (key) {
     "lg_ios27_rim_shade", "lg_ios27_thickness", "lg_refraction_amount_dp",
     "lg_refraction_height_dp", "lg_saturation", "lg_surface_opacity", "target_lufs",
     "vibration_strength" -> Float::class.javaObjectType
-    "image_cache_max_size", "song_cache_max_size" -> Int::class.javaObjectType
+    "image_cache_max_size", "smart_preload_depth", "song_cache_max_size" -> Int::class.javaObjectType
     "lg_throttle_ms" -> Long::class.javaObjectType
     else -> null
 }

@@ -58,7 +58,15 @@
     <string name="setting_music_source">Music Source</string>
     <string name="setting_music_source_default">All audio files on device</string>
     <string name="setting_add_more_path">Add folder</string> <!-- Storage settings -->
-    <string name="settings_header_storage">Storage</string>
+    <string name="settings_header_storage">Storage &amp; Cache</string>
+    <string name="smart_preloading">Smart Preloading</string>
+    <string name="smart_preloading_description">Choose how many songs to cache ahead. On supported streams, Lumen caches the current song first.</string>
+    <string name="smart_preloading_limits">On mobile data or metered Wi-Fi, Lumen caches at most one song ahead. Data Saver limits caching to the current song.</string>
+    <string name="smart_preloading_off">Off</string>
+    <plurals name="smart_preloading_songs">
+        <item quantity="one">%1$d upcoming song</item>
+        <item quantity="other">%1$d upcoming songs</item>
+    </plurals>
     <string name="setting_clear_cache">Clear Cache</string> <!-- About settings --> <!-- Example message/sync prefs --> <!-- What's New dialog -->
     <string name="whats_new_title">What\'s New in Version %1$s</string>
     <string name="whats_new_positive_button">Got It</string>

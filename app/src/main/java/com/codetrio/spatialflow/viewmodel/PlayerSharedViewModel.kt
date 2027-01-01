@@ -886,6 +886,7 @@ class PlayerSharedViewModel @Inject constructor(
 
     companion object {
         private const val TAG = "PlayerSharedViewModel"
+        internal const val WAITING_FOR_NETWORK = "Waiting for internet connection"
         
         const val REPEAT_OFF = 0
         const val REPEAT_ALL = 1

@@ -70,13 +70,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.codetrio.spatialflow.R
+import com.codetrio.spatialflow.service.SmartPreload
 import com.codetrio.spatialflow.ui.SettingsViewModel
 import com.codetrio.spatialflow.ui.SnackbarController
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
@@ -140,12 +144,15 @@ fun MusicManagementScreen(
 
                 item(key = "storage_cache", contentType = "storage_cache") {
                     val cacheBreakdown by viewModel.cacheBreakdown.collectAsStateWithLifecycle()
+                    val smartPreloadDepth by viewModel.smartPreloadDepth.collectAsStateWithLifecycle()
                     val songCacheMaxSize by viewModel.songCacheMaxSize.collectAsStateWithLifecycle()
                     val imageCacheMaxSize by viewModel.imageCacheMaxSize.collectAsStateWithLifecycle()
                     val songCacheSize by viewModel.songCacheSize.collectAsStateWithLifecycle()
                     val imageCacheSize by viewModel.imageCacheSize.collectAsStateWithLifecycle()
                     StorageCacheSectionContent(
                         cacheBreakdown = cacheBreakdown,
+                        smartPreloadDepth = smartPreloadDepth,
+                        onSmartPreloadDepthChange = viewModel::setSmartPreloadDepth,
                         onClearCategory = { category ->
                             viewModel.clearCategoryCache(category) {
                                 SnackbarController.showMessage("${category.displayName} cleared")
@@ -330,6 +337,8 @@ private fun DownloadsFolderSectionContent(
 @Composable
 private fun StorageCacheSectionContent(
     cacheBreakdown: CacheBreakdown?,
+    smartPreloadDepth: Int,
+    onSmartPreloadDepthChange: (Int) -> Unit,
     onClearCategory: ((CacheCategory) -> Unit)?,
     onClearAllCaches: (() -> Unit)?,
     onRefreshCache: (() -> Unit)?,
@@ -348,6 +357,8 @@ private fun StorageCacheSectionContent(
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         SettingsHeader(stringResource(R.string.settings_header_storage))
+        SmartPreloadingCard(smartPreloadDepth, onSmartPreloadDepthChange)
+        Spacer(modifier = Modifier.height(12.dp))
         StorageSmartTrimmingsCard(
             reclaimableBytes = reclaimableBytes,
             onSmartTrimClick = onSmartTrimClick,
@@ -401,6 +412,46 @@ private fun StorageCacheSectionContent(
                 { SongCacheSizeRow(songCacheSize, songCacheMaxSize, onSongCacheMaxSizeChange, onClearSongCache) },
                 { ImageCacheSizeRow(imageCacheSize, imageCacheMaxSize, onImageCacheMaxSizeChange, onClearImageCache) }
             ))
+        }
+    }
+}
+
+@Composable
+private fun SmartPreloadingCard(depth: Int, onDepthChange: (Int) -> Unit) {
+    SettingsCard {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.smart_preloading),
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = stringResource(R.string.smart_preloading_description),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            ExpressiveConnectedButtonGroup(
+                items = SmartPreload.options,
+                selectedItem = depth,
+                onItemSelected = onDepthChange
+            ) { count, _ ->
+                if (count == 0) {
+                    Text(stringResource(R.string.smart_preloading_off))
+                } else {
+                    val description = pluralStringResource(R.plurals.smart_preloading_songs, count, count)
+                    Text(count.toString(), modifier = Modifier.clearAndSetSemantics {
+                        contentDescription = description
+                    })
+                }
+            }
+            Text(
+                text = stringResource(R.string.smart_preloading_limits),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -477,6 +528,8 @@ fun MusicManagementScreen(
     isScanning: Boolean,
     onRescanClick: () -> Unit,
     onRebuildDatabaseClick: () -> Unit,
+    smartPreloadDepth: Int,
+    onSmartPreloadDepthChange: (Int) -> Unit,
     reclaimableBytes: Long = 0L,
     onSmartTrimClick: () -> Unit = {},
     smartTrimOnStartup: Boolean = true,
@@ -528,6 +581,8 @@ fun MusicManagementScreen(
                 item(key = "storage_cache", contentType = "storage_cache") {
                     StorageCacheSectionContent(
                         cacheBreakdown = cacheBreakdown,
+                        smartPreloadDepth = smartPreloadDepth,
+                        onSmartPreloadDepthChange = onSmartPreloadDepthChange,
                         onClearCategory = onClearCategory,
                         onClearAllCaches = onClearAllCaches,
                         onRefreshCache = onRefreshCache,

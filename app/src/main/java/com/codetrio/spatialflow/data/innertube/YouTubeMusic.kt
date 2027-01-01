@@ -275,13 +275,15 @@ object YouTubeMusic {
         overridePreferOpus: Boolean? = null,
         isRetry: Boolean = false,
         durationMs: Long? = null,
+        allowCommunityPool: Boolean = true,
     ): Result<String> = coroutineScope {
         if (videoId.isNullOrEmpty()) return@coroutineScope Result.failure(IllegalArgumentException("Video ID null"))
 
         val (audioQuality, dataSaver, forceOpus) = InnerTubeBase.getStreamPreferencesSnapshot()
         val isDataSaver = dataSaver || audioQuality.equals("Data Saver", ignoreCase = true) || audioQuality.equals("Low", ignoreCase = true)
         val preferOpus = overridePreferOpus ?: (!isDataSaver && (forceHighQuality || forceOpus))
-        val cacheKey = "$videoId:$audioQuality:${if (preferOpus) "opus" else "aac"}${if (isRetry) ":retry" else ""}"
+        val cacheKey = "$videoId:$audioQuality:${if (preferOpus) "opus" else "aac"}${if (isRetry) ":retry" else ""}" +
+            if (allowCommunityPool) "" else ":prefetch"
 
         if (!forceHighQuality && !isRetry) {
             val cachedUrl = getValidCachedStream(cacheKey)
@@ -318,7 +320,7 @@ object YouTubeMusic {
                         (ctx == null || com.codetrio.spatialflow.util.QualityModeSelector.isLosslessStreamingEnabled(ctx))
                     if (tryLossless) {
                         coroutineScope {
-                            if (!com.codetrio.spatialflow.data.sourcepool.SourcePoolAccountManager.hasAccounts() &&
+                            if (allowCommunityPool && !com.codetrio.spatialflow.data.sourcepool.SourcePoolAccountManager.hasAccounts() &&
                                 com.codetrio.spatialflow.data.sourcepool.SourcePoolAccountManager.canAttemptRefresh()
                             ) {
                                 launch {
@@ -375,7 +377,7 @@ object YouTubeMusic {
                                 preferHiRes = preferHiRes,
                                 pipeline = pipeline,
                                 context = ctx,
-                                skipCommunityPool = quotaExceeded,
+                                skipCommunityPool = quotaExceeded || !allowCommunityPool,
                             )
                             if (losslessResult != null && losslessResult.url.isNotBlank()) {
                                 bestUrl = losslessResult.url
@@ -861,10 +863,6 @@ object YouTubeMusic {
                 launch { runCatching { getStreamUrl(id) } }
             }
         }
-    }
-
-    fun preCacheNextSong(song: com.codetrio.spatialflow.model.SongItem) {
-        prefetchStream(song.videoId)
     }
 
     fun setCookie(cookie: String?) {

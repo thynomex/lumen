@@ -34,6 +34,8 @@ import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
 
+internal const val DEFAULT_SONG_CACHE_MB = 512
+
 @Singleton
 @OptIn(UnstableApi::class)
 class FileCacheDataSource @Inject constructor(
@@ -61,7 +63,7 @@ class FileCacheDataSource @Inject constructor(
             _cacheBreakdown.value = _cacheBreakdown.value.copy(isCalculating = true)
 
             // 1. Song audio cache
-            val songMaxMb = prefs.getInt("song_cache_max_size", 256)
+            val songMaxMb = prefs.getInt("song_cache_max_size", DEFAULT_SONG_CACHE_MB)
             val songQuotaBytes = if (songMaxMb <= 0) 0L else songMaxMb.toLong() * 1024L * 1024L
             val songBytes = getSongCacheBytes()
 
@@ -380,7 +382,7 @@ class FileCacheDataSource @Inject constructor(
         val lowStorage = availBytes < LOW_STORAGE_THRESHOLD_BYTES
 
         // Enforce song cache quota (or 50% of quota on low storage)
-        val songMaxMb = prefs.getInt("song_cache_max_size", 256)
+        val songMaxMb = prefs.getInt("song_cache_max_size", DEFAULT_SONG_CACHE_MB)
         val songCapBytes = resolveEffectiveCapBytes(songMaxMb, availBytes, defaultUnlimitedMaxMb = 2048L)
         val targetSongBytes = if (lowStorage) songCapBytes / 2L else songCapBytes
         reclaimed += trimSimpleCacheToLimit(targetSongBytes)
