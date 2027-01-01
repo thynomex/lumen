@@ -36,7 +36,8 @@ class ChunkedRangeDataSource(
         const val LARGE_CDN_CHUNK_SIZE: Long = 2 * 1024 * 1024L // 2 MB for Lossless/FLAC CDNs
 
         internal fun shouldUseChunkedRange(host: String): Boolean =
-            host.contains("googlevideo.com", ignoreCase = true)
+            host.equals("googlevideo.com", ignoreCase = true) ||
+                host.endsWith(".googlevideo.com", ignoreCase = true)
 
         internal fun resolveChunkSize(uri: Uri, defaultChunkBytes: Long): Long {
             val host = uri.host.orEmpty()

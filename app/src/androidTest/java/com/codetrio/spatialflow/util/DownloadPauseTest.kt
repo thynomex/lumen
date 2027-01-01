@@ -96,6 +96,7 @@ class DownloadPauseTest {
             awaitNotification("Pause")
             SongDownloader.pauseDownload(context, videoId)
             assertTrue(disconnected.await(10, TimeUnit.SECONDS))
+            SongDownloader.cancelOrphanedNotifications(context)
             assertEquals(SongDownloader.DownloadProgress(50, isPaused = true), SongDownloader.downloadProgress.value[videoId])
             assertEquals(chunkSize.toLong(), partial.length())
             val actions = awaitNotification("Resume")

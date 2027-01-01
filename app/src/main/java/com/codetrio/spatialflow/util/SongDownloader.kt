@@ -30,7 +30,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -76,8 +75,8 @@ object SongDownloader {
         val customSubFolder: String? = null,
         val overrideFormat: String? = null,
         val openStream: (() -> HttpURLConnection)? = null,
-        @Volatile var job: kotlinx.coroutines.Job? = null,
-        @Volatile var connection: HttpURLConnection? = null
+        val transfer: DownloadTransfer,
+        @Volatile var job: kotlinx.coroutines.Job? = null
     )
 
     private val activeTasks = java.util.concurrent.ConcurrentHashMap<String, ActiveDownloadTask>()
@@ -106,15 +105,14 @@ object SongDownloader {
 
     private fun ActiveDownloadTask.interrupt() {
         job?.cancel()
-        // HttpURLConnection.disconnect can block on a read. Leave the caller free to resume or cancel.
-        scope.launch { disconnect() }
-    }
-
-    private fun ActiveDownloadTask.disconnect() {
-        try {
-            connection?.disconnect()
-        } catch (failure: RuntimeException) {
-            Log.w(TAG, "Could not interrupt download connection", failure)
+        // Capture this request before scheduling a potentially blocking disconnect.
+        val connection = transfer.connection ?: return
+        scope.launch {
+            try {
+                connection.disconnect()
+            } catch (failure: RuntimeException) {
+                Log.w(TAG, "Could not interrupt download connection", failure)
+            }
         }
     }
 
@@ -134,8 +132,8 @@ object SongDownloader {
             val progress = _downloadProgress.value[videoId] ?: DownloadProgress(0)
             _downloadProgress.update { it + (videoId to progress.copy(isPaused = true)) }
             updatePausedNotification(context, cleanTitle(task.song.title), progress.percent, task.notificationId, videoId)
+            task.interrupt()
         }
-        task.interrupt()
     }
 
     fun resumeDownload(context: Context, videoId: String) {
@@ -146,7 +144,10 @@ object SongDownloader {
             task.job?.join()
             synchronized(task) {
                 if (!task.isCancelled && activeTasks.remove(videoId, task)) {
-                    enqueueDownload(context.applicationContext, task.song, task.customSubFolder, task.overrideFormat, task.openStream)
+                    enqueueDownload(
+                        context.applicationContext, task.song, task.customSubFolder,
+                        task.overrideFormat, task.openStream, task.transfer
+                    )
                 }
             }
         }
@@ -181,15 +182,21 @@ object SongDownloader {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val active = manager.activeNotifications
                 for (statusBarNotification in active) {
-                    if (statusBarNotification.notification.channelId == CHANNEL_ID) {
+                    if (statusBarNotification.notification.channelId == CHANNEL_ID &&
+                        activeTasks.values.none { it.notificationId == statusBarNotification.id }
+                    ) {
                         manager.cancel(statusBarNotification.id)
                     }
                 }
-            } else {
-                manager.cancelAll()
             }
-            context.cacheDir.listFiles { _, name -> name.startsWith("temp_download_") || name.startsWith("temp_art_") }?.forEach {
-                it.deleteTemporary()
+            // Startup cleanup runs asynchronously and may overlap a new download.
+            context.cacheDir.listFiles()?.forEach { file ->
+                val id = when {
+                    file.name.startsWith("temp_download_") -> file.nameWithoutExtension.removePrefix("temp_download_")
+                    file.name.startsWith("temp_art_") -> file.nameWithoutExtension.removePrefix("temp_art_")
+                    else -> return@forEach
+                }
+                if (!activeTasks.containsKey(id)) file.deleteTemporary()
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error cleaning orphaned notifications: ${e.message}")
@@ -264,7 +271,8 @@ object SongDownloader {
         song: SongItem,
         customSubFolder: String?,
         overrideFormat: String?,
-        openStream: (() -> HttpURLConnection)? = null
+        openStream: (() -> HttpURLConnection)? = null,
+        transfer: DownloadTransfer = DownloadTransfer()
     ) {
         val videoId = song.videoId
         if (videoId.isNullOrEmpty()) {
@@ -275,7 +283,7 @@ object SongDownloader {
         val notificationId = song.id.toInt().coerceAtLeast(1)
         val task = ActiveDownloadTask(
             videoId, song, notificationId, customSubFolder = customSubFolder,
-            overrideFormat = overrideFormat, openStream = openStream
+            overrideFormat = overrideFormat, openStream = openStream, transfer = transfer
         )
         if (activeTasks.putIfAbsent(videoId, task) != null) return
         val cleanTitleStr = cleanTitle(song.title)
@@ -309,6 +317,9 @@ object SongDownloader {
                     val offlineLyrics = prefs.getBoolean("offline_lyrics", true)
 
                     task.publishProgress(context, cleanTitleStr, _downloadProgress.value[videoId]?.percent ?: 0, notify = true)
+                    // Count the initial post toward the notification interval. A second post
+                    // on the first packet competes with Pause and Resume on fast connections.
+                    var lastProgressUpdate = android.os.SystemClock.elapsedRealtime()
                     currentCoroutineContext().ensureActive()
 
                     val suppliedConnection = task.openStream?.invoke()
@@ -345,7 +356,7 @@ object SongDownloader {
                         }
                     }
 
-                    val itxStream = if (!isFlacSource && suppliedConnection == null) {
+                    val itxStream = if (streamUrl == null) {
                         runCatching {
                             InnerTubeXResolver.extractAudio(videoId = videoId, preferOpus = true, isDataSaver = false)
                         }.getOrNull()
@@ -377,67 +388,18 @@ object SongDownloader {
                                        streamUrlLower.contains("itag=250") ||
                                        streamUrlLower.contains("itag=249"))
 
-                    // Create temp download file with HTTP Range resumption support
                     val tempDownloadFile = File(context.cacheDir, "temp_download_${videoId}.tmp")
-                    var downloadedBytes = if (tempDownloadFile.exists()) tempDownloadFile.length() else 0L
-
-                    val connection = (suppliedConnection ?: URL(streamUrl).openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 15000
-                        readTimeout = 30000
-                    }
-                    task.connection = connection
-                    currentCoroutineContext().ensureActive()
-
-                    if (downloadedBytes > 0L) {
-                        connection.setRequestProperty("Range", "bytes=$downloadedBytes-")
-                    }
-
-                    connection.connect()
-
-                    val responseCode = connection.responseCode
-                    val isPartial = responseCode == HttpURLConnection.HTTP_PARTIAL
-                    val isOk = responseCode == HttpURLConnection.HTTP_OK
-
-                    if (!isPartial && !isOk) {
-                        if (!task.fail(context)) return@withPermit
-                        withContext(Dispatchers.Main) {
-                            com.codetrio.spatialflow.ui.SnackbarController.showMessage("Download server error: HTTP $responseCode")
-                        }
-                        return@withPermit
-                    }
-
-                    val append = isPartial && downloadedBytes > 0L
-                    if (!append && downloadedBytes > 0L) {
-                        downloadedBytes = 0L
-                        tempDownloadFile.deleteTemporary()
-                    }
-
-                    val serverLength = connection.contentLengthLong
-                    val totalBytes = if (isPartial) (downloadedBytes + serverLength) else serverLength
-
-                    connection.inputStream.use { input ->
-                        FileOutputStream(tempDownloadFile, append).use { output ->
-                            val buffer = ByteArray(16384)
-                            var bytesRead: Int
-                            var lastProgressUpdate = 0L
-
-                            while (input.read(buffer).also { bytesRead = it } != -1) {
-                                currentCoroutineContext().ensureActive()
-                                if (task.isPaused || task.isCancelled) return@withPermit
-
-                                output.write(buffer, 0, bytesRead)
-                                downloadedBytes += bytesRead
-
-                                if (totalBytes > 0) {
-                                    val progress = ((downloadedBytes.toFloat() / totalBytes) * 100).toInt()
-                                    val now = System.currentTimeMillis()
-                                    val notify = now - lastProgressUpdate > 400
-                                    if (notify) lastProgressUpdate = now
-                                    if (notify || _downloadProgress.value[videoId]?.percent != progress) {
-                                        task.publishProgress(context, cleanTitleStr, progress, notify)
-                                    }
-                                }
-                            }
+                    task.transfer.download(
+                        file = tempDownloadFile,
+                        first = suppliedConnection ?: URL(streamUrl).openConnection() as HttpURLConnection,
+                        reopen = task.openStream,
+                        headers = itxStream?.headers ?: InnerTubeXResolver.headersFor(streamUrl).orEmpty()
+                    ) { progress ->
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        val notify = now - lastProgressUpdate > 400
+                        if (notify) lastProgressUpdate = now
+                        if (notify || _downloadProgress.value[videoId]?.percent != progress) {
+                            task.publishProgress(context, cleanTitleStr, progress, notify)
                         }
                     }
 
@@ -659,9 +621,6 @@ object SongDownloader {
                     withContext(Dispatchers.Main) {
                         com.codetrio.spatialflow.ui.SnackbarController.showMessage("Download failed: ${e.message}")
                     }
-                } finally {
-                    task.disconnect()
-                    task.connection = null
                 }
             }
         }
