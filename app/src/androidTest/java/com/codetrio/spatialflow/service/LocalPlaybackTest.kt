@@ -129,6 +129,37 @@ class LocalPlaybackTest {
         }
     }
 
+    @Test fun deletingDeviceSongPrunesDuplicatesFromShuffleAndSavedQueue() {
+        val before = PlaybackStateManager.getLastSelection(context)
+        val position = PlaybackStateManager.getLastPosition(context)
+        val app = context.applicationContext as Application
+        val removed = SongItem(11L, "Same title", "Fixture", 0, "/fixture/a.mp3", 500, 0)
+        val current = SongItem(12L, "Same title", "Fixture", 0, "/fixture/b.mp3", 500, 0)
+        val online = removed.copy(path = null, data = null).apply { videoId = "fixture" }
+        try {
+            main {
+                val vm = PlayerSharedViewModel(app, MusicDatabase.getDatabase(app).playlistDao())
+                vm.setSongList(listOf(removed, current, removed, online), 1)
+                vm.setCurrentSong(current)
+                vm.setShuffleEnabled(true)
+                vm.onDeviceSongDeleted(removed)
+                assertEquals(listOf(current, online), vm.songList.value)
+                vm.setShuffleEnabled(false)
+                assertEquals(0, vm.currentSongIndex.value)
+                org.junit.Assert.assertSame(current, vm.currentSong.value)
+                org.junit.Assert.assertSame(online, vm.songList.value.last())
+            }
+            PlaybackStateManager.flush(context)
+            val saved = requireNotNull(PlaybackStateManager.getLastSelection(context))
+            assertEquals(listOf(current.path, null), saved.queue.map { it.path })
+            assertEquals(0, saved.index)
+        } finally {
+            if (before == null) PlaybackStateManager.clear(context)
+            else PlaybackStateManager.saveState(context, before.song, position, before.queue, before.index)
+            PlaybackStateManager.flush(context)
+        }
+    }
+
     @Test fun pausedQueueEditsPersistAndPendingSkipFollowsMovedDuplicate() {
         val before = PlaybackStateManager.getLastSelection(context)
         val position = PlaybackStateManager.getLastPosition(context)

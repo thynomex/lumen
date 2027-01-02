@@ -12,12 +12,15 @@ import com.codetrio.spatialflow.ui.explore.ImageSemanticSize
 import com.codetrio.spatialflow.ui.explore.SpatialImage
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalAnimationApi
@@ -114,12 +117,15 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.ui.theme.SpatialFlowTheme
+import com.codetrio.spatialflow.util.SongDownloader
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -131,7 +137,6 @@ class SongActionsBottomSheet : BottomSheetDialogFragment() {
     interface ActionListener {
         fun onPlayNext(song: SongItem)
         fun onAddToQueue(song: SongItem)
-        fun onDelete(song: SongItem)
         fun onEdit(song: SongItem)
         fun onPlay(song: SongItem)
         fun onFavorite(song: SongItem, isFav: Boolean)
@@ -150,6 +155,42 @@ class SongActionsBottomSheet : BottomSheetDialogFragment() {
     }
 
     private lateinit var viewModel: PlayerSharedViewModel
+    private var deleting = false
+    private val deleteLauncher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        deleting = false
+        if (result.resultCode == Activity.RESULT_OK) deleteSong(afterSystemApproval = true)
+    }
+
+    private fun deleteSong(afterSystemApproval: Boolean = false) {
+        val target = song ?: return
+        if (deleting) return
+        deleting = true
+        val context = requireContext().applicationContext
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                SongDownloader.deleteDeviceSongWithResult(context, target, afterSystemApproval)
+            }
+            when (result) {
+                is SongDownloader.DeletionResult.NeedsPermission -> {
+                    try {
+                        deleteLauncher.launch(IntentSenderRequest.Builder(result.intentSender).build())
+                        return@launch
+                    } catch (_: IllegalStateException) {
+                        SnackbarController.showMessage("Could not request deletion of '${target.title}'")
+                    }
+                }
+                SongDownloader.DeletionResult.Deleted -> {
+                    viewModel.onDeviceSongDeleted(target)
+                    SnackbarController.showMessage("Deleted '${target.title}'")
+                }
+                SongDownloader.DeletionResult.Failed -> {
+                    SnackbarController.showMessage("Could not delete '${target.title}'")
+                }
+            }
+            deleting = false
+            dismissAllowingStateLoss()
+        }
+    }
 
     fun setActionListener(listener: ActionListener) {
         this.actionListener = listener
@@ -175,6 +216,7 @@ class SongActionsBottomSheet : BottomSheetDialogFragment() {
                         song = song,
                         actionListener = actionListener,
                         viewModel = viewModel,
+                        onDelete = { deleteSong() },
                         onDismiss = { dismiss() }
                     )
                 }
@@ -192,6 +234,7 @@ fun BottomSheetScaffoldContent(
     song: SongItem?,
     actionListener: SongActionsBottomSheet.ActionListener?,
     viewModel: PlayerSharedViewModel,
+    onDelete: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var selectedTab by remember { mutableStateOf(BottomSheetTab.OPTIONS) }
@@ -353,7 +396,7 @@ fun BottomSheetScaffoldContent(
                         label = "TabTransition"
                     ) { tab ->
                         if (tab == BottomSheetTab.OPTIONS) {
-                            OptionsContent(song, isFavorite, { isFavorite = it }, actionListener, onAddToPlaylist = { showAddToPlaylistDialog = true }, onDismiss)
+                            OptionsContent(song, isFavorite, { isFavorite = it }, actionListener, { showAddToPlaylistDialog = true }, onDelete, onDismiss)
                         } else {
                             InfoContent(song)
                         }
@@ -407,7 +450,7 @@ fun BottomSheetScaffoldContent(
                             label = "TabTransition"
                         ) { tab ->
                             if (tab == BottomSheetTab.OPTIONS) {
-                                OptionsContent(song, isFavorite, { isFavorite = it }, actionListener, onAddToPlaylist = { showAddToPlaylistDialog = true }, onDismiss)
+                                OptionsContent(song, isFavorite, { isFavorite = it }, actionListener, { showAddToPlaylistDialog = true }, onDelete, onDismiss)
                             } else {
                                 InfoContent(song)
                             }
@@ -426,6 +469,7 @@ fun OptionsContent(
     onFavoriteChange: (Boolean) -> Unit,
     actionListener: SongActionsBottomSheet.ActionListener?,
     onAddToPlaylist: () -> Unit,
+    onDelete: () -> Unit,
     onDismiss: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -436,7 +480,7 @@ fun OptionsContent(
         ActionButtonRow2(song, actionListener, onDismiss)
         
         // Danger Zone / Playlist
-        DestructiveActionRow(song, actionListener, onAddToPlaylist, onDismiss)
+        DestructiveActionRow(song, onAddToPlaylist, onDelete)
     }
 }
 
@@ -444,10 +488,26 @@ fun OptionsContent(
 @Composable
 fun DestructiveActionRow(
     song: SongItem?,
-    actionListener: SongActionsBottomSheet.ActionListener?,
     onAddToPlaylist: () -> Unit,
-    onDismiss: () -> Unit
+    onDelete: () -> Unit
 ) {
+    var confirmDelete by remember(song) { mutableStateOf(false) }
+    if (confirmDelete && song != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete song?") },
+            text = { Text("Permanently delete '${song.title}' from this device?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    onDelete()
+                }) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("Cancel") }
+            }
+        )
+    }
     val deleteInteraction = remember { MutableInteractionSource() }
     val dPressed by deleteInteraction.collectIsPressedAsState()
 
@@ -476,9 +536,9 @@ fun DestructiveActionRow(
         // Delete Button
         ToggleButton(
             checked = dPressed,
-            onCheckedChange = { 
-                song?.let { actionListener?.onDelete(it) }
-                onDismiss()
+            enabled = song != null,
+            onCheckedChange = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) onDelete() else confirmDelete = true
             },
             interactionSource = deleteInteraction,
             modifier = Modifier.weight(1f).fillMaxHeight(),

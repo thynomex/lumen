@@ -936,6 +936,48 @@ object SongDownloader {
     fun getAllDownloadedSongs(context: Context): List<SongItem> =
         downloads(context).sortedByDescending { it.dateAdded }.map { it.asSong() }
 
+    // Library > Device Files contains MediaStore rows, including music outside Lumen's
+    // download folders. Never resolve a device deletion by title, video ID or filename.
+    internal fun deleteDeviceSongWithResult(
+        context: Context,
+        song: SongItem,
+        afterSystemApproval: Boolean = false
+    ): DeletionResult {
+        val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, song.id)
+        if (song.id <= 0 || !song.videoId.isNullOrBlank() || song.contentUri != uri) return DeletionResult.Failed
+        val resolver = context.contentResolver
+        try {
+            val columns = arrayOf(MediaStore.Audio.Media.DATA)
+            resolver.query(uri, columns, null, null, null)?.use { cursor ->
+                val exists = cursor.moveToFirst()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && afterSystemApproval) {
+                    // createDeleteRequest performs the deletion itself. Never delete a replacement row.
+                    return if (exists) DeletionResult.Failed else DeletionResult.Deleted
+                }
+                if (!exists || song.path.isNullOrBlank() || cursor.getString(0) != song.path) {
+                    return DeletionResult.Failed
+                }
+            } ?: return DeletionResult.Failed
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val request = MediaStore.createDeleteRequest(resolver, listOf(uri))
+                return DeletionResult.NeedsPermission(request.intentSender)
+            }
+            return if (resolver.delete(uri, null, null) == 1) DeletionResult.Deleted else DeletionResult.Failed
+        } catch (error: SecurityException) {
+            // Android 10 grants write access only. Retry the same validated row once on approval.
+            if (!afterSystemApproval && Build.VERSION.SDK_INT == Build.VERSION_CODES.Q &&
+                error is android.app.RecoverableSecurityException
+            ) {
+                return DeletionResult.NeedsPermission(error.userAction.actionIntent.intentSender)
+            }
+            Log.w(TAG, "Cannot delete device audio", error)
+        } catch (error: Exception) {
+            Log.e(TAG, "Failed to delete device audio", error)
+        }
+        return DeletionResult.Failed
+    }
+
     fun deleteDownloadedSong(context: Context, song: SongItem): Boolean {
         return when (val res = deleteDownloadedSongWithResult(context, song)) {
             is DeletionResult.Deleted -> true
@@ -1001,12 +1043,12 @@ object SongDownloader {
         securityException: SecurityException? = null
     ): android.content.IntentSender? {
         return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && uris.isNotEmpty()) {
+                MediaStore.createDeleteRequest(context.contentResolver, uris).intentSender
+            } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q &&
                 securityException is android.app.RecoverableSecurityException
             ) {
                 securityException.userAction.actionIntent.intentSender
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && uris.isNotEmpty()) {
-                MediaStore.createDeleteRequest(context.contentResolver, uris).intentSender
             } else {
                 null
             }

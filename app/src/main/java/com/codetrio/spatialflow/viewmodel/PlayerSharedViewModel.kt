@@ -2718,6 +2718,26 @@ class PlayerSharedViewModel @Inject constructor(
         _localSongs.value = songs
     }
 
+    internal fun onDeviceSongDeleted(song: SongItem) {
+        // SongItem.equals compares only IDs. An online track can share a MediaStore ID.
+        fun matches(entry: SongItem) = entry.id == song.id && entry.path == song.path && entry.videoId.isNullOrBlank()
+        _localSongs.value = _localSongs.value.filterNot(::matches)
+        rescanLocalFiles()
+
+        val queue = _songList.value
+        if (queue.none(::matches)) return
+        val current = _currentSongIndex.value
+        val remaining = queue.filterNot(::matches)
+        originalUnshuffledList = originalUnshuffledList?.filterNot(::matches)
+        val removedBefore = queue.subList(0, current.coerceIn(0, queue.size)).count(::matches)
+        finishQueueRemoval(
+            remaining,
+            current - removedBefore,
+            removedCurrent = queue.getOrNull(current)?.let(::matches) == true,
+            autoPlay = _isPlaying.value
+        )
+    }
+
     fun rescanLocalFiles() {
         viewModelScope.launch(Dispatchers.IO) {
             val songs = mutableListOf<SongItem>()
@@ -3164,28 +3184,42 @@ class PlayerSharedViewModel @Inject constructor(
         }
 
         val currentIdx = _currentSongIndex.value
+        finishQueueRemoval(
+            newList,
+            if (index < currentIdx) currentIdx - 1 else currentIdx,
+            removedCurrent = index == currentIdx,
+            autoPlay = true
+        )
+    }
+
+    private fun finishQueueRemoval(
+        newList: List<SongItem>,
+        index: Int,
+        removedCurrent: Boolean,
+        autoPlay: Boolean
+    ) {
         when {
-            songs.size <= 1 -> {
+            newList.isEmpty() -> {
                 _songList.value = emptyList()
                 originalUnshuffledList = null
                 audioService?.setServicePlaylist(emptyList())
                 _currentSongIndex.value = -1
                 _currentSong.value = null
+                _songUri.value = null
+                pendingAutoPlayOnServiceConnected = false
                 skipDebouncer.cancel()
                 audioService?.stop()
+                audioService?.player?.clearMediaItems()
                 PlaybackStateManager.clear(appContext)
                 return
             }
-            index == currentIdx -> {
-                val nextIndex = if (index >= newList.size) newList.size - 1 else index
+            removedCurrent -> {
                 _songList.value = newList
-                playSongAtIndex(nextIndex)
+                playSongAtIndex(index.coerceAtMost(newList.lastIndex), autoPlay = autoPlay)
                 return
             }
-            index < currentIdx -> {
-                _currentSongIndex.value = currentIdx - 1
-            }
         }
+        _currentSongIndex.value = index
         publishQueueEdit(newList)
     }
 

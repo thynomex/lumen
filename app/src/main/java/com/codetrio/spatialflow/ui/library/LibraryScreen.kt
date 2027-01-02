@@ -478,7 +478,7 @@ fun LibraryScreen(
                         var isGridView by remember { mutableStateOf(false) }
                         var sortAscending by remember { mutableStateOf(true) }
                         var deviceSortKey by remember { mutableStateOf("A_Z") }
-                        var selectedGroupFilter by remember { mutableStateOf<Pair<String, List<SongItem>>?>(null) }
+                        var selectedGroupFilter by remember { mutableStateOf<String?>(null) }
                         var showSortMenu by remember { mutableStateOf(false) }
                         var storageFilter by remember { mutableStateOf("PHONE") } // "PHONE", "SD_CARD"
 
@@ -545,7 +545,7 @@ fun LibraryScreen(
                                         FilterChip(
                                             selected = true,
                                             onClick = { selectedGroupFilter = null },
-                                            label = { Text("← ${selectedGroupFilter!!.first}") },
+                                            label = { Text("← ${selectedGroupFilter}") },
                                             shape = RoundedCornerShape(10.dp),
                                             colors = FilterChipDefaults.filterChipColors(
                                                 selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
@@ -682,39 +682,7 @@ fun LibraryScreen(
                                 val sortKey = deviceSortKey
                                 val ascending = sortAscending
                                 val tab = deviceSubTab
-                                if (selectedGroupFilter != null) {
-                                    // Render Drilled-down songs list for selected Album/Artist/Folder
-                                    val groupSongs = selectedGroupFilter!!.second
-                                    LazyColumn(
-                                        modifier = Modifier.fillMaxSize().weight(1f),
-                                        contentPadding = PaddingValues(bottom = 160.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
-                                        itemsIndexed(
-                                            items = groupSongs,
-                                            key = { _, song -> "grp_song_${song.id}" },
-                                            contentType = { _, _ -> "device_song_item" }
-                                        ) { idx, song ->
-                                            val isPlaying = currentSong?.id == song.id
-                                            val isFav = favoriteIds.contains(song.id)
-                                            SongListItem(
-                                                song = song,
-                                                isPlaying = isPlaying,
-                                                isFavorite = isFav,
-                                                localIndex = idx,
-                                                localCount = groupSongs.size,
-                                                onClick = {
-                                                    viewModel.setSongList(groupSongs)
-                                                    viewModel.playSong(song)
-                                                },
-                                                onLongClick = {
-                                                    val bs = SongActionsBottomSheet.newInstance(song)
-                                                    fragmentManager?.let { bs.show(it, "SongActionsBottomSheet") }
-                                                }
-                                            )
-                                        }
-                                    }
-                                } else if (storageSongs == null) {
+                                if (storageSongs == null) {
                                     Box(Modifier.fillMaxSize().weight(1f), contentAlignment = Alignment.Center) {
                                         LoadingIndicator()
                                     }
@@ -831,6 +799,41 @@ fun LibraryScreen(
                                         Box(Modifier.fillMaxSize().weight(1f), contentAlignment = Alignment.Center) {
                                             LoadingIndicator()
                                         }
+                                    } else if (selectedGroupFilter != null) {
+                                        // Render Drilled-down songs list for selected Album/Artist/Folder
+                                        val groupSongs = groupedItems.firstOrNull { it.title == selectedGroupFilter }?.songs.orEmpty()
+                                        if (groupSongs.isEmpty()) {
+                                            Text("No songs found", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        LazyColumn(
+                                            modifier = Modifier.fillMaxSize().weight(1f),
+                                            contentPadding = PaddingValues(bottom = 160.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            itemsIndexed(
+                                                items = groupSongs,
+                                                key = { _, song -> "grp_song_${song.id}" },
+                                                contentType = { _, _ -> "device_song_item" }
+                                            ) { idx, song ->
+                                                val isPlaying = currentSong?.id == song.id
+                                                val isFav = favoriteIds.contains(song.id)
+                                                SongListItem(
+                                                    song = song,
+                                                    isPlaying = isPlaying,
+                                                    isFavorite = isFav,
+                                                    localIndex = idx,
+                                                    localCount = groupSongs.size,
+                                                    onClick = {
+                                                        viewModel.setSongList(groupSongs)
+                                                        viewModel.playSong(song)
+                                                    },
+                                                    onLongClick = {
+                                                        val bs = SongActionsBottomSheet.newInstance(song)
+                                                        fragmentManager?.let { bs.show(it, "SongActionsBottomSheet") }
+                                                    }
+                                                )
+                                            }
+                                        }
                                     } else if (groupedItems.isEmpty()) {
                                         Box(modifier = Modifier.fillMaxSize().weight(1f), contentAlignment = Alignment.Center) {
                                             Text("No ${deviceSubTab.lowercase()} found", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -847,7 +850,7 @@ fun LibraryScreen(
                                                 DeviceGroupGridCard(
                                                     item = item,
                                                     onClick = {
-                                                        selectedGroupFilter = Pair(item.title, item.songs)
+                                                        selectedGroupFilter = item.title
                                                     }
                                                 )
                                             }
@@ -895,7 +898,7 @@ fun LibraryScreen(
                                                         .padding(horizontal = 8.dp, vertical = 2.dp)
                                                         .clip(RoundedCornerShape(12.dp))
                                                         .clickable {
-                                                            selectedGroupFilter = Pair(item.title, item.songs)
+                                                            selectedGroupFilter = item.title
                                                         }
                                                 )
                                             }

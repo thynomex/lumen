@@ -11,6 +11,7 @@ import androidx.compose.material3.IconButtonDefaults
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.Build
 import android.text.format.Formatter
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -228,7 +229,18 @@ private fun DownloadsScreenImpl(
     ) { result ->
         val pending = pendingDeleteSongs
         pendingDeleteSongs = emptyList()
-        if (result.resultCode == Activity.RESULT_OK && pending.isNotEmpty()) {
+        if (result.resultCode == Activity.RESULT_OK && Build.VERSION.SDK_INT == Build.VERSION_CODES.Q && pending.size == 1) {
+            // Android 10 only granted permission to the selected row. Retry once.
+            val target = pending.single()
+            scope.launch {
+                val deleted = withContext(Dispatchers.IO) {
+                    SongDownloader.deleteDownloadedSongWithResult(context, target) == SongDownloader.DeletionResult.Deleted
+                }
+                refreshData()
+                val msg = if (deleted) "Deleted '${target.title}'" else "Could not delete '${target.title}'"
+                snackbarHostState.showSnackbar(msg, withDismissAction = true)
+            }
+        } else if (result.resultCode == Activity.RESULT_OK && pending.isNotEmpty()) {
             val pendingIds = pending.map { it.id }.toSet()
             downloadedSongs = downloadedSongs.filterNot { it.id in pendingIds }
             pending.forEach { SongDownloader.downloadEvents.tryEmit(SongDownloader.DownloadEvent.Deleted(it)) }
