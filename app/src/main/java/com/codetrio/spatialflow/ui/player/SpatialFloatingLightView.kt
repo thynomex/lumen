@@ -1,10 +1,10 @@
 package com.codetrio.spatialflow.ui.player
 
-import androidx.core.graphics.drawable.toDrawable
-import androidx.core.graphics.createBitmap
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.drawable.Drawable
@@ -16,8 +16,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.Stable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,7 +27,9 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.graphics.createBitmap
 import androidx.core.graphics.drawable.toBitmap
+import androidx.core.graphics.drawable.toDrawable
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.imageLoader
@@ -48,12 +48,38 @@ fun SpatialWrapper(content: @Composable () -> Unit) {
     content()
 }
 
-@Stable
-private enum class Option {
-    Set,
-    Pause,
-    Resume,
-    Init
+private class AlbumBackdropView(context: Context) : KenBurnsView(context) {
+    private var animating: Boolean? = null
+
+    fun updateArtwork(image: Drawable?, animate: Boolean) {
+        if (drawable !== image) {
+            setImageDrawable(image)
+            centerCrop()
+        }
+        if (animating != animate) {
+            animating = animate
+            if (animate) resume() else pause()
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldW: Int, oldH: Int) {
+        super.onSizeChanged(w, h, oldW, oldH)
+        centerCrop()
+    }
+
+    // KenBurnsView skips its transform when paused. Seed it on image/size changes
+    // so the first frame fills the view, and later pauses retain the last pan position.
+    private fun centerCrop() {
+        val image = drawable ?: return
+        val w = image.intrinsicWidth
+        val h = image.intrinsicHeight
+        if (w <= 0 || h <= 0 || width <= 0 || height <= 0) return
+        val scale = maxOf(width.toFloat() / w, height.toFloat() / h)
+        imageMatrix = Matrix().apply {
+            setScale(scale, scale)
+            postTranslate((width - w * scale) / 2f, (height - h * scale) / 2f)
+        }
+    }
 }
 
 private object BlurredDrawableCache {
@@ -130,8 +156,9 @@ fun SpatialFloatingLight(
     backgroundEffectEnabled: Boolean = true
 ) {
     val currentAlbum = album()
-    val albumKey = remember(currentAlbum) {
-        if (currentAlbum is Bitmap) "bitmap_${currentAlbum.hashCode()}" else currentAlbum?.toString()
+    val albumKey = remember(currentAlbum, backgroundEffectEnabled) {
+        val key = if (currentAlbum is Bitmap) "bitmap_${currentAlbum.hashCode()}" else currentAlbum?.toString()
+        key?.let { "$backgroundEffectEnabled:$it" }
     }
     val drawable = remember(albumKey) {
         mutableStateOf<Drawable?>(albumKey?.let { BlurredDrawableCache.get(it) })
@@ -188,16 +215,7 @@ fun SpatialFloatingLight(
         drawable.value = resolvedDrawable
     }
 
-    val lossEffect = remember(isLyricsPage) {
-        derivedStateOf {
-            !isLyricsPage()
-        }
-    }
-
     if (backgroundEffectEnabled) {
-        val lastOption = remember {
-            mutableStateOf(Option.Init)
-        }
         val lifecycleOwner = LocalLifecycleOwner.current
         var isResumed by remember(lifecycleOwner) { mutableStateOf(false) }
         LifecycleResumeEffect(Unit, lifecycleOwner = lifecycleOwner) {
@@ -207,15 +225,11 @@ fun SpatialFloatingLight(
             }
         }
 
-        val shouldAnimate by remember {
-            derivedStateOf {
-                isResumed && !showMiniPlayer() && isPlaying()
-            }
-        }
+        val shouldAnimate = isResumed && !showMiniPlayer() && isPlaying()
 
         AndroidView(
             factory = { ctx ->
-                KenBurnsView(ctx).apply {
+                AlbumBackdropView(ctx).apply {
                     setTransitionGenerator(
                         RandomTransitionGenerator(
                             12000,
@@ -234,31 +248,7 @@ fun SpatialFloatingLight(
                 view.setImageDrawable(null)
             },
             update = { view ->
-                val currentDrawable = drawable.value
-                if (currentDrawable != null) {
-                    if (view.drawable !== currentDrawable) {
-                        view.setImageDrawable(currentDrawable)
-                        if (!shouldAnimate) {
-                            view.pause()
-                            lastOption.value = Option.Pause
-                        } else {
-                            view.resume()
-                            lastOption.value = Option.Resume
-                        }
-                    } else {
-                        if (shouldAnimate) {
-                            if (lastOption.value != Option.Resume) {
-                                view.resume()
-                                lastOption.value = Option.Resume
-                            }
-                        } else {
-                            if (lastOption.value != Option.Pause) {
-                                view.pause()
-                                lastOption.value = Option.Pause
-                            }
-                        }
-                    }
-                }
+                view.updateArtwork(drawable.value, shouldAnimate)
             }
         )
     } else {
@@ -280,7 +270,7 @@ fun SpatialFloatingLight(
 
     // Animated Darkness Overlay for non-lyrics page states (direct draw-phase blending, 0 extra RenderLayers)
     val alpha by animateFloatAsState(
-        targetValue = if (lossEffect.value) 0.618f else 0f,
+        targetValue = if (isLyricsPage()) 0f else 0.618f,
         animationSpec = tween(
             durationMillis = 300,
             easing = FastOutSlowInEasing
