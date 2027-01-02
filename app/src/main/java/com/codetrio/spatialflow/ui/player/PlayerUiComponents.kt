@@ -71,6 +71,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
@@ -252,6 +253,12 @@ internal fun deriveArtworkSurfaceColor(
     return Color(androidx.core.graphics.ColorUtils.HSLToColor(hsl))
 }
 
+@Composable
+private fun playerActionHeight(): Dp {
+    val lineHeight = MaterialTheme.typography.labelMedium.lineHeight
+    return with(LocalDensity.current) { maxOf(36.dp, lineHeight.toDp() + 12.dp) }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun SplitLikeDislikeChip(
@@ -276,7 +283,7 @@ internal fun SplitLikeDislikeChip(
     val resolvedActiveContent = activeContentColorOverride ?: accentColor
 
     Row(
-        modifier = Modifier.height(36.dp),
+        modifier = Modifier.height(playerActionHeight()),
         horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -354,7 +361,7 @@ internal fun PillChip(
     modifier: Modifier = Modifier,
     isSelected: Boolean = false,
     progress: Float? = null,
-    chipHeight: Dp = 36.dp,
+    chipHeight: Dp = playerActionHeight(),
     containerColorOverride: Color? = null,
     borderColorOverride: Color? = null,
     activeContainerColorOverride: Color? = null,

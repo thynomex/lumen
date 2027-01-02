@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -85,7 +86,8 @@ fun PlayerMetadataChips(
             contentColor = contentColor,
             metrics = metrics,
             onAlbumClick = onAlbumClick,
-            onArtistClick = onArtistClick
+            onArtistClick = onArtistClick,
+            modifier = Modifier.weight(1f, fill = false)
         )
 
         Spacer(modifier = Modifier.height(if (metrics.isLandscape) 4.dp else metrics.metadataGap))
@@ -247,6 +249,7 @@ fun PlayerPillGroup(
         Row(
             modifier = modifier
                 .fillMaxWidth()
+                .heightIn(min = 48.dp)
                 .layout { measurable, constraints ->
                     val pad = 20.dp.roundToPx()
                     val placeable = measurable.measure(

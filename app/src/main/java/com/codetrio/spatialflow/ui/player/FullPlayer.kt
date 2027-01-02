@@ -41,6 +41,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -1388,6 +1389,7 @@ fun FullPlayer(
 
                     val hasVideo = uiState.currentSong?.hasRealVideo == true
                     val showAnimatedVideoStage = isVideoModeEnabled && hasVideo && !isCastingVideoToTv && uiState.currentSong != null
+                    var portraitStageHeightPx by remember { mutableIntStateOf(0) }
 
                     Box(
                         modifier = Modifier
@@ -1406,36 +1408,43 @@ fun FullPlayer(
                                     modifier = Modifier.fillMaxSize(),
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
-                                    Spacer(modifier = Modifier.weight(1f))
-
-                                    PlayerVideoOrCastStage(
-                                        song = uiState.currentSong,
-                                        isVideoModeEnabled = if (showAnimatedVideoStage) false else isVideoModeEnabled,
-                                        hasVideo = hasVideo,
-                                        isCastingVideoToTv = isCastingVideoToTv,
-                                        castDeviceName = castState.connectedDeviceName,
-                                        isPlaying = uiState.isPlaying,
-                                        liveVideoPositionProvider = liveVideoPositionProvider,
-                                        durationMs = uiState.duration,
-                                        onSeekTo = onSeekTo,
-                                        onNextClick = onNextClick,
-                                        onPreviousClick = onPreviousClick,
-                                        onPlayPauseClick = onPlayPauseClick,
-                                        playerBackdrop = playerBackdrop,
-                                        playerHazeState = playerHazeState,
-                                        artworkDisplayStyle = artworkDisplayStyle,
-                                        playerTheme = playerTheme,
-                                        syncedLyrics = syncedLyrics,
-                                        plainLyrics = plainLyrics,
-                                        providerResults = providerResults,
-                                        selectedProvider = selectedProvider,
-                                        onProviderSelected = onProviderSelected,
-                                        onOpenCastSheet = { showCastBottomSheet = true },
-                                        placeholderSize = albumArtSize,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-
-                                    Spacer(modifier = Modifier.height(16.dp))
+                                    // Measure the song and actions first. Only the stage may shrink
+                                    // when system bars, large text or playback errors need more room.
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxWidth()
+                                            .padding(bottom = 16.dp)
+                                            .onSizeChanged { portraitStageHeightPx = it.height },
+                                        contentAlignment = Alignment.BottomCenter
+                                    ) {
+                                        PlayerVideoOrCastStage(
+                                            song = uiState.currentSong,
+                                            isVideoModeEnabled = if (showAnimatedVideoStage) false else isVideoModeEnabled,
+                                            hasVideo = hasVideo,
+                                            isCastingVideoToTv = isCastingVideoToTv,
+                                            castDeviceName = castState.connectedDeviceName,
+                                            isPlaying = uiState.isPlaying,
+                                            liveVideoPositionProvider = liveVideoPositionProvider,
+                                            durationMs = uiState.duration,
+                                            onSeekTo = onSeekTo,
+                                            onNextClick = onNextClick,
+                                            onPreviousClick = onPreviousClick,
+                                            onPlayPauseClick = onPlayPauseClick,
+                                            playerBackdrop = playerBackdrop,
+                                            playerHazeState = playerHazeState,
+                                            artworkDisplayStyle = artworkDisplayStyle,
+                                            playerTheme = playerTheme,
+                                            syncedLyrics = syncedLyrics,
+                                            plainLyrics = plainLyrics,
+                                            providerResults = providerResults,
+                                            selectedProvider = selectedProvider,
+                                            onProviderSelected = onProviderSelected,
+                                            onOpenCastSheet = { showCastBottomSheet = true },
+                                            placeholderSize = albumArtSize,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
 
                                     metadataChips()
                                 }
@@ -1503,13 +1512,13 @@ fun FullPlayer(
                                                 val t = lyricsProgressAnim.value.coerceIn(0f, 1f)
                                                 val containerW = constraints.maxWidth
                                                 val containerH = constraints.maxHeight
-                                                val artPx = albumArtSize.roundToPx()
+                                                val standardContentH = portraitStageHeightPx.coerceAtMost(containerH)
+                                                val artPx = minOf(albumArtSize.roundToPx(), containerW, standardContentH)
                                                 val cinemaH = ((containerW * 9f / 16f).toInt())
                                                     .coerceAtMost((containerH * 0.36f).toInt())
                                                 val w = androidx.compose.ui.util.lerp(artPx, containerW, t)
                                                 val h = androidx.compose.ui.util.lerp(artPx, cinemaH, t)
-                                                val standardContentH = (containerH - 124.dp.roundToPx()).coerceAtLeast(artPx)
-                                                val startY = ((standardContentH - artPx) / 2).coerceAtLeast(0)
+                                                val startY = (standardContentH - artPx) / 2
                                                 val y = androidx.compose.ui.util.lerp(startY, 0, t)
                                                 val placeable = measurable.measure(
                                                     androidx.compose.ui.unit.Constraints(
